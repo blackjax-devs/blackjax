@@ -231,13 +231,14 @@ def _low_rank_apply(element: Array, U: Array, lam_pow: Array) -> Array:
 def _low_rank_precondition_pos(pos: Array, sigma: Array, U: Array, lam: Array) -> Array:
     """Low-rank generalization of the legacy ``pos / sigma`` preconditioning.
 
-    Mirrors ``M^{1/2} pos`` (i.e. ``metric.scale(_, pos, inv=False,
-    trans=False)`` for
-    :func:`~blackjax.mcmc.metrics.gaussian_euclidean_low_rank`); reduces to
-    ``pos / sigma`` when ``lam == 1`` (the diagonal limit), matching the
-    legacy preconditioning bit-for-bit.
+    Mirrors ``(M^{1/2})^T pos = B (pos / sigma)`` (i.e.
+    ``metric.scale(_, pos, inv=False, trans=True)`` for
+    :func:`~blackjax.mcmc.metrics.gaussian_euclidean_low_rank`), so that
+    ``Cov(tilde_x) = B D^{-1} (D R D) D^{-1} B = I`` for ``Cov(pos) = M^{-1}``.
+    Reduces to ``pos / sigma`` when ``lam == 1`` (the diagonal limit), matching
+    the legacy preconditioning bit-for-bit.
     """
-    return _low_rank_apply(pos, U, 1.0 / jnp.sqrt(lam)) / sigma
+    return _low_rank_apply(pos / sigma, U, 1.0 / jnp.sqrt(lam))
 
 
 def _lrd_from_accumulated_covariance(
