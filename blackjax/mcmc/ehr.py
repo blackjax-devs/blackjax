@@ -54,7 +54,7 @@ class EHRState(NamedTuple):
     log_density
         Current value of the log-density.
     logdensity_grad
-        Current gradient of the log-density.
+        Current raw gradient of the log-density (not the natural gradient).
     metric
         Current local metric.
     clip
@@ -99,11 +99,11 @@ def init(
     logdensity_grad = drift_fn(position)
     metric = mass_matrix_fn(position)
 
-    logdensity_grad = solve(metric, logdensity_grad)  # natural gradient H^{-1}g
+    natural_grad = solve(metric, logdensity_grad)  # H^{-1}g
 
-    # Flatten pytree position / grad to 1-D arrays for intersection solver.
+    # Flatten pytree position / natural grad to 1-D arrays for intersection solver.
     pos_flat, _ = ravel_pytree(position)
-    grad_flat, _ = ravel_pytree(logdensity_grad)
+    grad_flat, _ = ravel_pytree(natural_grad)
 
     intersection = intersect_fn(pos_flat, grad_flat)
     clip = lax.select(
@@ -169,23 +169,22 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
 
     def make_acceptance_ratio(step_dim, trunc_logpdf):
         def proposal_logdensity_fn(
-            state, new_state, step_size, state_pos_flat, state_grad_flat
+            state,
+            target_pos_flat,
+            step_size,
+            state_pos_flat,
+            state_natural_grad_flat,
         ):
-            """Proposal log-density q(new_state | state).
+            """Proposal log-density q(target | state).
 
-            ``state_pos_flat`` and ``state_grad_flat`` are the already-ravelled
-            position and natural gradient of ``state``, passed in to avoid
-            recomputing ``ravel_pytree`` on arrays the caller already holds.
+            ``state_pos_flat`` and ``state_natural_grad_flat`` are the
+            already-ravelled position and natural gradient of ``state``, passed
+            in to avoid recomputing ``ravel_pytree``/``solve`` on quantities the
+            caller already holds.
             """
-            # Δ = new_state.position − state.position − state.clip * state.grad
-            # Ravel once; derive the M^{1/2}-scaled version via a single matmul.
-            delta_flat, _ = ravel_pytree(
-                jax.tree.map(
-                    lambda y, x, g: y - x - state.clip * g,
-                    new_state.position,
-                    state.position,
-                    state.logdensity_grad,
-                )
+            # Δ = target.position − state.position − state.clip * state.natural_grad
+            delta_flat = (
+                target_pos_flat - state_pos_flat - state.clip * state_natural_grad_flat
             )
             delta_scaled_flat = linear_map(
                 state.metric.mass_matrix_sqrt.T, delta_flat / step_size
@@ -194,7 +193,7 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
             direction_flat = delta_flat / step / step_size
 
             s_max = compute_intersection(
-                state_pos_flat + state.clip * state_grad_flat,
+                state_pos_flat + state.clip * state_natural_grad_flat,
                 step_size * direction_flat,
             )
 
@@ -210,16 +209,18 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
             step,
             forward_s_max,
             p_max,
+            state_pos_flat,
+            state_natural_grad_flat,
             new_pos_flat,
-            new_grad_flat,
+            new_natural_grad_flat,
         ):
             """Log acceptance ratio for the state -> new_state transition.
 
             The forward proposal density is reconstructed from the step and
             boundary distance already computed while drawing the proposal, so
             only the reverse direction needs a fresh intersection solve.
-            ``new_pos_flat`` and ``new_grad_flat`` are passed through to the
-            reverse proposal to avoid redundant ``ravel_pytree`` calls.
+            The flat positions/natural gradients are passed through to avoid
+            redundant ``ravel_pytree``/``solve`` calls.
             """
             forward_logdensity = lax.cond(
                 jnp.isinf(new_state.logdensity),
@@ -234,8 +235,12 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
                 jnp.isinf(state.logdensity),
                 lambda: 0.0,
                 lambda: proposal_logdensity_fn(
-                    new_state, state, step_size, new_pos_flat, new_grad_flat
-                ),  # new_pos_flat/new_grad_flat are new_state's flat arrays = state arg here
+                    new_state,
+                    state_pos_flat,
+                    step_size,
+                    new_pos_flat,
+                    new_natural_grad_flat,
+                ),
             )
 
             prev_energy = -state.logdensity + reverse_logdensity
@@ -277,11 +282,15 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
         dir_flat = linear_map(metric.inv_mass_matrix_sqrt, noise_flat)
         direction = unravel_fn(dir_flat)
 
-        # Flatten grad for the intersection solver (position already flat as pos_flat).
-        grad_flat, _ = ravel_pytree(logdensity_grad)
+        # The state stores the raw score; the drift/clip use the natural gradient.
+        natural_grad = solve(metric, logdensity_grad)
+
+        # Flatten the natural gradient for the intersection solver
+        # (position already flat as pos_flat).
+        natural_grad_flat, _ = ravel_pytree(natural_grad)
 
         forward_intersection = compute_intersection(
-            pos_flat + clip * grad_flat,
+            pos_flat + clip * natural_grad_flat,
             step_size * dir_flat,
         )
         step, p_max = trunc_sample(key_step, forward_intersection)
@@ -289,18 +298,18 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
         new_position = jax.tree.map(
             lambda p, g, d: p + clip * g + step * step_size * d,
             position,
-            logdensity_grad,
+            natural_grad,
             direction,
         )
 
         new_logdensity = logdensity_fn(new_position)
         new_logdensity_grad = drift_fn(new_position)
         new_metric = mass_matrix_fn(new_position)
-        new_logdensity_grad = solve(new_metric, new_logdensity_grad)
+        new_natural_grad = solve(new_metric, new_logdensity_grad)
 
         new_pos_flat, _ = ravel_pytree(new_position)
-        new_grad_flat, _ = ravel_pytree(new_logdensity_grad)
-        intersection = compute_intersection(new_pos_flat, new_grad_flat)
+        new_natural_grad_flat, _ = ravel_pytree(new_natural_grad)
+        intersection = compute_intersection(new_pos_flat, new_natural_grad_flat)
         new_clip = lax.select(
             0.5 * step_size**2 < grad_clip * intersection,
             0.5 * step_size**2,
@@ -318,8 +327,10 @@ def build_kernel(constraint, step_dist=None, eps: float = 1e-8, max_iter: int = 
             step,
             forward_intersection,
             p_max,
+            pos_flat,
+            natural_grad_flat,
             new_pos_flat,
-            new_grad_flat,
+            new_natural_grad_flat,
         )
         accepted_state, info = sample_proposal(
             key_accept, log_p_accept, state, new_state

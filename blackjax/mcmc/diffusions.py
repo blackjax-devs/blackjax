@@ -99,18 +99,18 @@ def overdamped_manifold_langevin(logdensity_grad_fn, mass_matrix_fn):
         noise = generate_gaussian_noise(rng_key, position)
 
         noise = sqrt_solve(metric, noise)
+        natural_grad = solve(metric, grad)
 
         position = jax.tree.map(
             lambda p, g, n: p + step_size * g + jnp.sqrt(2 * step_size) * n,
             position,
-            grad,
+            natural_grad,
             noise,
         )
 
         logdensity, grad = logdensity_grad_fn(position, *batch)
 
         metric = mass_matrix_fn(position)
-        grad = solve(metric, grad)  # natural gradient
 
         return ManifoldDiffusionState(position, logdensity, grad, metric)
 

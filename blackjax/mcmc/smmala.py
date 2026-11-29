@@ -35,8 +35,8 @@ class SMMALAState(NamedTuple):
 
     The SMMALA algorithm takes one position of the chain and returns another
     position. In order to make computations more efficient, we also store
-    the current log-probability density as well as the current gradient of the
-    log-probability density and the current metric.
+    the current log-probability density as well as the current raw gradient of
+    the log-probability density and the current metric.
 
     """
 
@@ -71,8 +71,6 @@ def init(
     logdensity, grad = grad_fn(position)
     metric = mass_matrix_fn(position)
 
-    grad = solve(metric, grad)  # natural gradient
-
     return SMMALAState(jax.tree.map(lambda x: x, position), logdensity, grad, metric)
 
 
@@ -91,11 +89,13 @@ def build_kernel():
     def transition_energy(state, new_state, step_size):
         """Transition energy to go from `state` to `new_state`."""
 
+        new_natural_grad = solve(new_state.metric, new_state.logdensity_grad)
+
         theta = jax.tree.map(
             lambda x, y, gy: x - y - step_size * gy,
             state.position,
             new_state.position,
-            new_state.logdensity_grad,
+            new_natural_grad,
         )
 
         theta_scaled = sqrt_multiply(
