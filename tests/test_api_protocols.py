@@ -56,6 +56,7 @@ def _make_algorithm(name):
             inverse_mass_matrix=inv_mass,
         ),
         "mala": lambda: blackjax.mala(std_normal_logdensity, step_size=0.1),
+        "dmala": lambda: blackjax.dmala(std_normal_logdensity, step_size=0.1),
         "mclmc": lambda: blackjax.mclmc(
             std_normal_logdensity,
             L=1.0,
@@ -153,6 +154,7 @@ _MCMC_ALGORITHMS = [
     "hmc",
     "nuts",
     "mala",
+    "dmala",
     "mclmc",
     "adjusted_mclmc",
     "adjusted_mclmc_dynamic",

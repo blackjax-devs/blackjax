@@ -1,7 +1,6 @@
 """Metropolis-adjusted discrete Langevin sampling on binary PyTrees.
 
-The proposal follows equations (2) and (3) of Zhang, Liu and Liu (2022),
-https://proceedings.mlr.press/v162/zhang22t.html. Only the binary domain is
+The proposal follows equations (2) and (3) of :cite:t:`zhang2022langevin`. Only the binary domain is
 implemented; categorical, unadjusted and preconditioned variants are not.
 """
 
@@ -44,7 +43,8 @@ def init(
     ----------
     position
         PyTree with entries equal to zero or one. Floating-point representation
-        enables differentiation of the log-density extension.
+        enables differentiation of the log-density extension. Behaviour is
+        undefined for entries outside {0, 1}.
     logdensity_fn
         Scalar differentiable extension of the target log probability to real
         inputs. Its values on the binary domain define the target distribution.
@@ -136,7 +136,7 @@ def as_top_level_api(
 ) -> SamplingAlgorithm:
     """Construct the binary discrete Metropolis-adjusted Langevin algorithm.
 
-    The chain's positions must have entries zero or one. The log-density
+    Behaviour is undefined for positions with entries outside {0, 1}. The log-density
     function must have a scalar differentiable extension to real inputs;
     gradients of this extension guide the proposal. Metropolis correction
     uses its values on binary positions. The extension need not be normalised.
