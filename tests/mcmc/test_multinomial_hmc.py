@@ -33,6 +33,28 @@ class MHMCTest(BlackJAXTest):
         self.assertIsInstance(new_state, HMCState)
         self.assertIsInstance(info, HMCInfo)
 
+    def test_nonpositive_num_integration_steps_raises(self):
+        """num_integration_steps < 1 raises instead of freezing the chain."""
+        for num_steps in (0, -1):
+            with self.assertRaisesRegex(
+                ValueError, "num_integration_steps must be >= 1"
+            ):
+                blackjax.hmc(
+                    std_normal_logdensity,
+                    step_size=0.1,
+                    inverse_mass_matrix=jnp.array([1.0]),
+                    num_integration_steps=num_steps,
+                )
+            with self.assertRaisesRegex(
+                ValueError, "num_integration_steps must be >= 1"
+            ):
+                blackjax.mhmc(
+                    std_normal_logdensity,
+                    step_size=0.1,
+                    inverse_mass_matrix=jnp.array([1.0]),
+                    num_integration_steps=num_steps,
+                )
+
     def test_correct_sampling(self):
         """On a standard normal, the sampler should produce reasonable samples."""
         sampler = blackjax.mhmc(
