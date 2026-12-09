@@ -125,6 +125,7 @@ def _validate_num_integration_steps(num_integration_steps: int) -> None:
             f"num_integration_steps must be >= 1, got {num_integration_steps}."
         )
 
+
 def hmc_proposal(
     integrator: Callable,
     kinetic_energy: metrics.KineticEnergy,
