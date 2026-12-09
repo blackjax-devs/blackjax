@@ -167,6 +167,41 @@ class StagedAdaptationMetricArgPathTest(BlackJAXTest):
         with self.assertRaises(TypeError):
             staged_adaptation(blackjax.nuts, logdensity_fn, metric=42)
 
+    def test_invalid_target_acceptance_rate_raises(self):
+        """A target acceptance rate outside (0, 1) raises at construction."""
+
+        def logdensity_fn(x):
+            return std_normal_logdensity(x)
+
+        for target in (0.0, 1.0, 1.5, -0.5, float("nan")):
+            with self.assertRaisesRegex(
+                ValueError, "target_acceptance_rate must be in"
+            ):
+                staged_adaptation(
+                    blackjax.nuts, logdensity_fn, target_acceptance_rate=target
+                )
+            # window_adaptation delegates to staged_adaptation
+            with self.assertRaisesRegex(
+                ValueError, "target_acceptance_rate must be in"
+            ):
+                blackjax.window_adaptation(
+                    blackjax.nuts, logdensity_fn, target_acceptance_rate=target
+                )
+
+    def test_invalid_initial_step_size_raises(self):
+        """A non-positive or non-finite initial step size raises."""
+
+        def logdensity_fn(x):
+            return std_normal_logdensity(x)
+
+        for step_size in (0.0, -1.0, float("inf"), float("nan")):
+            with self.assertRaisesRegex(
+                ValueError, "initial_step_size must be positive"
+            ):
+                staged_adaptation(
+                    blackjax.nuts, logdensity_fn, initial_step_size=step_size
+                )
+
     def test_unknown_string_metric_raises(self):
         """An unknown string metric name should raise ValueError."""
 

@@ -773,6 +773,20 @@ def staged_adaptation(
     # The helper encapsulates the auto-override rule (growing-window only when
     # schedule_fn is None, never when the caller supplied one explicitly).
     # Use a distinct name so mypy knows _resolved_schedule_fn is Callable (not None).
+    # Validate the step-size adaptation parameters before any JIT-traced
+    # path: an acceptance target outside (0, 1) or a non-positive initial
+    # step size otherwise silently produces a useless (huge or NaN) adapted
+    # step size instead of an error.
+    if not 0.0 < target_acceptance_rate < 1.0:
+        raise ValueError(
+            f"staged_adaptation: target_acceptance_rate must be in (0, 1), "
+            f"got {target_acceptance_rate}."
+        )
+    if not 0.0 < initial_step_size < float("inf"):
+        raise ValueError(
+            f"staged_adaptation: initial_step_size must be positive and "
+            f"finite, got {initial_step_size}."
+        )
     # Validate n_chains before resolution (fail early with a clear message).
     if n_chains < 1:
         raise ValueError(f"staged_adaptation: n_chains must be >= 1, got {n_chains}.")
