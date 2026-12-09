@@ -119,6 +119,12 @@ def flip_momentum(
     )
 
 
+def _validate_num_integration_steps(num_integration_steps: int) -> None:
+    if num_integration_steps < 1:
+        raise ValueError(
+            f"num_integration_steps must be >= 1, got {num_integration_steps}."
+        )
+
 def hmc_proposal(
     integrator: Callable,
     kinetic_energy: metrics.KineticEnergy,
@@ -154,6 +160,7 @@ def hmc_proposal(
     A kernel that generates a new chain state and information about the transition.
 
     """
+    _validate_num_integration_steps(num_integration_steps)
     build_trajectory = trajectory.static_integration(integrator)
     hmc_energy_fn = hmc_energy(kinetic_energy)
 
@@ -219,6 +226,7 @@ def multinomial_hmc_proposal(
     interface compatibility: ``(sampled_state, info, None)``.
 
     """
+    _validate_num_integration_steps(num_integration_steps)
     build_trajectory = trajectory.static_progressive_integration(
         integrator, kinetic_energy, num_integration_steps, divergence_threshold
     )
@@ -411,6 +419,7 @@ def as_top_level_api(
     A ``SamplingAlgorithm``.
     """
 
+    _validate_num_integration_steps(num_integration_steps)
     kernel = build_kernel(integrator, divergence_threshold, build_proposal)
     metric = metrics.default_metric(inverse_mass_matrix)
     return build_sampling_algorithm(
