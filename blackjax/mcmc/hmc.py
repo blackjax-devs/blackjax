@@ -121,11 +121,19 @@ def flip_momentum(
 
 def _validate_num_integration_steps(num_integration_steps: int) -> None:
     # Dynamic HMC draws the step count inside the kernel, so under jit/vmap
-    # it arrives as a tracer whose value cannot be checked eagerly; only
-    # concrete values (the static top-level API) can be rejected here.
+    # it arrives as a tracer whose value cannot be checked eagerly. The
+    # isinstance check alone is not enough: SMC reuses this kernel inside
+    # lax.scan with a concrete shared parameter, and scan tracing lifts the
+    # comparison itself into the jaxpr, so bool() on the result raises even
+    # though the input is a concrete array. Only reject values that can be
+    # decided eagerly (the static top-level API).
     if isinstance(num_integration_steps, jax.core.Tracer):
         return
-    if num_integration_steps < 1:
+    try:
+        invalid = bool(num_integration_steps < 1)
+    except jax.errors.TracerBoolConversionError:
+        return
+    if invalid:
         raise ValueError(
             f"num_integration_steps must be >= 1, got {num_integration_steps}."
         )
