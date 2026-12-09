@@ -120,6 +120,11 @@ def flip_momentum(
 
 
 def _validate_num_integration_steps(num_integration_steps: int) -> None:
+    # Dynamic HMC draws the step count inside the kernel, so under jit/vmap
+    # it arrives as a tracer whose value cannot be checked eagerly; only
+    # concrete values (the static top-level API) can be rejected here.
+    if isinstance(num_integration_steps, jax.core.Tracer):
+        return
     if num_integration_steps < 1:
         raise ValueError(
             f"num_integration_steps must be >= 1, got {num_integration_steps}."
