@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""MCMC diagnostics."""
+"""MCMC and variational inference diagnostics."""
 
 from collections.abc import Callable
 from typing import NamedTuple, TypeAlias
@@ -22,7 +22,7 @@ import numpy as np
 from jax.flatten_util import ravel_pytree
 from scipy.fftpack import next_fast_len
 
-from blackjax.types import Array, ArrayLike, ArrayLikeTree
+from blackjax.types import Array, ArrayLike, ArrayLikeTree, ArrayTree, PRNGKey
 
 #: A real multi-dimensional array -- unlike ArrayLike, excludes the bare
 #: Python/numpy scalar branches, since every diagnostic in this module calls
@@ -38,6 +38,8 @@ __all__ = [
     "ess_tail",
     "pareto_khat",
     "psis_weights",
+    "VSBCResult",
+    "vsbc",
     "DivergenceConcentrationReport",
     "divergence_concentration",
     "divergence_concentration_from_counts",
@@ -1233,3 +1235,99 @@ def kernelized_stein_discrepancy(
         return total / n**2
     diagonal = jax.vmap(stein_kernel)(flat, flat, scores, scores).sum()
     return (total - diagonal) / (n * (n - 1))
+
+
+class VSBCResult(NamedTuple):
+    """Marginal calibration probabilities, two-sided KS distance and nominal p-value."""
+
+    probabilities: Array
+    statistic: Array
+    nominal_pvalue: Array
+
+
+def _vsbc_ks(u: Array) -> tuple[Array, Array]:
+    """Compare one marginal with its reflection using R's two-sample KS convention."""
+    n = u.shape[0]
+    pooled = jnp.concatenate((u, 1 - u))
+    order = jnp.argsort(pooled)
+    values = pooled[order]
+    # Evaluate the empirical CDF difference only after each complete tie group.
+    ends = jnp.append(values[:-1] != values[1:], True)
+    gap = jnp.cumsum(jnp.where(order < n, 1, -1))
+    h = jnp.max(jnp.where(ends, jnp.abs(gap), 0))
+    d = h.astype(u.dtype) / n
+
+    if n * n < 10000:
+        # Exact two-sample permutation tail. At pooled prefix k with i labels
+        # from sample one, the last label is from sample one with probability i/k.
+        # Track the chance of having reached gap h, avoiding 1 - CDF cancellation.
+        i = jnp.arange(n + 1)
+
+        def advance(k, prev):
+            weight = i.astype(u.dtype) / k
+            prob = weight * jnp.roll(prev, 1) + (1 - weight) * prev
+            hit = ends[k - 1] & (jnp.abs(2 * i - k) >= h)
+            return jnp.where(hit, 1, prob)
+
+        p = jax.lax.fori_loop(1, 2 * n + 1, advance, jnp.zeros(n + 1, u.dtype))[n]
+    else:
+        # Kolmogorov survival series at sqrt(n/2) * d. Below 0.16 the
+        # tail rounds to 1 in float64. Else 30 terms give error < 1e-20.
+        x = jnp.sqrt(n / 2.0) * d
+        j = jnp.arange(1, 31, dtype=u.dtype)
+        terms = jnp.exp(-2 * (j * x) ** 2)
+        p = jnp.where(x < 0.16, 1, 2 * jnp.sum(terms[::2] - terms[1::2]))
+
+    valid = jnp.all(jnp.isfinite(u))
+    return jnp.where(valid, d, jnp.nan), jnp.where(valid, jnp.clip(p, 0, 1), jnp.nan)
+
+
+def vsbc(
+    rng_key: PRNGKey,
+    sample_prior: Callable,
+    simulate_data: Callable,
+    fit_and_sample: Callable,
+    num_replications: int,
+) -> ArrayTree:
+    """Variational simulation-based calibration following Yao et al. (2018), §3.
+
+    Each replication calls sample_prior(key), simulate_data(key, truth), then
+    fit_and_sample(key, data) with independent keys. The last callback must fit
+    Gaussian VI afresh and return draws matching the truth PyTree with a leading
+    draw axis. Use the same coordinates for both (e.g. log scale for scales).
+    As in the authors' R code, estimate Gaussian marginal means and sample
+    standard deviations from the draws and evaluate the lower CDF at the truth.
+
+    Returns the truth PyTree with each leaf replaced by a VSBCResult. Probabilities
+    have a leading replication axis. The other fields retain the leaf shape.
+    A nonfinite fit or zero sample deviation invalidates that marginal's test.
+    The KS comparison of P with 1-P measures symmetry about 0.5. Its conventional
+    two-sample p-value is nominal only because the two samples are dependent.
+    Symmetry alone does not establish interval coverage or accuracy on one dataset.
+
+    For JIT, close over the callbacks and replication count or mark them static.
+    """
+    if num_replications < 2:
+        raise ValueError("VSBC requires at least two replications.")
+
+    def probability(truth, draws):
+        draws = jnp.asarray(draws)
+        if draws.shape[1:] != jnp.shape(truth) or not draws.ndim or draws.shape[0] < 2:
+            raise ValueError("Expected at least two draws matching the truth shape.")
+        mean = jnp.mean(draws, axis=0)
+        sd = jnp.std(draws, axis=0, ddof=1)
+        valid = jnp.isfinite(truth) & jnp.isfinite(mean) & jnp.isfinite(sd) & (sd > 0)
+        return jnp.where(valid, jax.scipy.special.ndtr((truth - mean) / sd), jnp.nan)
+
+    def replicate(key):
+        prior_key, data_key, fit_key = jax.random.split(key, 3)
+        truth = sample_prior(prior_key)
+        data = simulate_data(data_key, truth)
+        return jax.tree.map(probability, truth, fit_and_sample(fit_key, data))
+
+    def summarize(u):
+        d, p = jax.vmap(_vsbc_ks, in_axes=1)(u.reshape(num_replications, -1))
+        return VSBCResult(u, d.reshape(u.shape[1:]), p.reshape(u.shape[1:]))
+
+    probabilities = jax.lax.map(replicate, jax.random.split(rng_key, num_replications))
+    return jax.tree.map(summarize, probabilities)
