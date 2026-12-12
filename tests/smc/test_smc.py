@@ -28,6 +28,35 @@ def _weighted_avg_and_std(values, weights):
 
 
 class SMCTest(BlackJAXTest):
+    @chex.variants(with_jit=True, without_jit=True)
+    def test_large_log_weight_offset(self):
+        def identity_update(keys, particles, params):
+            return particles, None
+
+        smc_step = self.variant(step, static_argnums=(2, 3, 4))
+        state = init(jnp.arange(4, dtype=jnp.float32), {})
+        state, info = smc_step(
+            jax.random.key(0),
+            state,
+            identity_update,
+            lambda x: jnp.full_like(x, -1e8),
+            resampling.systematic,
+        )
+        np.testing.assert_array_equal(state.weights, np.full(4, 0.25))
+        np.testing.assert_equal(float(info.log_likelihood_increment), -1e8)
+
+        # Systematic resampling should keep every equally weighted particle.
+        state, info = smc_step(
+            jax.random.key(1),
+            state,
+            identity_update,
+            lambda x: -1e6 - x,
+            resampling.systematic,
+        )
+        np.testing.assert_array_equal(info.ancestors, np.arange(4))
+        expected = np.exp(-np.arange(4))
+        np.testing.assert_allclose(state.weights, expected / expected.sum(), rtol=1e-6)
+
     @chex.variants(with_jit=True)
     def test_smc(self):
         num_mcmc_steps = 20
