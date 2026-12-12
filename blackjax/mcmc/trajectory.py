@@ -182,7 +182,10 @@ def static_progressive_integration(
     this function samples one state from the *entire* trajectory proportional
     to ``exp(-H(z_i))`` using progressive reservoir sampling
     (``progressive_uniform_sampling``).  Only O(1) memory is needed regardless
-    of trajectory length.
+    of trajectory length.  The initial state is placed uniformly at random
+    within the trajectory (a random number of the steps are taken backward in
+    time), which is required for the multinomial choice to leave the target
+    distribution invariant.
 
     Parameters
     ----------
@@ -213,20 +216,47 @@ def static_progressive_integration(
         initial_energy = hmc_energy_fn(initial_state)
         init_proposal = Proposal(initial_state, initial_energy, 0.0, -jnp.inf)
 
+        # Place the initial state uniformly at random within the trajectory:
+        # integrate ``num_backward`` steps backward in time and the remaining
+        # steps forward. Multinomial sampling over a forward-only trajectory
+        # does not leave the target invariant, because the trajectory built
+        # from the selected state is not the same set of states.
+        offset_key, rng_key = jax.random.split(rng_key)
+        num_backward = jax.random.randint(offset_key, (), 0, num_integration_steps + 1)
+        backward_state = initial_state._replace(
+            momentum=jax.tree.map(jnp.negative, initial_state.momentum)
+        )
+
         def one_step(i, carry):
-            current_state, current_proposal, any_divergent = carry
+            forward_state, backward_state, current_proposal, any_divergent = carry
             step_key = jax.random.fold_in(rng_key, i)
 
+            go_backward = i < num_backward
+            current_state = jax.tree.map(
+                lambda b, f: jnp.where(go_backward, b, f),
+                backward_state,
+                forward_state,
+            )
             new_state = integrator(current_state, step_size)
+            forward_state = jax.tree.map(
+                lambda f, n: jnp.where(go_backward, f, n), forward_state, new_state
+            )
+            backward_state = jax.tree.map(
+                lambda b, n: jnp.where(go_backward, n, b), backward_state, new_state
+            )
+
             new_proposal = generate_proposal(initial_energy, new_state)
             is_diverging = -new_proposal.weight > divergence_threshold
             any_divergent = any_divergent | is_diverging
             sampled_proposal = sample_proposal(step_key, current_proposal, new_proposal)
 
-            return (new_state, sampled_proposal, any_divergent)
+            return (forward_state, backward_state, sampled_proposal, any_divergent)
 
-        (_, final_proposal, is_diverging) = jax.lax.fori_loop(
-            0, num_integration_steps, one_step, (initial_state, init_proposal, False)
+        (_, _, final_proposal, is_diverging) = jax.lax.fori_loop(
+            0,
+            num_integration_steps,
+            one_step,
+            (initial_state, backward_state, init_proposal, False),
         )
 
         return final_proposal, is_diverging
