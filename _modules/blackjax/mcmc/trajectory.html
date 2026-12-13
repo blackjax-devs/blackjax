@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gd58095727" />
+  <meta name="docsearch:version" content="0.1.dev1+gda6a4e95d" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -681,7 +681,10 @@
 <span class="sd">    this function samples one state from the *entire* trajectory proportional</span>
 <span class="sd">    to ``exp(-H(z_i))`` using progressive reservoir sampling</span>
 <span class="sd">    (``progressive_uniform_sampling``).  Only O(1) memory is needed regardless</span>
-<span class="sd">    of trajectory length.</span>
+<span class="sd">    of trajectory length.  The initial state is placed uniformly at random</span>
+<span class="sd">    within the trajectory (a random number of the steps are taken backward in</span>
+<span class="sd">    time), which is required for the multinomial choice to leave the target</span>
+<span class="sd">    distribution invariant.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -712,20 +715,47 @@
         <span class="n">initial_energy</span> <span class="o">=</span> <span class="n">hmc_energy_fn</span><span class="p">(</span><span class="n">initial_state</span><span class="p">)</span>
         <span class="n">init_proposal</span> <span class="o">=</span> <span class="n">Proposal</span><span class="p">(</span><span class="n">initial_state</span><span class="p">,</span> <span class="n">initial_energy</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="n">jnp</span><span class="o">.</span><span class="n">inf</span><span class="p">)</span>
 
+        <span class="c1"># Place the initial state uniformly at random within the trajectory:</span>
+        <span class="c1"># integrate ``num_backward`` steps backward in time and the remaining</span>
+        <span class="c1"># steps forward. Multinomial sampling over a forward-only trajectory</span>
+        <span class="c1"># does not leave the target invariant, because the trajectory built</span>
+        <span class="c1"># from the selected state is not the same set of states.</span>
+        <span class="n">offset_key</span><span class="p">,</span> <span class="n">rng_key</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">rng_key</span><span class="p">)</span>
+        <span class="n">num_backward</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="n">offset_key</span><span class="p">,</span> <span class="p">(),</span> <span class="mi">0</span><span class="p">,</span> <span class="n">num_integration_steps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">backward_state</span> <span class="o">=</span> <span class="n">initial_state</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span>
+            <span class="n">momentum</span><span class="o">=</span><span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">negative</span><span class="p">,</span> <span class="n">initial_state</span><span class="o">.</span><span class="n">momentum</span><span class="p">)</span>
+        <span class="p">)</span>
+
         <span class="k">def</span><span class="w"> </span><span class="nf">one_step</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">carry</span><span class="p">):</span>
-            <span class="n">current_state</span><span class="p">,</span> <span class="n">current_proposal</span><span class="p">,</span> <span class="n">any_divergent</span> <span class="o">=</span> <span class="n">carry</span>
+            <span class="n">forward_state</span><span class="p">,</span> <span class="n">backward_state</span><span class="p">,</span> <span class="n">current_proposal</span><span class="p">,</span> <span class="n">any_divergent</span> <span class="o">=</span> <span class="n">carry</span>
             <span class="n">step_key</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">fold_in</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">i</span><span class="p">)</span>
 
+            <span class="n">go_backward</span> <span class="o">=</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="n">num_backward</span>
+            <span class="n">current_state</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+                <span class="k">lambda</span> <span class="n">b</span><span class="p">,</span> <span class="n">f</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">go_backward</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">f</span><span class="p">),</span>
+                <span class="n">backward_state</span><span class="p">,</span>
+                <span class="n">forward_state</span><span class="p">,</span>
+            <span class="p">)</span>
             <span class="n">new_state</span> <span class="o">=</span> <span class="n">integrator</span><span class="p">(</span><span class="n">current_state</span><span class="p">,</span> <span class="n">step_size</span><span class="p">)</span>
+            <span class="n">forward_state</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+                <span class="k">lambda</span> <span class="n">f</span><span class="p">,</span> <span class="n">n</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">go_backward</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="n">n</span><span class="p">),</span> <span class="n">forward_state</span><span class="p">,</span> <span class="n">new_state</span>
+            <span class="p">)</span>
+            <span class="n">backward_state</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+                <span class="k">lambda</span> <span class="n">b</span><span class="p">,</span> <span class="n">n</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">go_backward</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">b</span><span class="p">),</span> <span class="n">backward_state</span><span class="p">,</span> <span class="n">new_state</span>
+            <span class="p">)</span>
+
             <span class="n">new_proposal</span> <span class="o">=</span> <span class="n">generate_proposal</span><span class="p">(</span><span class="n">initial_energy</span><span class="p">,</span> <span class="n">new_state</span><span class="p">)</span>
             <span class="n">is_diverging</span> <span class="o">=</span> <span class="o">-</span><span class="n">new_proposal</span><span class="o">.</span><span class="n">weight</span> <span class="o">&gt;</span> <span class="n">divergence_threshold</span>
             <span class="n">any_divergent</span> <span class="o">=</span> <span class="n">any_divergent</span> <span class="o">|</span> <span class="n">is_diverging</span>
             <span class="n">sampled_proposal</span> <span class="o">=</span> <span class="n">sample_proposal</span><span class="p">(</span><span class="n">step_key</span><span class="p">,</span> <span class="n">current_proposal</span><span class="p">,</span> <span class="n">new_proposal</span><span class="p">)</span>
 
-            <span class="k">return</span> <span class="p">(</span><span class="n">new_state</span><span class="p">,</span> <span class="n">sampled_proposal</span><span class="p">,</span> <span class="n">any_divergent</span><span class="p">)</span>
+            <span class="k">return</span> <span class="p">(</span><span class="n">forward_state</span><span class="p">,</span> <span class="n">backward_state</span><span class="p">,</span> <span class="n">sampled_proposal</span><span class="p">,</span> <span class="n">any_divergent</span><span class="p">)</span>
 
-        <span class="p">(</span><span class="n">_</span><span class="p">,</span> <span class="n">final_proposal</span><span class="p">,</span> <span class="n">is_diverging</span><span class="p">)</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">fori_loop</span><span class="p">(</span>
-            <span class="mi">0</span><span class="p">,</span> <span class="n">num_integration_steps</span><span class="p">,</span> <span class="n">one_step</span><span class="p">,</span> <span class="p">(</span><span class="n">initial_state</span><span class="p">,</span> <span class="n">init_proposal</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+        <span class="p">(</span><span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">final_proposal</span><span class="p">,</span> <span class="n">is_diverging</span><span class="p">)</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">fori_loop</span><span class="p">(</span>
+            <span class="mi">0</span><span class="p">,</span>
+            <span class="n">num_integration_steps</span><span class="p">,</span>
+            <span class="n">one_step</span><span class="p">,</span>
+            <span class="p">(</span><span class="n">initial_state</span><span class="p">,</span> <span class="n">backward_state</span><span class="p">,</span> <span class="n">init_proposal</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
         <span class="p">)</span>
 
         <span class="k">return</span> <span class="n">final_proposal</span><span class="p">,</span> <span class="n">is_diverging</span>

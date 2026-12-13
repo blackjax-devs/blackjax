@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gd58095727" />
+  <meta name="docsearch:version" content="0.1.dev1+gda6a4e95d" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -722,13 +722,14 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_low_rank_precondition_pos</span><span class="p">(</span><span class="n">pos</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">sigma</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">U</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">lam</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Low-rank generalization of the legacy ``pos / sigma`` preconditioning.</span>
 
-<span class="sd">    Mirrors ``M^{1/2} pos`` (i.e. ``metric.scale(_, pos, inv=False,</span>
-<span class="sd">    trans=False)`` for</span>
-<span class="sd">    :func:`~blackjax.mcmc.metrics.gaussian_euclidean_low_rank`); reduces to</span>
-<span class="sd">    ``pos / sigma`` when ``lam == 1`` (the diagonal limit), matching the</span>
-<span class="sd">    legacy preconditioning bit-for-bit.</span>
+<span class="sd">    Mirrors ``(M^{1/2})^T pos = B (pos / sigma)`` (i.e.</span>
+<span class="sd">    ``metric.scale(_, pos, inv=False, trans=True)`` for</span>
+<span class="sd">    :func:`~blackjax.mcmc.metrics.gaussian_euclidean_low_rank`), so that</span>
+<span class="sd">    ``Cov(tilde_x) = B D^{-1} (D R D) D^{-1} B = I`` for ``Cov(pos) = M^{-1}``.</span>
+<span class="sd">    Reduces to ``pos / sigma`` when ``lam == 1`` (the diagonal limit), matching</span>
+<span class="sd">    the legacy preconditioning bit-for-bit.</span>
 <span class="sd">    """</span>
-    <span class="k">return</span> <span class="n">_low_rank_apply</span><span class="p">(</span><span class="n">pos</span><span class="p">,</span> <span class="n">U</span><span class="p">,</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">lam</span><span class="p">))</span> <span class="o">/</span> <span class="n">sigma</span>
+    <span class="k">return</span> <span class="n">_low_rank_apply</span><span class="p">(</span><span class="n">pos</span> <span class="o">/</span> <span class="n">sigma</span><span class="p">,</span> <span class="n">U</span><span class="p">,</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">lam</span><span class="p">))</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_lrd_from_accumulated_covariance</span><span class="p">(</span>

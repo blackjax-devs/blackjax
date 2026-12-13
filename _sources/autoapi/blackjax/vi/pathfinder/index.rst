@@ -41,7 +41,7 @@ Module Contents
    position:
        position
    grad_position:
-       gradient of target distribution wrt position
+       Gradient of the negative target log density with respect to position.
    alpha, beta, gamma:
        factored representation of the inverse hessian
    elbo:

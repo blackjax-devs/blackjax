@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.mcmc.termination" href="../termination/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gd58095727" />
+  <meta name="docsearch:version" content="0.1.dev1+gda6a4e95d" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -697,7 +697,10 @@ progressively sampling proposals using multinomial weighting.</p>
 this function samples one state from the <em>entire</em> trajectory proportional
 to <code class="docutils literal notranslate"><span class="pre">exp(-H(z_i))</span></code> using progressive reservoir sampling
 (<code class="docutils literal notranslate"><span class="pre">progressive_uniform_sampling</span></code>).  Only O(1) memory is needed regardless
-of trajectory length.</p>
+of trajectory length.  The initial state is placed uniformly at random
+within the trajectory (a random number of the steps are taken backward in
+time), which is required for the multinomial choice to leave the target
+distribution invariant.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">

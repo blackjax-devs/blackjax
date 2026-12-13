@@ -129,7 +129,10 @@ Module Contents
    this function samples one state from the *entire* trajectory proportional
    to ``exp(-H(z_i))`` using progressive reservoir sampling
    (``progressive_uniform_sampling``).  Only O(1) memory is needed regardless
-   of trajectory length.
+   of trajectory length.  The initial state is placed uniformly at random
+   within the trajectory (a random number of the steps are taken backward in
+   time), which is required for the multinomial choice to leave the target
+   distribution invariant.
 
    :param integrator: One-step symplectic integrator.
    :param kinetic_energy: Function to compute the current value of the kinetic energy.
