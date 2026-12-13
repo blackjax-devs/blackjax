@@ -54,6 +54,41 @@ class MHMCTest(BlackJAXTest):
         self.assertAlmostEqual(float(jnp.mean(samples)), 0.0, delta=0.3)
         self.assertAlmostEqual(float(jnp.std(samples)), 1.0, delta=0.3)
 
+    def test_leaves_target_invariant(self):
+        """Exact draws from the target stay distributed as the target.
+
+        Start many chains from exact standard-normal draws and apply a few
+        transitions with a coarse step size, so that energy errors along the
+        trajectory are large. The variance must stay at 1: with a
+        forward-only trajectory (no random placement of the initial state)
+        the multinomial choice is biased and the variance drifts.
+        """
+        num_chains, num_transitions = 20_000, 5
+        sampler = blackjax.mhmc(
+            std_normal_logdensity,
+            step_size=1.5,
+            inverse_mass_matrix=jnp.array([1.0]),
+            num_integration_steps=2,
+        )
+        positions = jax.random.normal(jax.random.key(0), (num_chains,))
+        states = jax.vmap(sampler.init)(positions)
+
+        def one_transition(states, key):
+            keys = jax.random.split(key, num_chains)
+            states, _ = jax.vmap(sampler.step)(keys, states)
+            return states, None
+
+        states, _ = jax.jit(
+            lambda s: jax.lax.scan(
+                one_transition, s, jax.random.split(jax.random.key(1), num_transitions)
+            )
+        )(states)
+
+        samples = states.position
+        # Standard error of the sample variance is sqrt(2 / num_chains) = 0.01.
+        self.assertAlmostEqual(float(jnp.var(samples)), 1.0, delta=0.05)
+        self.assertAlmostEqual(float(jnp.mean(samples)), 0.0, delta=0.05)
+
     def test_divergence_detection(self):
         """With a huge step size the sampler should flag divergences."""
         sampler = blackjax.mhmc(
