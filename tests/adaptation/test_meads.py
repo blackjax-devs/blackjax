@@ -10,10 +10,12 @@ import blackjax
 from blackjax.adaptation.meads_adaptation import (
     _LRD_EIGENVALUE_FLOOR,
     MEADSAdaptationState,
+    _low_rank_precondition_pos,
     base,
+    maximum_eigenvalue,
 )
 from blackjax.adaptation.metric_buffers import MomentBlock, cgl_update_batch
-from blackjax.mcmc.metrics import LowRankInverseMassMatrix
+from blackjax.mcmc.metrics import LowRankInverseMassMatrix, gaussian_euclidean_low_rank
 from tests.fixtures import BlackJAXTest
 
 
@@ -547,6 +549,58 @@ class TestMEADSLowRankHighDimFixes(BlackJAXTest):
         expected_k = min(7, num_chains - 1, dim)
         self.assertEqual(mis.U.shape, (dim, expected_k))
         self.assertTrue(jnp.all(jnp.isfinite(last_states.position)))
+
+    def test_low_rank_precondition_pos_whitens_heterogeneous_scales(self):
+        """_low_rank_precondition_pos must apply (M^{1/2})^T = B D^{-1} so that
+        Cov(tilde_x) = I even when marginal scales sigma differ."""
+        sigma = jnp.array([1.0, 100.0])
+        rho = 0.99
+        corr = jnp.array([[1.0, rho], [rho, 1.0]])
+        cov = jnp.diag(sigma) @ corr @ jnp.diag(sigma)
+        lam, U = jnp.linalg.eigh(corr)
+
+        chol = jnp.linalg.cholesky(cov)
+        samples = jax.random.normal(jax.random.key(0), (2000, 2)) @ chol.T
+
+        whitened = _low_rank_precondition_pos(samples, sigma, U, lam)
+        metric = gaussian_euclidean_low_rank(sigma, U, lam)
+        expected = jax.vmap(lambda x: metric.scale(x, x, inv=False, trans=True))(
+            samples
+        )
+        np.testing.assert_allclose(whitened, expected, rtol=1e-5, atol=1e-5)
+
+        whitened_cov = jnp.cov(whitened.T)
+        np.testing.assert_allclose(whitened_cov, jnp.eye(2), atol=0.1)
+        lmax = float(maximum_eigenvalue(whitened - whitened.mean(axis=0)))
+        np.testing.assert_allclose(lmax, 1.0, atol=0.1)
+
+    def test_low_rank_damping_invariant_to_heterogeneous_scales(self):
+        """MEADS-LRD damping alpha should not collapse to the iteration floor
+        on correlated targets with heterogeneous marginal scales."""
+        sigma = jnp.array([0.05, 1.0])
+        rho = 0.95
+        corr = jnp.array([[1.0, rho], [rho, 1.0]])
+        cov = jnp.diag(sigma) @ corr @ jnp.diag(sigma)
+        precision = jnp.linalg.inv(cov)
+
+        def logdensity(x):
+            return -0.5 * x @ precision @ x
+
+        chol = jnp.linalg.cholesky(cov)
+        init_pos = jax.random.normal(jax.random.key(1), (64, 2)) @ chol.T
+        num_steps = 60
+
+        warmup = blackjax.meads_adaptation(
+            logdensity,
+            num_chains=64,
+            num_folds=4,
+            low_rank_rank=2,
+            low_rank_window_fraction=0.0,
+        )
+        (_, params), _ = warmup.run(jax.random.key(2), init_pos, num_steps=num_steps)
+
+        floor_alpha = 1.0 - float(jnp.exp(-2.0 / num_steps))
+        self.assertGreater(float(params["alpha"]), 5.0 * floor_alpha)
 
 
 class TestMEADSLRDX64Sanity(BlackJAXTest):
