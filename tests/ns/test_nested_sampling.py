@@ -504,6 +504,177 @@ class NestedSliceSamplingTest(chex.TestCase):
             info.update_info["sentinel"], jnp.full((2,), sentinel)
         )
 
+    def test_robbins_monro_covariance_factor_unit(self):
+        """RM width adapter validates args, applies exact log-scale updates,
+        clamps per-step and global bounds, and ignores non-SliceInfo wrappers."""
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_covariance_factor(initial_scale=0.0)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_covariance_factor(gain=-0.1)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_covariance_factor(target_expansions=-1.0)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_covariance_factor(log_scale_bounds=(1.0, -1.0))
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_covariance_factor(max_log_step=-0.5)
+
+        init_state_fn = jax.vmap(
+            make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
+        )
+        positions = jax.random.normal(self.key, (30, 3))
+        state = base.init(positions, init_state_fn)
+
+        updater = nss.robbins_monro_covariance_factor(
+            target_expansions=0.767,
+            gain=0.5,
+            initial_scale=1.5,
+            log_scale_bounds=(-1.5, 1.5),
+            max_log_step=0.8,
+        )
+        params = updater(None, state, None, None)
+        self.assertIn("covariance_factor", params)
+        self.assertAlmostEqual(float(params["scale"]), 1.5, places=5)
+
+        # High stepping-out expansions from non-unit prev_scale -> exact RM formula
+        high_info = base.NSInfo(
+            particles=state.particles,
+            update_info=nss.SliceInfo(
+                is_accepted=jnp.ones((2, 4), dtype=bool),
+                num_expansions=jnp.full((2, 4), 2.0),
+                num_shrink=jnp.ones((2, 4)),
+                bracket_left=jnp.zeros((2, 4)),
+                bracket_right=jnp.ones((2, 4)),
+            ),
+        )
+        params_hi = updater(self.key, state, high_info, params)
+        expected_hi = float(jnp.exp(jnp.log(1.5) + 0.5 * (2.0 - 0.767)))
+        self.assertAlmostEqual(float(params_hi["scale"]), expected_hi, places=5)
+
+        # Low stepping-out expansions -> exact RM formula
+        low_info = base.NSInfo(
+            particles=state.particles,
+            update_info=nss.SliceInfo(
+                is_accepted=jnp.ones((2, 4), dtype=bool),
+                num_expansions=jnp.zeros((2, 4)),
+                num_shrink=jnp.ones((2, 4)),
+                bracket_left=jnp.zeros((2, 4)),
+                bracket_right=jnp.ones((2, 4)),
+            ),
+        )
+        params_lo = updater(self.key, state, low_info, params)
+        expected_lo = float(jnp.exp(jnp.log(1.5) + 0.5 * (0.0 - 0.767)))
+        self.assertAlmostEqual(float(params_lo["scale"]), expected_lo, places=5)
+
+        # Per-step max_log_step clamp (0.8) prevents single-step saturation,
+        # and repeated high-expansion steps saturate at exp(log_max)
+        huge_info = high_info._replace(
+            update_info=high_info.update_info._replace(
+                num_expansions=jnp.full((2, 4), 100.0)
+            )
+        )
+        params_step_clamped = updater(
+            self.key, state, huge_info, {**params, "scale": jnp.asarray(1.0)}
+        )
+        self.assertAlmostEqual(
+            float(params_step_clamped["scale"]), float(jnp.exp(0.8)), places=5
+        )
+        params_upper = updater(self.key, state, huge_info, params_step_clamped)
+        self.assertAlmostEqual(
+            float(params_upper["scale"]), float(jnp.exp(1.5)), places=5
+        )
+
+        # Lower clip bound respected
+        low_updater = nss.robbins_monro_covariance_factor(
+            target_expansions=0.767,
+            gain=5.0,
+            initial_scale=1.0,
+            log_scale_bounds=(-1.5, 1.0),
+            max_log_step=2.0,
+        )
+        params_lower = low_updater(
+            self.key, state, low_info, low_updater(self.key, state, None, None)
+        )
+        self.assertAlmostEqual(
+            float(params_lower["scale"]), float(jnp.exp(-1.5)), places=5
+        )
+
+        # Wrapped dict / None num_expansions / target_expansions=None leave scale unchanged
+        wrapped_info = base.NSInfo(particles=state.particles, update_info={"raw": 1})
+        params_wrapped = updater(self.key, state, wrapped_info, params_lo)
+        self.assertAlmostEqual(
+            float(params_wrapped["scale"]), float(params_lo["scale"]), places=6
+        )
+        none_exp_info = base.NSInfo(
+            particles=state.particles,
+            update_info=type("U", (), {"num_expansions": None})(),
+        )
+        params_none_exp = updater(self.key, state, none_exp_info, params_lo)
+        self.assertAlmostEqual(
+            float(params_none_exp["scale"]), float(params_lo["scale"]), places=6
+        )
+        fixed_updater = nss.robbins_monro_covariance_factor(
+            target_expansions=None, initial_scale=0.75
+        )
+        p_fix = fixed_updater(self.key, state, None, None)
+        p_fix2 = fixed_updater(self.key, state, high_info, p_fix)
+        self.assertAlmostEqual(float(p_fix2["scale"]), 0.75, places=5)
+
+    def test_adapt_width_flag_and_scaled_proposal(self):
+        """adapt_width=True (default) seeds 'scale'; adapt_width=False omits it;
+        both scan cleanly without pytree/dtype mismatch."""
+        positions = jax.random.normal(self.key, (20, 2))
+        algo_adapt = nss.as_top_level_api(
+            gaussian_logprior, gaussian_loglikelihood, num_inner_steps=4
+        )
+        algo_fixed = nss.as_top_level_api(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=4,
+            adapt_width=False,
+        )
+        state_adapt = algo_adapt.init(positions)
+        state_fixed = algo_fixed.init(positions)
+        self.assertIn("scale", state_adapt.inner_kernel_params)
+        self.assertNotIn("scale", state_fixed.inner_kernel_params)
+
+        # Verify carry pytree/dtype invariance under jax.lax.scan for both modes
+        keys = jax.random.split(self.key, 3)
+        for algo, st in ((algo_adapt, state_adapt), (algo_fixed, state_fixed)):
+            final_st, _ = jax.jit(
+                lambda s: jax.lax.scan(lambda c, k: algo.step(k, c), s, keys)
+            )(st)
+            chex.assert_trees_all_equal_shapes_and_dtypes(final_st, st)
+
+        # Low-level build_kernel defaults to adapt_width=False so pairing with
+        # live_covariance_factor scans cleanly
+        init_state_fn = make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
+        low_kernel = nss.build_kernel(init_state_fn, num_inner_steps=4)
+        low_state = nss.init(
+            positions,
+            init_state_fn=jax.vmap(init_state_fn),
+            update_inner_kernel_params_fn=nss.live_covariance_factor,
+        )
+        final_low, _ = jax.jit(
+            lambda s: jax.lax.scan(lambda c, k: low_kernel(k, c), s, keys)
+        )(low_state)
+        chex.assert_trees_all_equal_shapes_and_dtypes(final_low, low_state)
+
+        # covariance_proposal respects scale multiplier for both covariance_factor and cov
+        pos = jnp.zeros(3)
+        L = jnp.eye(3)
+        p1 = nss.covariance_proposal(
+            init_state_fn, -10.0, covariance_factor=L, scale=1.0
+        )
+        p2 = nss.covariance_proposal(
+            init_state_fn, -10.0, covariance_factor=L, scale=0.25
+        )
+        p3 = nss.covariance_proposal(init_state_fn, -10.0, cov=L, scale=0.25)
+        s1, _ = p1(self.key, pos, None)(1.0)
+        s2, _ = p2(self.key, pos, None)(1.0)
+        s3, _ = p3(self.key, pos, None)(1.0)
+        chex.assert_trees_all_close(s2.position, 0.25 * s1.position, atol=1e-6)
+        chex.assert_trees_all_close(s3.position, s2.position, atol=1e-6)
+
 
 class NestedSamplingStatisticalTest(chex.TestCase):
     """Statistical correctness tests for nested sampling algorithms."""
@@ -716,6 +887,54 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             jnp.logaddexp(state.integrator.logZ, state.integrator.logZ_live)
         )
         self.assertAlmostEqual(total_logZ, analytic_logZ, delta=0.75)
+
+    def test_nss_rm_thin_shell_evidence_and_width_adaptation(self):
+        """Online RM width adaptation shrinks slice scale to track local shell
+        thickness on a 3D thin spherical shell and recovers the analytic evidence."""
+        ndim = 3
+        r0, w0 = 1.5, 0.05
+
+        def logprior(x):
+            return stats.norm.logpdf(x).sum()
+
+        def loglikelihood(x):
+            return stats.norm.logpdf(jnp.linalg.norm(x), r0, w0)
+
+        # Analytic 1D radial integral for r ~ chi(ndim)
+        r_grid = jnp.linspace(1e-4, 6.0, 5000)
+        log_pr = (
+            (ndim - 1) * jnp.log(r_grid)
+            - 0.5 * r_grid**2
+            - (ndim / 2.0 - 1.0) * jnp.log(2.0)
+            - jax.scipy.special.gammaln(ndim / 2.0)
+        )
+        analytic_logZ = float(
+            jax.scipy.special.logsumexp(log_pr + stats.norm.logpdf(r_grid, r0, w0))
+            + jnp.log(r_grid[1] - r_grid[0])
+        )
+
+        n_live = 100
+        key = jax.random.key(0)
+        key, init_key = jax.random.split(key)
+        positions = jax.random.normal(init_key, (n_live, ndim))
+
+        algo = nss.as_top_level_api(
+            logprior, loglikelihood, num_inner_steps=6, num_delete=5
+        )
+        state = algo.init(positions)
+        step = jax.jit(algo.step)
+        for _ in range(250):
+            if float(state.integrator.logZ_live - state.integrator.logZ) < -3.0:
+                break
+            key, sub = jax.random.split(key)
+            state, _ = step(sub, state)
+
+        total_logZ = float(
+            jnp.logaddexp(state.integrator.logZ, state.integrator.logZ_live)
+        )
+        self.assertAlmostEqual(total_logZ, analytic_logZ, delta=0.6)
+        # Width scale must shrink well below 1.0 to track the thin shell
+        self.assertLess(float(state.inner_kernel_params["scale"]), 0.3)
 
     def test_swig_2d_gaussian_evidence(self):
         """End-to-end: the SwiG (slice-within-Gibbs) sampler recovers the analytic

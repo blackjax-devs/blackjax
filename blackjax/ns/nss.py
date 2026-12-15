@@ -50,9 +50,18 @@ __all__ = [
     "live_covariance",
     "live_covariance_factor",
     "live_widths",
+    "robbins_monro_covariance_factor",
     "slice_constrained_step",
     "swig_as_top_level_api",
 ]
+
+# Theorem 3 of Yallup, Kroupa & Handley (2026, arXiv:2601.23252): in a
+# high-dimensional ellipsoid the expected slice cost is minimised at
+# w_* = kappa_inf * E[l] with kappa_inf ≈ 1.3035. Since E[N_out] = E[l] / w
+# holds identically for any geometry (Theorem 1), the optimal expected number
+# of stepping-out expansions is the universal constant 1 / kappa_inf ≈ 0.767.
+_OPTIMAL_SLICE_WIDTH_RATIO = 1.3035
+_TARGET_STEPPING_OUT_EXPANSIONS = 1.0 / _OPTIMAL_SLICE_WIDTH_RATIO
 
 
 def sample_direction_from_covariance_factor(
@@ -125,6 +134,7 @@ def covariance_proposal(
     cov: Array | None = None,
     *,
     covariance_factor: Array | None = None,
+    scale: float | Array = 1.0,
 ) -> Callable:
     """Proposal generator for nested slice sampling.
 
@@ -151,6 +161,9 @@ def covariance_proposal(
         not supplied.
     covariance_factor
         Precomputed lower-triangular Cholesky factor of the live covariance.
+    scale
+        Multiplicative scalar applied to ``covariance_factor`` to tune the
+        initial slice bracket width (default ``1.0``).
 
     Returns
     -------
@@ -163,10 +176,14 @@ def covariance_proposal(
     elif cov is not None:
         raise ValueError("Specify only one of cov and covariance_factor")
 
+    scaled_factor = (
+        jnp.asarray(scale, dtype=covariance_factor.dtype) * covariance_factor
+    )
+
     def proposal_generator(rng_key, position, logdensity_fn):
         del logdensity_fn  # NS gates on the recorded loglikelihood, not logdensity
         direction = sample_direction_from_covariance_factor(
-            rng_key, position, covariance_factor
+            rng_key, position, scaled_factor
         )
 
         def slice_fn(t):
@@ -212,7 +229,7 @@ def coordinate_proposal(
 def live_covariance(
     rng_key: PRNGKey,
     state: NSState,
-    info: NSInfo,
+    info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
 ) -> dict[str, ArrayTree]:
     """Compute the live-point covariance for covariance-based custom proposals.
@@ -241,9 +258,9 @@ def live_covariance(
 
 
 def live_covariance_factor(
-    rng_key: PRNGKey,
+    rng_key: PRNGKey | None,
     state: NSState,
-    info: NSInfo,
+    info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
 ) -> dict[str, ArrayTree]:
     """Factor the live-point covariance once per nested-sampling step.
@@ -268,10 +285,116 @@ def live_covariance_factor(
     return {"covariance_factor": jnp.linalg.cholesky(covariance)}
 
 
+def robbins_monro_covariance_factor(
+    target_expansions: float | None = _TARGET_STEPPING_OUT_EXPANSIONS,
+    gain: float = 0.5,
+    initial_scale: float = 1.0,
+    log_scale_bounds: tuple[float, float] = (-10.0, 3.0),
+    max_log_step: float = 1.0,
+) -> Callable:
+    """Build an ``inner_kernel_params`` callback with online RM width tuning.
+
+    Pairs :func:`live_covariance_factor` with a scalar multiplier ``scale``
+    adapted by Robbins--Monro stochastic approximation using Theorem 1--3 of
+    Yallup, Kroupa & Handley (2026, arXiv:2601.23252). Because
+    ``E[N_out] = E[l] / w`` holds identically for any contour geometry and the
+    optimal width satisfies ``w_* = kappa_inf * E[l]`` (``kappa_inf ≈ 1.3035``),
+    updating
+
+    .. code::
+
+        delta = clip(gain * (mean(N_out) - target_expansions),
+                     -max_log_step, max_log_step)
+        log s_{k+1} = clip(log s_k + delta, log_min, log_max)
+
+    with ``target_expansions = 1 / kappa_inf ≈ 0.767`` tracks the optimal slice
+    width online even on curved, thin-shell, or multimodal contours.
+
+    Adaptation reads ``info.update_info.num_expansions``; if a custom
+    ``update_strategy`` returns an ``update_info`` without a non-``None``
+    ``num_expansions`` attribute, ``scale`` is left unchanged.
+
+    Parameters
+    ----------
+    target_expansions
+        Target mean number of stepping-out expansions per slice
+        (default ``1 / 1.3035 ≈ 0.767``). Pass ``None`` to keep ``scale``
+        fixed at ``initial_scale``.
+    gain
+        Robbins--Monro step gain applied to ``mean(N_out) - target_expansions``
+        (default ``0.5``).
+    initial_scale
+        Initial slice-width multiplier seeded at ``init`` (default ``1.0``).
+        Clipped to ``[exp(log_min), exp(log_max)]``.
+    log_scale_bounds
+        ``(min, max)`` clip bounds for ``log(scale)`` (default ``(-10.0, 3.0)``).
+    max_log_step
+        Symmetric per-step clamp on the log-scale increment (default ``1.0``),
+        preventing a single high-expansion tangent slice from slamming
+        ``scale`` into the upper bound.
+
+    Returns
+    -------
+    An adaptive-kernel callback ``(rng_key, state, info, params) -> params``
+    returning ``{"covariance_factor": L, "scale": scale}``.
+    """
+    log_min, log_max = log_scale_bounds
+    if initial_scale <= 0.0:
+        raise ValueError(f"initial_scale must be > 0, got {initial_scale}")
+    if gain < 0.0:
+        raise ValueError(f"gain must be >= 0, got {gain}")
+    if max_log_step < 0.0:
+        raise ValueError(f"max_log_step must be >= 0, got {max_log_step}")
+    if log_min > log_max:
+        raise ValueError(
+            f"log_scale_bounds must satisfy min <= max, got {log_scale_bounds}"
+        )
+    if target_expansions is not None and target_expansions < 0.0:
+        raise ValueError(f"target_expansions must be >= 0, got {target_expansions}")
+
+    def update_params(
+        rng_key: PRNGKey | None,
+        state: NSState,
+        info: NSInfo | None,
+        params: dict[str, ArrayTree] | None = None,
+    ) -> dict[str, ArrayTree]:
+        factor = jnp.asarray(
+            live_covariance_factor(rng_key, state, info, params)["covariance_factor"]
+        )
+        if info is None or params is None or "scale" not in params:
+            log_init = jnp.clip(
+                jnp.log(jnp.asarray(initial_scale, dtype=factor.dtype)),
+                min=log_min,
+                max=log_max,
+            )
+            scale = jnp.exp(log_init).astype(factor.dtype)
+        else:
+            prev_scale = jnp.asarray(params["scale"], dtype=factor.dtype)
+            expansions = getattr(info.update_info, "num_expansions", None)
+            if target_expansions is not None and expansions is not None:
+                mean_expansions = jnp.mean(jnp.asarray(expansions, dtype=factor.dtype))
+                delta = jnp.clip(
+                    gain * (mean_expansions - target_expansions),
+                    min=-max_log_step,
+                    max=max_log_step,
+                )
+                prev_log = jnp.log(prev_scale)
+                log_scale = prev_log + delta
+                log_scale = jnp.where(jnp.isfinite(log_scale), log_scale, prev_log)
+                scale = jnp.exp(jnp.clip(log_scale, min=log_min, max=log_max)).astype(
+                    factor.dtype
+                )
+            else:
+                scale = prev_scale
+        return {"covariance_factor": factor, "scale": scale}
+
+    return update_params
+
+
 def live_widths(
     rng_key: PRNGKey,
     state: NSState,
-    info: NSInfo,
+    info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
 ) -> dict[str, ArrayTree]:
     """Per-axis live-point spread (std): the per-coordinate slice widths for SwiG.
@@ -308,12 +431,16 @@ def slice_constrained_step(
 
 
 def _resolve_inner_kernel_params(
-    proposal: Callable, inner_kernel_params: Callable | None
+    proposal: Callable,
+    inner_kernel_params: Callable | None,
+    adapt_width: bool = True,
 ) -> Callable:
     """Choose optimized defaults without breaking covariance-based proposals."""
     if inner_kernel_params is not None:
         return inner_kernel_params
     if proposal is covariance_proposal:
+        if adapt_width:
+            return robbins_monro_covariance_factor()
         return live_covariance_factor
     return live_covariance
 
@@ -322,11 +449,12 @@ def build_kernel(
     init_state_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 10,
+    max_steps: int = 200,
     max_shrinkage: int = 100,
     proposal: Callable = covariance_proposal,
     inner_kernel_params: Callable | None = None,
     update_strategy: Callable = update_with_mcmc_take_last,
+    adapt_width: bool = False,
 ) -> Callable:
     """Build the Nested Slice Sampling kernel.
 
@@ -341,30 +469,41 @@ def build_kernel(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per slice (default 10).
+        Cap on stepping-out expansions per slice (default 200).
     max_shrinkage
         Cap on shrinkage evaluations per slice (default 100).
     proposal
         Proposal factory ``(init_state_fn, loglikelihood_0, **params) ->
         proposal_generator`` (:func:`covariance_proposal` by default). The
-        default proposal consumes a precomputed ``covariance_factor``. Override
-        to write a custom nested stepper.
+        default proposal consumes a precomputed ``covariance_factor`` and
+        optional ``scale``. Override to write a custom nested stepper.
     inner_kernel_params
         Computes the inner-kernel parameters from the live points each step,
         ``(rng_key, state, info, params) -> params``. When ``None``, uses
-        :func:`live_covariance_factor` with the default proposal and
-        :func:`live_covariance` with a custom proposal, preserving the existing
-        covariance-based extension seam.
+        :func:`robbins_monro_covariance_factor` (when ``adapt_width=True``) or
+        :func:`live_covariance_factor` (when ``adapt_width=False``) with the
+        default proposal, and :func:`live_covariance` with a custom proposal,
+        preserving the existing covariance-based extension seam.
     update_strategy
         Inner-kernel factory
         (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
         See :func:`~blackjax.ns.from_mcmc.build_kernel` for the contract.
+    adapt_width
+        Whether to enable online Robbins--Monro slice-width adaptation when
+        using the default proposal and ``inner_kernel_params=None``
+        (default ``False`` on the low-level kernel to preserve pytree
+        compatibility with :func:`live_covariance_factor` at ``init``;
+        :func:`as_top_level_api` defaults to ``True``). When setting
+        ``adapt_width=True`` on ``build_kernel``, pair ``init`` with
+        :func:`robbins_monro_covariance_factor`.
 
     Returns
     -------
     A kernel ``kernel(rng_key, state)`` that returns ``(new_state, info)``.
     """
-    inner_kernel_params = _resolve_inner_kernel_params(proposal, inner_kernel_params)
+    inner_kernel_params = _resolve_inner_kernel_params(
+        proposal, inner_kernel_params, adapt_width=adapt_width
+    )
     slice_kernel = build_slice_kernel(
         interval=stepping_out,
         max_expansions=max_steps,
@@ -436,7 +575,7 @@ def build_swig_kernel(
     init_state_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 10,
+    max_steps: int = 200,
     max_shrinkage: int = 100,
     proposal: Callable = coordinate_proposal,
     coordinate_order: Callable = random_order,
@@ -466,7 +605,7 @@ def build_swig_kernel(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per univariate slice (default 10).
+        Cap on stepping-out expansions per univariate slice (default 200).
     max_shrinkage
         Cap on shrinkage evaluations per univariate slice (default 100).
     proposal
@@ -514,11 +653,12 @@ def as_top_level_api(
     loglikelihood_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 10,
+    max_steps: int = 200,
     max_shrinkage: int = 100,
     proposal: Callable = covariance_proposal,
     inner_kernel_params: Callable | None = None,
     update_strategy: Callable = update_with_mcmc_take_last,
+    adapt_width: bool = True,
 ) -> SamplingAlgorithm:
     """Creates a Nested Slice Sampling (NSS) algorithm, ``blackjax.nss``.
 
@@ -541,24 +681,29 @@ def as_top_level_api(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per slice (default 10).
+        Cap on stepping-out expansions per slice (default 200).
     max_shrinkage
         Cap on shrinkage evaluations per slice (default 100).
     proposal
         Proposal factory ``(init_state_fn, loglikelihood_0, **params) ->
         proposal_generator`` (:func:`covariance_proposal` by default). The
-        default proposal consumes a precomputed ``covariance_factor``. Override
-        to write a custom nested stepper.
+        default proposal consumes a precomputed ``covariance_factor`` and
+        optional ``scale``. Override to write a custom nested stepper.
     inner_kernel_params
         Computes the inner-kernel parameters from the live points,
         ``(rng_key, state, info, params) -> params``. When ``None``, uses
-        :func:`live_covariance_factor` with the default proposal and
-        :func:`live_covariance` with a custom proposal. Used both to seed
-        ``init`` and to update each step.
+        :func:`robbins_monro_covariance_factor` (when ``adapt_width=True``) or
+        :func:`live_covariance_factor` (when ``adapt_width=False``) with the
+        default proposal, and :func:`live_covariance` with a custom proposal.
+        Used both to seed ``init`` and to update each step.
     update_strategy
         Inner-kernel factory
         (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
         See :func:`~blackjax.ns.from_mcmc.build_kernel` for the contract.
+    adapt_width
+        Whether to enable online Robbins--Monro slice-width adaptation when
+        using the default proposal and ``inner_kernel_params=None``
+        (default ``True``).
 
     Returns
     -------
@@ -579,7 +724,9 @@ def as_top_level_api(
     weighted correctly in the resampled posterior, but may be absent from the final
     live set.
     """
-    inner_kernel_params = _resolve_inner_kernel_params(proposal, inner_kernel_params)
+    inner_kernel_params = _resolve_inner_kernel_params(
+        proposal, inner_kernel_params, adapt_width=adapt_width
+    )
     init_state_fn = partial(
         init_state_strategy,
         logprior_fn=logprior_fn,
@@ -615,7 +762,7 @@ def swig_as_top_level_api(
     loglikelihood_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 10,
+    max_steps: int = 200,
     max_shrinkage: int = 100,
     proposal: Callable = coordinate_proposal,
     coordinate_order: Callable = random_order,
@@ -645,7 +792,7 @@ def swig_as_top_level_api(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per univariate slice (default 10).
+        Cap on stepping-out expansions per univariate slice (default 200).
     max_shrinkage
         Cap on shrinkage evaluations per univariate slice (default 100).
     proposal
