@@ -138,6 +138,7 @@ slice_sampling = generate_top_level_api_from(_slice)
 coordinate_slice = GenerateSamplingAPI(
     _slice.coordinate_slice, _slice.init, _slice.build_coordinate_kernel
 )
+nurs = GenerateSamplingAPI(_slice.nurs, _slice.init, _slice.build_nurs_kernel)
 ghmc = generate_top_level_api_from(_ghmc)
 barker = generate_top_level_api_from(_barker)
 barker_proposal = barker  # backwards-compatible alias
@@ -266,6 +267,7 @@ __all__ = [
     "elliptical_slice",
     "slice_sampling",
     "coordinate_slice",
+    "nurs",
     "gist_step_size",
     "gist_trajectory_length",
     "mclmc",
