@@ -16,7 +16,9 @@
 An example implementation of Nested Sampling with a slice sampler as the inner
 MCMC kernel (Yallup, Kroupa & Handley, 2026, arXiv:2601.23252). The default
 :func:`build_kernel` uses hit-and-run moves shaped by the live-point covariance;
-:func:`build_swig_kernel` offers an axis-aligned slice-within-Gibbs alternative.
+:func:`build_swig_kernel` offers an axis-aligned slice-within-Gibbs alternative;
+:func:`build_nurs_kernel` replaces slice sampling with the vectorized
+No-Underrun Sampler (Bou-Rabee et al., 2025, arXiv:2501.18548).
 """
 
 from collections.abc import Callable
@@ -29,6 +31,7 @@ import jax.numpy as jnp
 from blackjax import SamplingAlgorithm
 from blackjax.mcmc.slice import SliceInfo, random_order, stepping_out
 from blackjax.mcmc.slice import build_kernel as build_slice_kernel
+from blackjax.mcmc.slice import build_nurs_kernel as build_mcmc_nurs_kernel
 from blackjax.ns.adaptive import init
 from blackjax.ns.base import NSInfo, NSState, init_state_strategy
 from blackjax.ns.from_mcmc import build_kernel as build_from_mcmc_kernel
@@ -42,6 +45,7 @@ from blackjax.types import Array, ArrayTree, PRNGKey
 __all__ = [
     "as_top_level_api",
     "build_kernel",
+    "build_nurs_kernel",
     "build_swig_kernel",
     "coordinate_constrained_step",
     "coordinate_proposal",
@@ -50,7 +54,9 @@ __all__ = [
     "live_covariance",
     "live_covariance_factor",
     "live_widths",
+    "nurs_as_top_level_api",
     "robbins_monro_covariance_factor",
+    "robbins_monro_nurs_covariance_factor",
     "slice_constrained_step",
     "swig_as_top_level_api",
 ]
@@ -136,17 +142,17 @@ def covariance_proposal(
     covariance_factor: Array | None = None,
     scale: float | Array = 1.0,
 ) -> Callable:
-    """Proposal generator for nested slice sampling.
+    """Proposal generator for nested slice and NURS sampling.
 
     The nested-sampling analogue of
     :func:`~blackjax.mcmc.slice.direction_proposal`: it steps along a
-    covariance-shaped direction and gates the hard likelihood constraint into
-    ``is_valid``. The returned ``slice_fn`` builds the candidate particle
-    (recording its log-likelihood, computed once) and reports it admissible only
-    when ``loglikelihood > loglikelihood_0``. Override it to write a custom
-    nested stepper.
+    covariance-shaped direction (optionally scaled by ``scale``) and gates the
+    hard likelihood constraint into ``is_valid``. The returned ``slice_fn``
+    builds the candidate particle (recording its log-likelihood, computed once)
+    and reports it admissible only when ``loglikelihood > loglikelihood_0``.
+    Override it to write a custom nested stepper.
 
-    The default NSS kernel supplies ``covariance_factor`` so the Cholesky
+    The default NSS / NNURS kernels supply ``covariance_factor`` so the Cholesky
     factorization is shared by all inner steps. ``cov`` remains supported for
     covariance-based custom parameter callbacks and direct callers.
 
@@ -163,11 +169,11 @@ def covariance_proposal(
         Precomputed lower-triangular Cholesky factor of the live covariance.
     scale
         Multiplicative scalar applied to ``covariance_factor`` to tune the
-        initial slice bracket width (default ``1.0``).
+        initial slice bracket width or NURS lattice spacing (default ``1.0``).
 
     Returns
     -------
-    A proposal generator consumed by the univariate slice kernel.
+    A proposal generator consumed by the univariate slice / NURS kernel.
     """
     if covariance_factor is None:
         if cov is None:
@@ -227,7 +233,7 @@ def coordinate_proposal(
 
 
 def live_covariance(
-    rng_key: PRNGKey,
+    rng_key: PRNGKey | None,
     state: NSState,
     info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
@@ -392,7 +398,7 @@ def robbins_monro_covariance_factor(
 
 
 def live_widths(
-    rng_key: PRNGKey,
+    rng_key: PRNGKey | None,
     state: NSState,
     info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
@@ -842,6 +848,303 @@ def swig_as_top_level_api(
         max_shrinkage=max_shrinkage,
         proposal=proposal,
         coordinate_order=coordinate_order,
+        inner_kernel_params=inner_kernel_params,
+        update_strategy=update_strategy,
+    )
+
+    def init_fn(position, rng_key=None):
+        return init(
+            position,
+            init_state_fn=jax.vmap(init_state_fn),
+            update_inner_kernel_params_fn=inner_kernel_params,
+            rng_key=rng_key,
+        )
+
+    def step_fn(rng_key, state):
+        return kernel(rng_key, state)
+
+    return SamplingAlgorithm(init_fn, step_fn)
+
+
+def robbins_monro_nurs_covariance_factor(
+    target_move_rate: float | None = 0.6,
+    gain: float = 0.5,
+    initial_scale: float = 0.5,
+    log_scale_bounds: tuple[float, float] = (-10.0, 3.0),
+) -> Callable:
+    """Build an ``inner_kernel_params`` callback for Nested NURS (``nnurs``).
+
+    Pairs :func:`live_covariance_factor` (for strictly affine-invariant
+    hit-and-run directions in the live-point covariance metric) with a scalar
+    multiplier ``scale`` adapted online via Robbins--Monro stochastic
+    approximation targeting ``mean(is_accepted) = target_move_rate``:
+
+    .. code::
+
+        log s_{k+1} = clip(log s_k + gain * (mean(moved) - target_move_rate),
+                           log_min, log_max)
+
+    Adaptation reads ``info.update_info.is_accepted``; if a custom
+    ``update_strategy`` returns an ``update_info`` without a non-``None``
+    ``is_accepted`` attribute, ``scale`` is left unchanged. Because ``scale``
+    is folded into :func:`covariance_proposal` while the inner NURS kernel runs
+    at unit base spacing, ``info.update_info.step_size`` reports the unit
+    jitter in ``[0.5, 1.5]`` and the adapted scale lives in
+    ``state.inner_kernel_params["scale"]``.
+
+    Parameters
+    ----------
+    target_move_rate
+        Target fraction of NURS transitions that move to a distinct point in
+        ``O \\ {theta_0}`` (default ``0.6``). Pass ``None`` to keep ``scale``
+        fixed at ``initial_scale``.
+    gain
+        Robbins--Monro step gain (default ``0.5``).
+    initial_scale
+        Initial direction multiplier seeded at ``init`` (default ``0.5``, which
+        gives unit Mahalanobis lattice spacing since
+        :func:`sample_direction_from_covariance_factor` has Mahalanobis norm 2).
+        Clipped to ``[exp(log_min), exp(log_max)]``.
+    log_scale_bounds
+        ``(min, max)`` clip bounds for ``log(scale)`` (default
+        ``(-10.0, 3.0)``).
+
+    Returns
+    -------
+    An adaptive-kernel callback ``(rng_key, state, info, params) -> params``
+    returning ``{"covariance_factor": L, "scale": scale}``.
+    """
+    log_min, log_max = log_scale_bounds
+    if initial_scale <= 0.0:
+        raise ValueError(f"initial_scale must be > 0, got {initial_scale}")
+    if gain < 0.0:
+        raise ValueError(f"gain must be >= 0, got {gain}")
+    if log_min > log_max:
+        raise ValueError(
+            f"log_scale_bounds must satisfy min <= max, got {log_scale_bounds}"
+        )
+    if target_move_rate is not None and not (0.0 < target_move_rate < 1.0):
+        raise ValueError(f"target_move_rate must be in (0, 1), got {target_move_rate}")
+
+    def update_params(
+        rng_key: PRNGKey | None,
+        state: NSState,
+        info: NSInfo | None,
+        params: dict[str, ArrayTree] | None = None,
+    ) -> dict[str, ArrayTree]:
+        factor = jnp.asarray(
+            live_covariance_factor(rng_key, state, info, params)["covariance_factor"]
+        )
+        if info is None or params is None or "scale" not in params:
+            log_init = jnp.clip(
+                jnp.log(jnp.asarray(initial_scale, dtype=factor.dtype)),
+                min=log_min,
+                max=log_max,
+            )
+            scale = jnp.exp(log_init).astype(factor.dtype)
+        else:
+            prev = jnp.asarray(params["scale"], dtype=factor.dtype)
+            accepted = getattr(info.update_info, "is_accepted", None)
+            if target_move_rate is not None and accepted is not None:
+                move_rate = jnp.mean(jnp.asarray(accepted, dtype=factor.dtype))
+                prev_log = jnp.log(prev)
+                log_s = prev_log + gain * (move_rate - target_move_rate)
+                log_s = jnp.where(jnp.isfinite(log_s), log_s, prev_log)
+                scale = jnp.exp(jnp.clip(log_s, min=log_min, max=log_max)).astype(
+                    factor.dtype
+                )
+            else:
+                scale = prev
+        return {"covariance_factor": factor, "scale": scale}
+
+    return update_params
+
+
+def _resolve_nurs_inner_kernel_params(
+    proposal: Callable,
+    inner_kernel_params: Callable | None,
+    adapt_width: bool = True,
+) -> Callable:
+    if inner_kernel_params is not None:
+        return inner_kernel_params
+    if proposal is covariance_proposal:
+        if adapt_width:
+            return robbins_monro_nurs_covariance_factor()
+        return live_covariance_factor
+    return live_covariance
+
+
+def build_nurs_kernel(
+    init_state_fn: Callable,
+    num_inner_steps: int,
+    num_delete: int = 1,
+    max_doublings: int = 3,
+    threshold: float = 1e-3,
+    selection: str = "metropolized",
+    vectorize_doublings: bool = True,
+    proposal: Callable = covariance_proposal,
+    inner_kernel_params: Callable | None = None,
+    update_strategy: Callable = update_with_mcmc_take_last,
+    adapt_width: bool = False,
+) -> Callable:
+    """Build the Nested No-Underrun Sampling (``nnurs``) kernel.
+
+    Composes :func:`~blackjax.mcmc.slice.build_nurs_kernel` with
+    :func:`slice_constrained_step` and
+    :func:`~blackjax.ns.from_mcmc.build_kernel`. By default, each replacement
+    step takes a hit-and-run NURS move in the live-point covariance metric
+    (:func:`covariance_proposal`, matching Bou-Rabee et al. 2025).
+
+    Parameters
+    ----------
+    init_state_fn
+        Builds a particle state from a position and birth log-likelihood.
+    num_inner_steps
+        Number of NURS steps per replacement particle.
+    num_delete
+        Number of particles deleted and replaced per step (default ``1``).
+    max_doublings
+        Maximum NURS orbit doublings per step (default ``3``, up to 8 points).
+    threshold
+        Endpoint-to-total mass stopping threshold ``eps`` (default ``1e-3``).
+    selection
+        NURS orbit selection rule: ``"metropolized"`` (default) or
+        ``"categorical"``.
+    vectorize_doublings
+        If ``True`` (default), evaluate all ``2 ** max_doublings - 1`` lattice
+        points in a single ``jax.vmap`` wave per step.
+    proposal
+        Proposal factory ``(init_state_fn, loglikelihood_0, **params) ->
+        proposal_generator`` (:func:`covariance_proposal` by default).
+    inner_kernel_params
+        Live-particle parameter callback ``(rng_key, state, info, params) ->
+        params``. Defaults to :func:`robbins_monro_nurs_covariance_factor`
+        (when ``adapt_width=True``) or :func:`live_covariance_factor` (when
+        ``adapt_width=False``) with :func:`covariance_proposal`, else
+        :func:`live_covariance`.
+    update_strategy
+        Inner-kernel factory
+        (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
+    adapt_width
+        Whether to enable online Robbins--Monro lattice-spacing adaptation when
+        using the default proposal and ``inner_kernel_params=None`` (default
+        ``False`` on the low-level kernel for pytree compatibility with
+        :func:`live_covariance_factor` at ``init``; :func:`nurs_as_top_level_api`
+        defaults to ``True``).
+
+    Returns
+    -------
+    A kernel ``kernel(rng_key, state)`` that returns ``(new_state, info)``.
+    """
+    inner_kernel_params = _resolve_nurs_inner_kernel_params(
+        proposal, inner_kernel_params, adapt_width=adapt_width
+    )
+    nurs_kernel = build_mcmc_nurs_kernel(
+        max_doublings=max_doublings,
+        threshold=threshold,
+        selection=selection,
+        vectorize_doublings=vectorize_doublings,
+    )
+    constrained_step_fn = slice_constrained_step(init_state_fn, nurs_kernel, proposal)
+    return build_from_mcmc_kernel(
+        constrained_step_fn,
+        num_inner_steps,
+        inner_kernel_params,
+        num_delete,
+        update_strategy=update_strategy,
+    )
+
+
+def nurs_as_top_level_api(
+    logprior_fn: Callable,
+    loglikelihood_fn: Callable,
+    num_inner_steps: int,
+    num_delete: int = 1,
+    max_doublings: int = 3,
+    threshold: float = 1e-3,
+    selection: str = "metropolized",
+    vectorize_doublings: bool = True,
+    proposal: Callable = covariance_proposal,
+    inner_kernel_params: Callable | None = None,
+    update_strategy: Callable = update_with_mcmc_take_last,
+    adapt_width: bool = True,
+) -> SamplingAlgorithm:
+    """Creates a Nested No-Underrun Sampling (``nnurs``) algorithm, ``blackjax.nnurs``.
+
+    Nested Sampling with a vectorized hit-and-run No-Underrun Sampler
+    (Bou-Rabee et al. 2025) inner kernel in the live-point covariance metric
+    with online Robbins--Monro lattice-spacing adaptation.
+
+    Parameters
+    ----------
+    logprior_fn
+        Log-prior of a single particle.
+    loglikelihood_fn
+        Log-likelihood of a single particle.
+    num_inner_steps
+        Number of NURS steps per replacement particle.
+    num_delete
+        Number of particles deleted and replaced per step (default ``1``).
+    max_doublings
+        Maximum NURS orbit doublings per step (default ``3``).
+    threshold
+        Endpoint-to-total mass stopping threshold ``eps`` (default ``1e-3``).
+    selection
+        NURS orbit selection rule: ``"metropolized"`` (default) or
+        ``"categorical"``.
+    vectorize_doublings
+        If ``True`` (default), evaluate all ``2 ** max_doublings - 1`` lattice
+        points in a single ``jax.vmap`` wave per step.
+    proposal
+        Proposal factory (:func:`covariance_proposal` by default).
+    inner_kernel_params
+        Live-particle parameter callback. When ``None``, uses
+        :func:`robbins_monro_nurs_covariance_factor` (when ``adapt_width=True``)
+        or :func:`live_covariance_factor` (when ``adapt_width=False``) with
+        :func:`covariance_proposal`, and :func:`live_covariance` with a custom
+        proposal.
+    update_strategy
+        Inner-kernel factory
+        (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
+    adapt_width
+        Whether to enable online Robbins--Monro lattice-spacing adaptation when
+        using the default proposal and ``inner_kernel_params=None`` (default
+        ``True``).
+
+    Returns
+    -------
+    A ``SamplingAlgorithm`` whose ``step(rng_key, state)`` returns
+    ``(new_state, info)``.
+
+    Notes
+    -----
+    The live particles in the run state (``state.particles``) are **not** posterior
+    samples: they are the current likelihood shell and at termination collapse to
+    the highest-likelihood mode. For correctly-weighted posterior draws, pass the
+    dead points through :func:`~blackjax.ns.utils.finalise` and resample with
+    :func:`~blackjax.ns.utils.sample`.
+
+    Because the adapted spacing ``scale`` is folded into :func:`covariance_proposal`,
+    ``info.update_info.step_size`` records the unit jitter in ``[0.5, 1.5]`` while
+    the adapted scale is stored in ``state.inner_kernel_params["scale"]``.
+    """
+    inner_kernel_params = _resolve_nurs_inner_kernel_params(
+        proposal, inner_kernel_params, adapt_width=adapt_width
+    )
+    init_state_fn = partial(
+        init_state_strategy,
+        logprior_fn=logprior_fn,
+        loglikelihood_fn=loglikelihood_fn,
+    )
+    kernel = build_nurs_kernel(
+        init_state_fn,
+        num_inner_steps,
+        num_delete,
+        max_doublings=max_doublings,
+        threshold=threshold,
+        selection=selection,
+        vectorize_doublings=vectorize_doublings,
+        proposal=proposal,
         inner_kernel_params=inner_kernel_params,
         update_strategy=update_strategy,
     )

@@ -9,6 +9,7 @@ import jax.scipy.stats as stats
 from absl.testing import absltest, parameterized
 from scipy.stats import norm
 
+import blackjax
 from blackjax.mcmc import random_walk
 from blackjax.mcmc.slice import fixed_order
 from blackjax.ns import adaptive, base, from_mcmc, integrator, nss, utils
@@ -460,9 +461,13 @@ class NestedSliceSamplingTest(chex.TestCase):
         new_state, _ = jax.jit(algo.step)(self.key, state)
         chex.assert_shape(new_state.particles.position, (20, 2))
 
-    @parameterized.parameters(nss.as_top_level_api, nss.swig_as_top_level_api)
+    @parameterized.parameters(
+        nss.as_top_level_api,
+        nss.swig_as_top_level_api,
+        nss.nurs_as_top_level_api,
+    )
     def test_update_strategy_seam(self, api):
-        """update_strategy reaches the engine on both top-level APIs, built once
+        """update_strategy reaches the engine on all three top-level APIs, built once
         with the caller's num_inner_steps / num_delete, and the updater it
         returns is the one the kernel actually runs."""
         calls = []
@@ -674,6 +679,193 @@ class NestedSliceSamplingTest(chex.TestCase):
         s3, _ = p3(self.key, pos, None)(1.0)
         chex.assert_trees_all_close(s2.position, 0.25 * s1.position, atol=1e-6)
         chex.assert_trees_all_close(s3.position, s2.position, atol=1e-6)
+
+    def test_robbins_monro_nurs_covariance_factor_unit(self):
+        """RM NURS updater validates args, returns Cholesky factor, applies exact
+        RM updates, clips bounds, and ignores non-NURS update_info."""
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_nurs_covariance_factor(initial_scale=0.0)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_nurs_covariance_factor(gain=-0.1)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_nurs_covariance_factor(target_move_rate=0.0)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_nurs_covariance_factor(target_move_rate=1.0)
+        with self.assertRaises(ValueError):
+            nss.robbins_monro_nurs_covariance_factor(log_scale_bounds=(1.0, -1.0))
+
+        cov_true = jnp.array([[2.0, 0.8], [0.8, 0.5]])
+        chol = jnp.linalg.cholesky(cov_true)
+        positions = jax.random.normal(self.key, (200, 2)) @ chol.T
+        init_state_fn = jax.vmap(
+            make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
+        )
+        particles = init_state_fn(positions)
+        state = base.NSState(particles=particles)
+
+        updater = nss.robbins_monro_nurs_covariance_factor(
+            target_move_rate=0.6,
+            gain=0.5,
+            initial_scale=0.5,
+            log_scale_bounds=(-1.0, 1.0),
+        )
+        params0 = updater(None, state, None, None)
+        factor = params0["covariance_factor"]
+        chex.assert_shape(factor, (2, 2))
+        emp_cov = jnp.cov(positions, rowvar=False, ddof=0)
+        chex.assert_trees_all_close(factor @ factor.T, emp_cov, atol=1e-4)
+        self.assertAlmostEqual(float(params0["scale"]), 0.5, places=5)
+
+        class _DummyInfo:
+            def __init__(self, is_accepted):
+                self.update_info = type("U", (), {"is_accepted": is_accepted})()
+
+        # Exact RM upward/downward updates
+        params_up = updater(
+            self.key, state, _DummyInfo(jnp.ones((2, 4), dtype=bool)), params0
+        )
+        self.assertAlmostEqual(
+            float(params_up["scale"]),
+            float(jnp.exp(jnp.log(0.5) + 0.5 * (1.0 - 0.6))),
+            places=5,
+        )
+        params_down = updater(
+            self.key, state, _DummyInfo(jnp.zeros((2, 4), dtype=bool)), params0
+        )
+        self.assertAlmostEqual(
+            float(params_down["scale"]),
+            float(jnp.exp(jnp.log(0.5) + 0.5 * (0.0 - 0.6))),
+            places=5,
+        )
+
+        # Clip bounds respected (lower & upper)
+        clip_updater = nss.robbins_monro_nurs_covariance_factor(
+            target_move_rate=0.6,
+            gain=10.0,
+            initial_scale=1.0,
+            log_scale_bounds=(-1.0, 1.0),
+        )
+        p_init = clip_updater(self.key, state, None, None)
+        p_hi = clip_updater(
+            self.key, state, _DummyInfo(jnp.ones((2, 4), dtype=bool)), p_init
+        )
+        p_lo = clip_updater(
+            self.key, state, _DummyInfo(jnp.zeros((2, 4), dtype=bool)), p_init
+        )
+        self.assertAlmostEqual(float(p_hi["scale"]), float(jnp.exp(1.0)), places=5)
+        self.assertAlmostEqual(float(p_lo["scale"]), float(jnp.exp(-1.0)), places=5)
+
+        # Wrapped / None is_accepted / target_move_rate=None leave scale unchanged
+        wrapped = base.NSInfo(particles=particles, update_info={"raw": 1})
+        self.assertAlmostEqual(
+            float(updater(self.key, state, wrapped, params_up)["scale"]),
+            float(params_up["scale"]),
+            places=6,
+        )
+        self.assertAlmostEqual(
+            float(updater(self.key, state, _DummyInfo(None), params_up)["scale"]),
+            float(params_up["scale"]),
+            places=6,
+        )
+        fixed_updater = nss.robbins_monro_nurs_covariance_factor(
+            target_move_rate=None, initial_scale=0.75
+        )
+        p0 = fixed_updater(self.key, state, None, None)
+        p1 = fixed_updater(
+            self.key, state, _DummyInfo(jnp.ones((2, 4), dtype=bool)), p0
+        )
+        self.assertAlmostEqual(float(p1["scale"]), 0.75, places=5)
+
+    def test_nnurs_top_level_api_seams_and_pytree(self):
+        """blackjax.nnurs runs with JIT (max 2 traces), supports PyTrees,
+        adapt_width=False, categorical/iterative options, and stamps birth
+        contours when max_doublings=0."""
+        algo = blackjax.nnurs(
+            lambda p: stats.norm.logpdf(p["a"]).sum() + stats.norm.logpdf(p["b"]).sum(),
+            lambda p: (
+                stats.norm.logpdf(p["a"] - 0.5).sum()
+                + stats.norm.logpdf(p["b"] + 0.5).sum()
+            ),
+            num_inner_steps=4,
+            num_delete=2,
+        )
+        k1, k2, k3 = jax.random.split(self.key, 3)
+        pos = {
+            "a": jax.random.normal(k1, (30, 2)),
+            "b": jax.random.normal(k2, (30, 1)),
+        }
+        state = algo.init(pos)
+
+        @jax.jit
+        @chex.assert_max_traces(n=2)
+        def step_fn(k, s):
+            return algo.step(k, s)
+
+        prev_dead_ll = -jnp.inf
+        for i in range(4):
+            state, info = step_fn(jax.random.fold_in(k3, i), state)
+            chex.assert_shape(state.particles.position["a"], (30, 2))
+            chex.assert_shape(state.particles.position["b"], (30, 1))
+            chex.assert_shape(info.update_info.is_accepted, (2, 4))
+            # Dead log-likelihood contour is non-decreasing
+            cur_dead_ll = float(jnp.min(info.particles.loglikelihood))
+            self.assertGreaterEqual(cur_dead_ll, float(prev_dead_ll) - 1e-6)
+            prev_dead_ll = cur_dead_ll
+
+        # adapt_width=False, categorical selection, and iterative doubling
+        algo_cat = blackjax.nnurs(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=4,
+            num_delete=2,
+            selection="categorical",
+            vectorize_doublings=False,
+            adapt_width=False,
+        )
+        st_cat = algo_cat.init(jax.random.normal(k1, (20, 2)))
+        self.assertNotIn("scale", st_cat.inner_kernel_params)
+        st_cat, _ = jax.jit(algo_cat.step)(k3, st_cat)
+        chex.assert_shape(st_cat.particles.position, (20, 2))
+
+        # Custom proposal falls back to live_covariance ("cov" param)
+        def custom_prop(init_state_fn, loglikelihood_0, cov):
+            return nss.covariance_proposal(init_state_fn, loglikelihood_0, cov=cov)
+
+        algo_custom = blackjax.nnurs(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=2,
+            num_delete=2,
+            proposal=custom_prop,
+        )
+        st_custom = algo_custom.init(jax.random.normal(k1, (20, 2)))
+        self.assertIn("cov", st_custom.inner_kernel_params)
+        st_custom, _ = jax.jit(algo_custom.step)(k3, st_custom)
+        chex.assert_shape(st_custom.particles.position, (20, 2))
+
+        # max_doublings=0: all moves reject, but birth contours are still stamped
+        algo_zero = blackjax.nnurs(
+            lambda x: -(x**2).sum(),
+            lambda x: x.sum(),
+            num_inner_steps=2,
+            num_delete=3,
+            max_doublings=0,
+        )
+        st0 = algo_zero.init(jnp.arange(6, dtype=float)[:, None], jax.random.key(0))
+        st0 = st0._replace(
+            particles=st0.particles._replace(loglikelihood_birth=jnp.full(6, -jnp.inf))
+        )
+        st1, info1 = jax.jit(algo_zero.step)(jax.random.key(1), st0)
+        chex.assert_trees_all_equal(
+            st1.particles.loglikelihood_birth,
+            jnp.array([2.0, 2.0, 2.0, -jnp.inf, -jnp.inf, -jnp.inf]),
+        )
+        self.assertTrue(bool(jnp.isfinite(st1.inner_kernel_params["scale"])))
+        final = utils.finalise(st1, [info1], update_info=False)
+        chex.assert_trees_all_equal(
+            utils.compute_num_live(final),
+            jnp.array([6.0, 5.0, 4.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+        )
 
 
 class NestedSamplingStatisticalTest(chex.TestCase):
@@ -1348,6 +1540,80 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             ess_value, n_dead, "ESS should not exceed number of samples"
         )
         self.assertFalse(jnp.isnan(ess_value), "ESS should not be NaN")
+
+    def test_nnurs_2d_correlated_gaussian_evidence_and_rm_adaptation(self):
+        """blackjax.nnurs recovers analytic evidence on a 2D correlated Gaussian
+        while RM adapts scale upward from an initially tiny value."""
+        mean = jnp.array([1.0, -0.5])
+        cov = jnp.array([[0.25, 0.18], [0.18, 0.25]])
+        prec = jnp.linalg.inv(cov)
+        _, logdet_cov = jnp.linalg.slogdet(cov)
+        dim = 2
+
+        def logprior_fn(x):
+            return stats.norm.logpdf(x).sum()
+
+        def loglikelihood_fn(x):
+            d = x - mean
+            return -0.5 * (
+                dim * jnp.log(2.0 * jnp.pi) + logdet_cov + jnp.dot(d, prec @ d)
+            )
+
+        # Analytic evidence: prior N(0, I), likelihood N(mean, cov) ->
+        # Z = N(mean; 0, I + cov).
+        total_cov = jnp.eye(dim) + cov
+        _, logdet_tot = jnp.linalg.slogdet(total_cov)
+        exact_logz = float(
+            -0.5
+            * (
+                dim * jnp.log(2.0 * jnp.pi)
+                + logdet_tot
+                + jnp.dot(mean, jnp.linalg.solve(total_cov, mean))
+            )
+        )
+
+        num_live = 100
+        num_delete = 10
+        algo = blackjax.nnurs(
+            logprior_fn,
+            loglikelihood_fn,
+            num_inner_steps=6,
+            num_delete=num_delete,
+            inner_kernel_params=nss.robbins_monro_nurs_covariance_factor(
+                target_move_rate=0.6,
+                gain=0.5,
+                initial_scale=0.05,
+            ),
+        )
+        init_key, run_key = jax.random.split(jax.random.key(2026))
+        positions = jax.random.normal(init_key, (num_live, dim))
+        state = algo.init(positions)
+        initial_h = float(state.inner_kernel_params["scale"])
+
+        step_fn = jax.jit(algo.step)
+        dead_list = []
+        move_rates = []
+        for i in range(90):
+            state, info = step_fn(jax.random.fold_in(run_key, i), state)
+            dead_list.append(info)
+            move_rates.append(float(jnp.mean(info.update_info.is_accepted)))
+
+        final_h = float(state.inner_kernel_params["scale"])
+        self.assertGreater(final_h, initial_h * 3.0)
+        mean_late_move_rate = float(jnp.mean(jnp.asarray(move_rates[-30:])))
+        self.assertGreater(mean_late_move_rate, 0.4)
+        self.assertLess(mean_late_move_rate, 0.85)
+
+        final = utils.finalise(state, dead_list, update_info=False)
+        log_w = utils.log_weights(jax.random.key(99), final, shape=50)
+        logz_samples = jax.scipy.special.logsumexp(log_w, axis=0)
+        logz_mean = float(jnp.mean(logz_samples))
+        logz_std = float(jnp.std(logz_samples))
+        self.assertLess(
+            abs(logz_mean - exact_logz),
+            max(0.35, 3.0 * logz_std),
+            f"nnurs logZ {logz_mean:.3f} +/- {logz_std:.3f} vs exact {exact_logz:.3f}",
+        )
 
 
 if __name__ == "__main__":

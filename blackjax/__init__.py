@@ -214,8 +214,11 @@ nss = generate_top_level_api_from(_nss)
 nsswig = GenerateSamplingAPI(
     _nss.swig_as_top_level_api, _nss.init, _nss.build_swig_kernel
 )
+nnurs = GenerateSamplingAPI(
+    _nss.nurs_as_top_level_api, _nss.init, _nss.build_nurs_kernel
+)
 
-ns_family = [nss, nsswig]
+ns_family = [nss, nsswig, nnurs]
 
 # stochastic gradient mcmc
 sgld = generate_top_level_api_from(_sgld)
@@ -301,6 +304,9 @@ __all__ = [
     "partial_posteriors_smc",
     "pretuning",
     "inner_kernel_tuning",
+    "nss",  # ns
+    "nsswig",
+    "nnurs",
     "sgld",  # sgmcmc
     "sghmc",
     "sgnht",
