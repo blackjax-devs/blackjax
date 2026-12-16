@@ -19,19 +19,24 @@ import jax.numpy as jnp
 import jax.scipy.stats as st
 import numpy as np
 from absl.testing import absltest, parameterized
+from scipy import stats as scipy_stats
 
 import blackjax
 from blackjax.mcmc.slice import (
+    NURSInfo,
     SliceInfo,
     SliceState,
+    _sub_orbit_stops,
     build_coordinate_kernel,
     build_kernel,
+    build_nurs_kernel,
     coordinate_proposal,
     coordinate_slice,
     direction_proposal,
     doubling,
     fixed_order,
     init,
+    nurs,
     random_order,
     sample_direction,
     stepping_out,
@@ -331,6 +336,278 @@ class TopLevelAPITest(chex.TestCase):
         algo = blackjax.slice_sampling(std_normal)
         pos, _ = run_chain(algo, jnp.zeros(2), jax.random.key(7), 3000)
         np.testing.assert_allclose(np.asarray(pos[1500:]).mean(), 0.0, atol=0.15)
+
+
+class NURSTest(chex.TestCase):
+    """Unit and statistical tests for the No-Underrun Sampler (NURS)."""
+
+    def test_sub_orbit_stops_ignores_zero_mass_exterior(self):
+        log_eps = jnp.asarray(jnp.log(1e-3), dtype=jnp.float32)
+        # All-exterior sub-orbit (-inf everywhere) must NOT trigger a stop.
+        all_ext = jnp.array([-jnp.inf, -jnp.inf, -jnp.inf, -jnp.inf], dtype=jnp.float32)
+        self.assertFalse(bool(_sub_orbit_stops(all_ext, log_eps)))
+        # Positive-mass interior with exterior endpoints MUST trigger a stop.
+        bracketed = jnp.array([-jnp.inf, 0.0, 0.0, -jnp.inf], dtype=jnp.float32)
+        self.assertTrue(bool(_sub_orbit_stops(bracketed, log_eps)))
+        # Half-interior with one interior endpoint must NOT stop for small eps.
+        half_in = jnp.array([0.0, 0.0, -jnp.inf, -jnp.inf], dtype=jnp.float32)
+        self.assertFalse(bool(_sub_orbit_stops(half_in, log_eps)))
+
+    def test_step_shapes_dtype_and_jit_traces(self):
+        algo = blackjax.nurs(std_normal, step_size=1.0, max_doublings=3)
+        state = algo.init(jnp.zeros(3, dtype=jnp.float32))
+
+        @jax.jit
+        @chex.assert_max_traces(n=2)
+        def step_fn(k, s):
+            return algo.step(k, s)
+
+        for i in range(4):
+            state, info = step_fn(jax.random.key(i), state)
+            self.assertIsInstance(info, NURSInfo)
+            self.assertEqual(state.position.shape, (3,))
+            self.assertEqual(state.position.dtype, jnp.float32)
+            self.assertEqual(state.logdensity.dtype, jnp.float32)
+            self.assertGreaterEqual(int(info.orbit_size), 1)
+            self.assertLessEqual(int(info.orbit_size), 8)
+            self.assertGreaterEqual(int(info.num_doublings), 1)
+            self.assertLessEqual(int(info.num_doublings), 3)
+
+    def test_validation_and_zero_doublings(self):
+        with self.assertRaises(ValueError):
+            build_nurs_kernel(max_doublings=-1)
+        with self.assertRaises(ValueError):
+            build_nurs_kernel(threshold=-1e-3)
+        with self.assertRaises(ValueError):
+            build_nurs_kernel(selection="unknown")
+        with self.assertRaises(ValueError):
+            vec_algo = nurs(std_normal, step_size=jnp.ones(7))
+            vec_algo.step(jax.random.key(0), vec_algo.init(jnp.zeros(7)))
+
+        algo = nurs(std_normal, max_doublings=0)
+        state = algo.init(jnp.ones(2))
+        new_state, info = algo.step(jax.random.key(0), state)
+        np.testing.assert_allclose(new_state.position, state.position)
+        self.assertFalse(bool(info.is_accepted))
+        self.assertEqual(int(info.orbit_size), 1)
+        self.assertEqual(int(info.num_doublings), 0)
+
+    def test_jitter_bounds_realized_spacing(self):
+        for bad in (-0.1, 1.0):
+            with self.assertRaises(ValueError):
+                build_nurs_kernel(jitter=bad)
+        keys = jax.random.split(jax.random.key(0), 200)
+        for jitter in (0.0, 0.2):
+            algo = nurs(std_normal, step_size=2.0, jitter=jitter)
+            state = algo.init(jnp.zeros(2))
+            _, info = jax.vmap(algo.step, in_axes=(0, None))(keys, state)
+            h = np.asarray(info.step_size)
+            self.assertTrue(np.all(np.abs(h - 2.0) <= 2.0 * jitter + 1e-6))
+            self.assertEqual(bool(h.std() > 0), jitter > 0)
+
+    def test_threshold_zero_disables_early_stopping(self):
+        # Compact support [-0.1, 0.1] where endpoints are -inf: threshold=0.0
+        # must still run all max_doublings without early stopping.
+        def compact_proposal(rng_key, position, logdensity_fn):
+            base = direction_proposal()(rng_key, position, logdensity_fn)
+
+            def slice_fn(t):
+                cand, is_valid = base(t)
+                return cand, is_valid & jnp.all(jnp.abs(cand.position) < 0.1)
+
+            return slice_fn
+
+        algo = blackjax.nurs(
+            std_normal,
+            step_size=1.0,
+            max_doublings=3,
+            threshold=0.0,
+            proposal_generator=compact_proposal,
+        )
+        state = algo.init(jnp.zeros(2))
+        _, info = algo.step(jax.random.key(0), state)
+        self.assertEqual(int(info.num_doublings), 3)
+        self.assertEqual(int(info.orbit_size), 8)
+
+    @parameterized.parameters(False, True)
+    def test_mixed_precision_and_vmap_and_custom_state(self, vectorize_doublings):
+        # Mixed precision: bfloat16 position + float32 logdensity under lax.scan
+        def logp_f32(x):
+            return st.norm.logpdf(x.astype(jnp.float32)).sum()
+
+        algo = blackjax.nurs(
+            logp_f32,
+            step_size=1.0,
+            max_doublings=2,
+            vectorize_doublings=vectorize_doublings,
+        )
+        init_pos = jnp.zeros(2, dtype=jnp.bfloat16)
+        state = algo.init(init_pos)
+        self.assertEqual(state.position.dtype, jnp.bfloat16)
+        self.assertEqual(state.logdensity.dtype, jnp.float32)
+
+        keys = jax.random.split(jax.random.key(21), 4)
+        final_state, _ = jax.jit(
+            lambda s: jax.lax.scan(lambda c, k: algo.step(k, c), s, keys)
+        )(state)
+        self.assertEqual(final_state.position.dtype, jnp.bfloat16)
+        self.assertEqual(final_state.logdensity.dtype, jnp.float32)
+
+        # vmap over multiple chains
+        batch_pos = jax.random.normal(jax.random.key(22), (8, 2), dtype=jnp.float32)
+        batch_states = jax.vmap(algo.init)(batch_pos)
+        batch_keys = jax.random.split(jax.random.key(23), 8)
+        new_batch, batch_info = jax.jit(jax.vmap(algo.step))(batch_keys, batch_states)
+        chex.assert_shape(new_batch.position, (8, 2))
+        chex.assert_shape(batch_info.orbit_size, (8,))
+
+    @parameterized.parameters("metropolized", "categorical")
+    def test_neg_inf_current_state_recovers_without_nan(self, selection):
+        algo = blackjax.nurs(
+            std_normal, step_size=1.0, max_doublings=3, selection=selection
+        )
+        # Artificially start with logdensity = -inf; valid orbit points should
+        # be accepted cleanly without NaN.
+        state = SliceState(
+            position=jnp.zeros(2, dtype=jnp.float32),
+            logdensity=jnp.asarray(-jnp.inf, dtype=jnp.float32),
+        )
+        new_state, info = algo.step(jax.random.key(29), state)
+        self.assertTrue(bool(info.is_accepted))
+        self.assertTrue(bool(jnp.isfinite(new_state.logdensity)))
+        self.assertTrue(bool(jnp.all(jnp.isfinite(new_state.position))))
+
+    def test_vectorized_matches_iterative_exactly(self):
+        algo_iter = blackjax.nurs(
+            std_normal, step_size=1.0, max_doublings=3, vectorize_doublings=False
+        )
+        algo_vec = blackjax.nurs(
+            std_normal, step_size=1.0, max_doublings=3, vectorize_doublings=True
+        )
+        state = algo_iter.init(jnp.array([0.3, -0.7], dtype=jnp.float32))
+        for seed in range(10):
+            key = jax.random.key(seed)
+            s_iter, i_iter = algo_iter.step(key, state)
+            s_vec, i_vec = algo_vec.step(key, state)
+            np.testing.assert_allclose(s_iter.position, s_vec.position, atol=1e-6)
+            np.testing.assert_allclose(s_iter.logdensity, s_vec.logdensity, atol=1e-6)
+            self.assertEqual(bool(i_iter.is_accepted), bool(i_vec.is_accepted))
+            self.assertEqual(int(i_iter.orbit_size), int(i_vec.orbit_size))
+            self.assertEqual(int(i_iter.num_doublings), int(i_vec.num_doublings))
+
+    def test_all_invalid_proposal_stays_put_without_nan(self):
+        def always_invalid(rng_key, position, logdensity_fn):
+            base = direction_proposal()(rng_key, position, logdensity_fn)
+
+            def slice_fn(t):
+                cand, _ = base(t)
+                return cand, jnp.asarray(False)
+
+            return slice_fn
+
+        algo = blackjax.nurs(std_normal, proposal_generator=always_invalid)
+        state = algo.init(jnp.array([1.0, -1.0], dtype=jnp.float32))
+        new_state, info = algo.step(jax.random.key(0), state)
+        np.testing.assert_allclose(new_state.position, state.position)
+        self.assertTrue(bool(jnp.isfinite(new_state.logdensity)))
+        self.assertFalse(bool(info.is_accepted))
+
+    @parameterized.parameters(
+        ("metropolized", 0.5), ("categorical", 0.5), ("metropolized", 0.0)
+    )
+    def test_invariance_from_exact_draws(self, selection, jitter):
+        # Chains started exactly from N(0, 1) must stay N(0, 1). With jitter 0.5
+        # the settings make the sub-orbit stopping check fire on ~5% of steps (it
+        # never fires at the defaults), so deleting it fails this test with
+        # p ~ 1e-7.
+        algo = blackjax.nurs(
+            std_normal,
+            step_size=0.5,
+            max_doublings=5,
+            threshold=0.2,
+            selection=selection,
+            jitter=jitter,
+        )
+        n = 20_000
+        init_key, run_key = jax.random.split(jax.random.key(0))
+        states = jax.vmap(algo.init)(jax.random.normal(init_key, (n, 1)))
+
+        def body(s, k):
+            return jax.vmap(algo.step)(jax.random.split(k, n), s)[0], None
+
+        final, _ = jax.jit(
+            lambda s: jax.lax.scan(body, s, jax.random.split(run_key, 5))
+        )(states)
+        pvalue = scipy_stats.kstest(np.asarray(final.position[:, 0]), "norm").pvalue
+        self.assertGreater(pvalue, 1e-3)
+
+    @parameterized.parameters(
+        ("metropolized", False),
+        ("metropolized", True),
+        ("categorical", False),
+    )
+    def test_correlated_gaussian_moments(self, selection, vectorize_doublings):
+        mean = jnp.array([1.5, -0.5])
+        cov = jnp.array([[1.0, 0.7], [0.7, 1.0]])
+        prec = jnp.linalg.inv(cov)
+
+        def logp(x):
+            d = x - mean
+            return -0.5 * jnp.dot(d, prec @ d)
+
+        algo = blackjax.nurs(
+            logp,
+            step_size=1.0,
+            max_doublings=3,
+            selection=selection,
+            vectorize_doublings=vectorize_doublings,
+        )
+        pos, accepted = run_chain(algo, jnp.zeros(2), jax.random.key(11), 6000)
+        samples = np.asarray(pos[1500:])
+        np.testing.assert_allclose(samples.mean(axis=0), np.asarray(mean), atol=0.12)
+        np.testing.assert_allclose(np.cov(samples.T), np.asarray(cov), atol=0.22)
+        self.assertGreater(float(accepted.mean()), 0.5)
+
+    def test_constrained_halfnormal_and_boundary_non_freezing(self):
+        def proposal(rng_key, position, logdensity_fn):
+            base = direction_proposal()(rng_key, position, logdensity_fn)
+
+            def slice_fn(t):
+                cand, is_valid = base(t)
+                return cand, is_valid & jnp.all(cand.position > 0.0)
+
+            return slice_fn
+
+        algo = blackjax.nurs(
+            std_normal,
+            step_size=1.0,
+            max_doublings=3,
+            proposal_generator=proposal,
+            vectorize_doublings=True,
+        )
+        # Start very close to the hard boundary x = 0 to verify boundary walkers
+        # do not freeze when an extension lands in the exterior.
+        pos, accepted = run_chain(
+            algo, jnp.array([1e-3, 1e-3]), jax.random.key(13), 5000
+        )
+        samples = np.asarray(pos[1500:])
+        self.assertTrue(np.all(samples > 0.0))
+        self.assertGreater(float(accepted.mean()), 0.45)
+        expected_mean = np.sqrt(2.0 / np.pi)
+        expected_var = 1.0 - 2.0 / np.pi
+        np.testing.assert_allclose(samples.mean(axis=0), expected_mean, atol=0.1)
+        np.testing.assert_allclose(samples.var(axis=0), expected_var, atol=0.1)
+
+    def test_pytree_position(self):
+        def logp(p):
+            return st.norm.logpdf(p["a"]).sum() + st.norm.logpdf(p["b"] - 2.0).sum()
+
+        algo = blackjax.nurs(logp, step_size=1.0, max_doublings=3)
+        pos, _ = run_chain(
+            algo, {"a": jnp.zeros(2), "b": jnp.zeros(1)}, jax.random.key(17), 4000
+        )
+        np.testing.assert_allclose(np.asarray(pos["a"])[1500:].mean(), 0.0, atol=0.12)
+        np.testing.assert_allclose(np.asarray(pos["b"])[1500:].mean(), 2.0, atol=0.12)
 
 
 if __name__ == "__main__":
