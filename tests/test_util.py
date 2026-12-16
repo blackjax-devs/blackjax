@@ -12,6 +12,7 @@ from blackjax.base import SamplingAlgorithm
 from blackjax.diagnostics import psis_weights
 from blackjax.mcmc.integrators import isokinetic_mclachlan
 from blackjax.util import (
+    generate_gaussian_noise,
     run_inference_algorithm,
     store_only_expectation_values,
     thin_algorithm,
@@ -343,6 +344,24 @@ class PSISWeightsTest(chex.TestCase):
         # Both should be finite for this input.
         self.assertTrue(jnp.isfinite(k_iid))
         self.assertTrue(jnp.isfinite(k_corr))
+
+
+class GaussianNoiseDtypeTest(chex.TestCase):
+    """The noise must keep the dtype of the position it is drawn for."""
+
+    @parameterized.parameters(jnp.float16, jnp.bfloat16)
+    def test_noise_keeps_position_dtype(self, dtype):
+        position = {"a": jnp.ones(3, dtype), "b": jnp.zeros((), dtype)}
+        noise = generate_gaussian_noise(jr.key(0), position)
+        for leaf in tree.leaves(noise):
+            self.assertEqual(leaf.dtype, dtype)
+
+    @parameterized.parameters(jnp.float16, jnp.bfloat16)
+    def test_mala_step_keeps_position_dtype(self, dtype):
+        mala = blackjax.mala(lambda x: -0.5 * jnp.sum(x**2), 0.1)
+        state = mala.init(jnp.ones(3, dtype))
+        new_state, _ = jit(mala.step)(jr.key(1), state)
+        self.assertEqual(new_state.position.dtype, dtype)
 
 
 if __name__ == "__main__":
