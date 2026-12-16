@@ -20,7 +20,7 @@ that produces the line, ``proposal_generator(rng_key, position, logdensity_fn)
 threaded straight through the kernel, so a proposal can record extra quantities
 on it.
 
-Three samplers are built on this spine:
+Samplers built on this spine:
 
 1. Multivariate slice: one univariate slice along a random direction. This is
    the top-level ``blackjax.slice_sampling`` (:func:`as_top_level_api`), with
@@ -38,8 +38,8 @@ Three samplers are built on this spine:
    mass relative to the orbit, then draws from the orbit via Metropolized or
    categorical selection.
 
-The one-dimensional interval for slice sampling is built by the stepping-out or
-doubling procedure of Neal (2003), passed as a callable
+For the slice samplers (not NURS), the one-dimensional interval is built by the
+stepping-out or doubling procedure of Neal (2003), passed as a callable
 (``interval=stepping_out`` or ``interval=doubling``), then narrowed by
 shrinkage to draw the new point. Doubling additionally applies the Fig. 6
 acceptance test. Additional constraints are not built in but added downstream
@@ -895,13 +895,18 @@ def _univariate_nurs(
     rng_key: PRNGKey,
     slice_fn: Callable,
     current_state,
-    step_size: float | Array,
+    step_size: float,
     max_doublings: int,
     threshold: float,
     selection: str,
     vectorize_doublings: bool,
 ):
     """One univariate No-Underrun Sampler (NURS) step along ``slice_fn``."""
+    if jnp.ndim(step_size) != 0:
+        raise ValueError(
+            "step_size must be a scalar; scale directions per dimension through "
+            f"the proposal instead, got shape {jnp.shape(step_size)}"
+        )
     current_state = jax.tree.map(jnp.asarray, current_state)
     raw_logw0 = jnp.asarray(current_state.logdensity)
     dtype = (
@@ -1090,7 +1095,7 @@ def build_nurs_kernel(
         state: SliceState,
         logdensity_fn: Callable,
         proposal_generator: Callable,
-        step_size: float | Array = 1.0,
+        step_size: float = 1.0,
     ) -> tuple[SliceState, NURSInfo]:
         prop_key, nurs_key = random.split(rng_key)
         slice_fn = proposal_generator(prop_key, state.position, logdensity_fn)
@@ -1112,7 +1117,7 @@ def build_nurs_kernel(
 def nurs(
     logdensity_fn: Callable,
     *,
-    step_size: float | Array = 1.0,
+    step_size: float = 1.0,
     proposal_generator: Callable = direction_proposal(),
     max_doublings: int = 3,
     threshold: float = 1e-3,

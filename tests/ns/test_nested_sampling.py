@@ -517,7 +517,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         with self.assertRaises(ValueError):
             nss.robbins_monro_covariance_factor(gain=-0.1)
         with self.assertRaises(ValueError):
-            nss.robbins_monro_covariance_factor(target_expansions=-1.0)
+            nss.robbins_monro_covariance_factor(target=-1.0)
         with self.assertRaises(ValueError):
             nss.robbins_monro_covariance_factor(log_scale_bounds=(1.0, -1.0))
         with self.assertRaises(ValueError):
@@ -530,7 +530,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         state = base.init(positions, init_state_fn)
 
         updater = nss.robbins_monro_covariance_factor(
-            target_expansions=0.767,
+            target=0.767,
             gain=0.5,
             initial_scale=1.5,
             log_scale_bounds=(-1.5, 1.5),
@@ -590,7 +590,7 @@ class NestedSliceSamplingTest(chex.TestCase):
 
         # Lower clip bound respected
         low_updater = nss.robbins_monro_covariance_factor(
-            target_expansions=0.767,
+            target=0.767,
             gain=5.0,
             initial_scale=1.0,
             log_scale_bounds=(-1.5, 1.0),
@@ -603,7 +603,7 @@ class NestedSliceSamplingTest(chex.TestCase):
             float(params_lower["scale"]), float(jnp.exp(-1.5)), places=5
         )
 
-        # Wrapped dict / None num_expansions / target_expansions=None leave scale unchanged
+        # Wrapped dict / None num_expansions / target=None leave scale unchanged
         wrapped_info = base.NSInfo(particles=state.particles, update_info={"raw": 1})
         params_wrapped = updater(self.key, state, wrapped_info, params_lo)
         self.assertAlmostEqual(
@@ -618,7 +618,7 @@ class NestedSliceSamplingTest(chex.TestCase):
             float(params_none_exp["scale"]), float(params_lo["scale"]), places=6
         )
         fixed_updater = nss.robbins_monro_covariance_factor(
-            target_expansions=None, initial_scale=0.75
+            target=None, initial_scale=0.75
         )
         p_fix = fixed_updater(self.key, state, None, None)
         p_fix2 = fixed_updater(self.key, state, high_info, p_fix)
@@ -680,20 +680,10 @@ class NestedSliceSamplingTest(chex.TestCase):
         chex.assert_trees_all_close(s2.position, 0.25 * s1.position, atol=1e-6)
         chex.assert_trees_all_close(s3.position, s2.position, atol=1e-6)
 
-    def test_robbins_monro_nurs_covariance_factor_unit(self):
-        """RM NURS updater validates args, returns Cholesky factor, applies exact
-        RM updates, clips bounds, and ignores non-NURS update_info."""
-        with self.assertRaises(ValueError):
-            nss.robbins_monro_nurs_covariance_factor(initial_scale=0.0)
-        with self.assertRaises(ValueError):
-            nss.robbins_monro_nurs_covariance_factor(gain=-0.1)
-        with self.assertRaises(ValueError):
-            nss.robbins_monro_nurs_covariance_factor(target_move_rate=0.0)
-        with self.assertRaises(ValueError):
-            nss.robbins_monro_nurs_covariance_factor(target_move_rate=1.0)
-        with self.assertRaises(ValueError):
-            nss.robbins_monro_nurs_covariance_factor(log_scale_bounds=(1.0, -1.0))
-
+    def test_robbins_monro_move_rate_unit(self):
+        """RM updater tracking is_accepted (the nnurs default) returns the
+        Cholesky factor, applies exact RM updates, clips bounds, and ignores
+        non-NURS update_info."""
         cov_true = jnp.array([[2.0, 0.8], [0.8, 0.5]])
         chol = jnp.linalg.cholesky(cov_true)
         positions = jax.random.normal(self.key, (200, 2)) @ chol.T
@@ -703,8 +693,9 @@ class NestedSliceSamplingTest(chex.TestCase):
         particles = init_state_fn(positions)
         state = base.NSState(particles=particles)
 
-        updater = nss.robbins_monro_nurs_covariance_factor(
-            target_move_rate=0.6,
+        updater = nss.robbins_monro_covariance_factor(
+            statistic="is_accepted",
+            target=0.6,
             gain=0.5,
             initial_scale=0.5,
             log_scale_bounds=(-1.0, 1.0),
@@ -739,8 +730,9 @@ class NestedSliceSamplingTest(chex.TestCase):
         )
 
         # Clip bounds respected (lower & upper)
-        clip_updater = nss.robbins_monro_nurs_covariance_factor(
-            target_move_rate=0.6,
+        clip_updater = nss.robbins_monro_covariance_factor(
+            statistic="is_accepted",
+            target=0.6,
             gain=10.0,
             initial_scale=1.0,
             log_scale_bounds=(-1.0, 1.0),
@@ -755,7 +747,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         self.assertAlmostEqual(float(p_hi["scale"]), float(jnp.exp(1.0)), places=5)
         self.assertAlmostEqual(float(p_lo["scale"]), float(jnp.exp(-1.0)), places=5)
 
-        # Wrapped / None is_accepted / target_move_rate=None leave scale unchanged
+        # Wrapped / None is_accepted / target=None leave scale unchanged
         wrapped = base.NSInfo(particles=particles, update_info={"raw": 1})
         self.assertAlmostEqual(
             float(updater(self.key, state, wrapped, params_up)["scale"]),
@@ -767,8 +759,8 @@ class NestedSliceSamplingTest(chex.TestCase):
             float(params_up["scale"]),
             places=6,
         )
-        fixed_updater = nss.robbins_monro_nurs_covariance_factor(
-            target_move_rate=None, initial_scale=0.75
+        fixed_updater = nss.robbins_monro_covariance_factor(
+            statistic="is_accepted", target=None, initial_scale=0.75
         )
         p0 = fixed_updater(self.key, state, None, None)
         p1 = fixed_updater(
@@ -1579,8 +1571,9 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             loglikelihood_fn,
             num_inner_steps=6,
             num_delete=num_delete,
-            inner_kernel_params=nss.robbins_monro_nurs_covariance_factor(
-                target_move_rate=0.6,
+            inner_kernel_params=nss.robbins_monro_covariance_factor(
+                statistic="is_accepted",
+                target=0.6,
                 gain=0.5,
                 initial_scale=0.05,
             ),

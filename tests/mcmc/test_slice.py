@@ -19,6 +19,7 @@ import jax.numpy as jnp
 import jax.scipy.stats as st
 import numpy as np
 from absl.testing import absltest, parameterized
+from scipy import stats as scipy_stats
 
 import blackjax
 from blackjax.mcmc.slice import (
@@ -379,6 +380,9 @@ class NURSTest(chex.TestCase):
             build_nurs_kernel(threshold=-1e-3)
         with self.assertRaises(ValueError):
             build_nurs_kernel(selection="unknown")
+        with self.assertRaises(ValueError):
+            vec_algo = nurs(std_normal, step_size=jnp.ones(7))
+            vec_algo.step(jax.random.key(0), vec_algo.init(jnp.zeros(7)))
 
         algo = nurs(std_normal, max_doublings=0)
         state = algo.init(jnp.ones(2))
@@ -494,6 +498,31 @@ class NURSTest(chex.TestCase):
         np.testing.assert_allclose(new_state.position, state.position)
         self.assertTrue(bool(jnp.isfinite(new_state.logdensity)))
         self.assertFalse(bool(info.is_accepted))
+
+    @parameterized.parameters("metropolized", "categorical")
+    def test_invariance_from_exact_draws(self, selection):
+        # Chains started exactly from N(0, 1) must stay N(0, 1). The settings
+        # make the sub-orbit stopping check fire on ~5% of steps (it never fires
+        # at the defaults), so deleting it fails this test with p ~ 1e-7.
+        algo = blackjax.nurs(
+            std_normal,
+            step_size=0.5,
+            max_doublings=5,
+            threshold=0.2,
+            selection=selection,
+        )
+        n = 20_000
+        init_key, run_key = jax.random.split(jax.random.key(0))
+        states = jax.vmap(algo.init)(jax.random.normal(init_key, (n, 1)))
+
+        def body(s, k):
+            return jax.vmap(algo.step)(jax.random.split(k, n), s)[0], None
+
+        final, _ = jax.jit(
+            lambda s: jax.lax.scan(body, s, jax.random.split(run_key, 5))
+        )(states)
+        pvalue = scipy_stats.kstest(np.asarray(final.position[:, 0]), "norm").pvalue
+        self.assertGreater(pvalue, 1e-3)
 
     @parameterized.parameters(
         ("metropolized", False),
