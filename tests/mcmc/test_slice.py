@@ -392,6 +392,19 @@ class NURSTest(chex.TestCase):
         self.assertEqual(int(info.orbit_size), 1)
         self.assertEqual(int(info.num_doublings), 0)
 
+    def test_jitter_bounds_realized_spacing(self):
+        for bad in (-0.1, 1.0):
+            with self.assertRaises(ValueError):
+                build_nurs_kernel(jitter=bad)
+        keys = jax.random.split(jax.random.key(0), 200)
+        for jitter in (0.0, 0.2):
+            algo = nurs(std_normal, step_size=2.0, jitter=jitter)
+            state = algo.init(jnp.zeros(2))
+            _, info = jax.vmap(algo.step, in_axes=(0, None))(keys, state)
+            h = np.asarray(info.step_size)
+            self.assertTrue(np.all(np.abs(h - 2.0) <= 2.0 * jitter + 1e-6))
+            self.assertEqual(bool(h.std() > 0), jitter > 0)
+
     def test_threshold_zero_disables_early_stopping(self):
         # Compact support [-0.1, 0.1] where endpoints are -inf: threshold=0.0
         # must still run all max_doublings without early stopping.
@@ -499,17 +512,21 @@ class NURSTest(chex.TestCase):
         self.assertTrue(bool(jnp.isfinite(new_state.logdensity)))
         self.assertFalse(bool(info.is_accepted))
 
-    @parameterized.parameters("metropolized", "categorical")
-    def test_invariance_from_exact_draws(self, selection):
-        # Chains started exactly from N(0, 1) must stay N(0, 1). The settings
-        # make the sub-orbit stopping check fire on ~5% of steps (it never fires
-        # at the defaults), so deleting it fails this test with p ~ 1e-7.
+    @parameterized.parameters(
+        ("metropolized", 0.5), ("categorical", 0.5), ("metropolized", 0.0)
+    )
+    def test_invariance_from_exact_draws(self, selection, jitter):
+        # Chains started exactly from N(0, 1) must stay N(0, 1). With jitter 0.5
+        # the settings make the sub-orbit stopping check fire on ~5% of steps (it
+        # never fires at the defaults), so deleting it fails this test with
+        # p ~ 1e-7.
         algo = blackjax.nurs(
             std_normal,
             step_size=0.5,
             max_doublings=5,
             threshold=0.2,
             selection=selection,
+            jitter=jitter,
         )
         n = 20_000
         init_key, run_key = jax.random.split(jax.random.key(0))

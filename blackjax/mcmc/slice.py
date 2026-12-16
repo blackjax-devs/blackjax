@@ -900,6 +900,7 @@ def _univariate_nurs(
     threshold: float,
     selection: str,
     vectorize_doublings: bool,
+    jitter: float,
 ):
     """One univariate No-Underrun Sampler (NURS) step along ``slice_fn``."""
     if jnp.ndim(step_size) != 0:
@@ -920,10 +921,10 @@ def _univariate_nurs(
     log_eps = jnp.asarray(jnp.log(threshold), dtype=dtype) if check_stop else neg_inf
 
     jitter_key, dir_key, loop_key, sel_key = random.split(rng_key, 4)
-    # Uniform jitter on [0.5, 1.5] * step_size breaks lattice periodicity
-    # (Bou-Rabee et al. 2025, Algorithm 1).
+    # Jitter the spacing rather than shift the start point (Bou-Rabee et al.
+    # 2025, Algorithm 1), which would cost an extra, sequential evaluation.
     h = jnp.asarray(step_size, dtype=dtype) * random.uniform(
-        jitter_key, minval=0.5, maxval=1.5, dtype=dtype
+        jitter_key, minval=1.0 - jitter, maxval=1.0 + jitter, dtype=dtype
     )
 
     orbit = _NURSOrbit(
@@ -1046,16 +1047,23 @@ def build_nurs_kernel(
     threshold: float = 1e-3,
     selection: str = "metropolized",
     vectorize_doublings: bool = True,
+    jitter: float = 0.5,
 ) -> Callable:
     """Build a No-Underrun Sampler (NURS) kernel driven by a proposal generator.
 
     NURS (Bou-Rabee et al. 2025) is a gradient-free hit-and-run sampler that
     reuses the exact ``proposal_generator(rng_key, position, logdensity_fn) ->
     slice_fn(t) -> (state, is_valid)`` contract of :func:`build_kernel`. At
-    each step it jitters the lattice spacing ``h ~ Uniform(0.5, 1.5) *
-    step_size``, expands a symmetric dyadic lattice orbit along ``slice_fn``
-    until the Theorem 2.1 endpoint-mass stopping criterion fires or
-    ``max_doublings`` is reached, and draws the next state from the orbit.
+    each step it jitters the lattice spacing ``h ~ Uniform(1 - jitter, 1 +
+    jitter) * step_size``, expands a symmetric dyadic lattice orbit along
+    ``slice_fn`` until the Theorem 2.1 endpoint-mass stopping criterion fires
+    or ``max_doublings`` is reached, and draws the next state from the orbit.
+
+    This departs from Algorithm 1 of Bou-Rabee et al. (2025) in two ways, both
+    of which keep the kernel reversible: the lattice spacing is jittered instead
+    of shifting the start point with a Metropolis step, and the default
+    selection is Metropolized on ``O \\ {theta_0}`` (Liu 1996), which moves
+    further per step than the paper's categorical selection.
 
     Parameters
     ----------
@@ -1075,6 +1083,10 @@ def build_nurs_kernel(
         ``jax.vmap`` wave (matching :func:`doubling` and faster under batched /
         GPU workloads). If ``False``, evaluate each doubling round lazily under
         ``jax.lax.cond`` so early stopping avoids further target evaluations.
+    jitter
+        Relative spread of the lattice spacing, in ``[0, 1)`` (default
+        ``0.5``). ``0`` fixes the spacing, which makes the chain reducible when
+        directions take finitely many values (e.g. one-dimensional targets).
 
     Returns
     -------
@@ -1089,6 +1101,8 @@ def build_nurs_kernel(
         raise ValueError(
             f"selection must be 'metropolized' or 'categorical', got {selection!r}"
         )
+    if not 0.0 <= jitter < 1.0:
+        raise ValueError(f"jitter must be in [0, 1), got {jitter}")
 
     def kernel(
         rng_key: PRNGKey,
@@ -1108,6 +1122,7 @@ def build_nurs_kernel(
             threshold,
             selection,
             vectorize_doublings,
+            jitter,
         )
         return new_state, info
 
@@ -1123,14 +1138,16 @@ def nurs(
     threshold: float = 1e-3,
     selection: str = "metropolized",
     vectorize_doublings: bool = True,
+    jitter: float = 0.5,
 ) -> SamplingAlgorithm:
     """No-Underrun Sampler (NURS), ``blackjax.nurs``.
 
     A gradient-free, locally adaptive hit-and-run MCMC kernel (Bou-Rabee et al.
     2025). Each step draws a line via ``proposal_generator`` (default
     :func:`direction_proposal`, isotropic unit directions), builds a symmetric
-    dyadic lattice orbit with jittered spacing ``h ~ Uniform(0.5, 1.5) *
-    step_size``, and selects the next state from the orbit.
+    dyadic lattice orbit with jittered spacing ``h ~ Uniform(1 - jitter, 1 +
+    jitter) * step_size``, and selects the next state from the orbit. See
+    :func:`build_nurs_kernel` for how this differs from the paper's Algorithm 1.
 
     Examples
     --------
@@ -1163,6 +1180,9 @@ def nurs(
         If ``True`` (default), evaluate all ``2 ** max_doublings - 1`` lattice
         points in a single ``jax.vmap`` wave; if ``False``, stop lazily per
         doubling round.
+    jitter
+        Relative spread of the lattice spacing, in ``[0, 1)`` (default
+        ``0.5``).
 
     Returns
     -------
@@ -1173,6 +1193,7 @@ def nurs(
         threshold=threshold,
         selection=selection,
         vectorize_doublings=vectorize_doublings,
+        jitter=jitter,
     )
     return build_sampling_algorithm(
         kernel, init, logdensity_fn, kernel_args=(proposal_generator, step_size)

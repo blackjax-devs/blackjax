@@ -432,6 +432,21 @@ class NestedSliceSamplingTest(chex.TestCase):
         new_state, _ = jax.jit(algo.step)(self.key, state)
         chex.assert_shape(new_state.particles.position, (20, 2))
 
+        # A custom proposal falls back to live_covariance ("cov" param)
+        def custom_prop(init_state_fn, loglikelihood_0, cov):
+            return nss.covariance_proposal(init_state_fn, loglikelihood_0, cov=cov)
+
+        algo_custom = nss.as_top_level_api(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=4,
+            proposal=custom_prop,
+        )
+        st_custom = algo_custom.init(jax.random.normal(self.key, (20, 2)))
+        self.assertEqual(set(st_custom.inner_kernel_params), {"cov"})
+        st_custom, _ = jax.jit(algo_custom.step)(self.key, st_custom)
+        chex.assert_shape(st_custom.particles.position, (20, 2))
+
     def test_swig_kernel_construction(self):
         """The SwiG kernel builds and the top-level API exposes the seam triplet."""
         init_state_fn = make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
@@ -509,19 +524,19 @@ class NestedSliceSamplingTest(chex.TestCase):
             info.update_info["sentinel"], jnp.full((2,), sentinel)
         )
 
-    def test_robbins_monro_covariance_factor_unit(self):
-        """RM width adapter validates args, applies exact log-scale updates,
+    def test_adaptive_covariance_factor_unit(self):
+        """Width adapter validates args, applies exact log-scale updates,
         clamps per-step and global bounds, and ignores non-SliceInfo wrappers."""
         with self.assertRaises(ValueError):
-            nss.robbins_monro_covariance_factor(initial_scale=0.0)
+            nss.adaptive_covariance_factor(initial_scale=0.0)
         with self.assertRaises(ValueError):
-            nss.robbins_monro_covariance_factor(gain=-0.1)
+            nss.adaptive_covariance_factor(gain=-0.1)
         with self.assertRaises(ValueError):
-            nss.robbins_monro_covariance_factor(target=-1.0)
+            nss.adaptive_covariance_factor(target=-1.0)
         with self.assertRaises(ValueError):
-            nss.robbins_monro_covariance_factor(log_scale_bounds=(1.0, -1.0))
+            nss.adaptive_covariance_factor(log_scale_bounds=(1.0, -1.0))
         with self.assertRaises(ValueError):
-            nss.robbins_monro_covariance_factor(max_log_step=-0.5)
+            nss.adaptive_covariance_factor(max_log_step=-0.5)
 
         init_state_fn = jax.vmap(
             make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
@@ -529,7 +544,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         positions = jax.random.normal(self.key, (30, 3))
         state = base.init(positions, init_state_fn)
 
-        updater = nss.robbins_monro_covariance_factor(
+        updater = nss.adaptive_covariance_factor(
             target=0.767,
             gain=0.5,
             initial_scale=1.5,
@@ -540,7 +555,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         self.assertIn("covariance_factor", params)
         self.assertAlmostEqual(float(params["scale"]), 1.5, places=5)
 
-        # High stepping-out expansions from non-unit prev_scale -> exact RM formula
+        # High stepping-out expansions from non-unit prev_scale -> exact update formula
         high_info = base.NSInfo(
             particles=state.particles,
             update_info=nss.SliceInfo(
@@ -555,7 +570,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         expected_hi = float(jnp.exp(jnp.log(1.5) + 0.5 * (2.0 - 0.767)))
         self.assertAlmostEqual(float(params_hi["scale"]), expected_hi, places=5)
 
-        # Low stepping-out expansions -> exact RM formula
+        # Low stepping-out expansions -> exact update formula
         low_info = base.NSInfo(
             particles=state.particles,
             update_info=nss.SliceInfo(
@@ -589,7 +604,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         )
 
         # Lower clip bound respected
-        low_updater = nss.robbins_monro_covariance_factor(
+        low_updater = nss.adaptive_covariance_factor(
             target=0.767,
             gain=5.0,
             initial_scale=1.0,
@@ -617,15 +632,13 @@ class NestedSliceSamplingTest(chex.TestCase):
         self.assertAlmostEqual(
             float(params_none_exp["scale"]), float(params_lo["scale"]), places=6
         )
-        fixed_updater = nss.robbins_monro_covariance_factor(
-            target=None, initial_scale=0.75
-        )
+        fixed_updater = nss.adaptive_covariance_factor(target=None, initial_scale=0.75)
         p_fix = fixed_updater(self.key, state, None, None)
         p_fix2 = fixed_updater(self.key, state, high_info, p_fix)
         self.assertAlmostEqual(float(p_fix2["scale"]), 0.75, places=5)
 
-    def test_adapt_width_flag_and_scaled_proposal(self):
-        """adapt_width=True (default) seeds 'scale'; adapt_width=False omits it;
+    def test_width_adaptation_default_and_scaled_proposal(self):
+        """The adaptive default seeds 'scale'; live_covariance_factor omits it;
         both scan cleanly without pytree/dtype mismatch."""
         positions = jax.random.normal(self.key, (20, 2))
         algo_adapt = nss.as_top_level_api(
@@ -635,11 +648,11 @@ class NestedSliceSamplingTest(chex.TestCase):
             gaussian_logprior,
             gaussian_loglikelihood,
             num_inner_steps=4,
-            adapt_width=False,
+            inner_kernel_params=nss.live_covariance_factor,
         )
         state_adapt = algo_adapt.init(positions)
         state_fixed = algo_fixed.init(positions)
-        self.assertIn("scale", state_adapt.inner_kernel_params)
+        self.assertAlmostEqual(float(state_adapt.inner_kernel_params["scale"]), 2.0)
         self.assertNotIn("scale", state_fixed.inner_kernel_params)
 
         # Verify carry pytree/dtype invariance under jax.lax.scan for both modes
@@ -650,8 +663,8 @@ class NestedSliceSamplingTest(chex.TestCase):
             )(st)
             chex.assert_trees_all_equal_shapes_and_dtypes(final_st, st)
 
-        # Low-level build_kernel defaults to adapt_width=False so pairing with
-        # live_covariance_factor scans cleanly
+        # Low-level build_kernel defaults to live_covariance_factor, so pairing
+        # it with that init scans cleanly
         init_state_fn = make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
         low_kernel = nss.build_kernel(init_state_fn, num_inner_steps=4)
         low_state = nss.init(
@@ -680,9 +693,9 @@ class NestedSliceSamplingTest(chex.TestCase):
         chex.assert_trees_all_close(s2.position, 0.25 * s1.position, atol=1e-6)
         chex.assert_trees_all_close(s3.position, s2.position, atol=1e-6)
 
-    def test_robbins_monro_move_rate_unit(self):
-        """RM updater tracking is_accepted (the nnurs default) returns the
-        Cholesky factor, applies exact RM updates, clips bounds, and ignores
+    def test_adaptive_move_rate_unit(self):
+        """Updater tracking is_accepted (the nnurs default) returns the
+        Cholesky factor, applies exact updates, clips bounds, and ignores
         non-NURS update_info."""
         cov_true = jnp.array([[2.0, 0.8], [0.8, 0.5]])
         chol = jnp.linalg.cholesky(cov_true)
@@ -693,7 +706,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         particles = init_state_fn(positions)
         state = base.NSState(particles=particles)
 
-        updater = nss.robbins_monro_covariance_factor(
+        updater = nss.adaptive_covariance_factor(
             statistic="is_accepted",
             target=0.6,
             gain=0.5,
@@ -711,7 +724,7 @@ class NestedSliceSamplingTest(chex.TestCase):
             def __init__(self, is_accepted):
                 self.update_info = type("U", (), {"is_accepted": is_accepted})()
 
-        # Exact RM upward/downward updates
+        # Exact upward/downward updates
         params_up = updater(
             self.key, state, _DummyInfo(jnp.ones((2, 4), dtype=bool)), params0
         )
@@ -730,7 +743,7 @@ class NestedSliceSamplingTest(chex.TestCase):
         )
 
         # Clip bounds respected (lower & upper)
-        clip_updater = nss.robbins_monro_covariance_factor(
+        clip_updater = nss.adaptive_covariance_factor(
             statistic="is_accepted",
             target=0.6,
             gain=10.0,
@@ -759,7 +772,7 @@ class NestedSliceSamplingTest(chex.TestCase):
             float(params_up["scale"]),
             places=6,
         )
-        fixed_updater = nss.robbins_monro_covariance_factor(
+        fixed_updater = nss.adaptive_covariance_factor(
             statistic="is_accepted", target=None, initial_scale=0.75
         )
         p0 = fixed_updater(self.key, state, None, None)
@@ -770,7 +783,7 @@ class NestedSliceSamplingTest(chex.TestCase):
 
     def test_nnurs_top_level_api_seams_and_pytree(self):
         """blackjax.nnurs runs with JIT (max 2 traces), supports PyTrees,
-        adapt_width=False, categorical/iterative options, and stamps birth
+        a fixed spacing, categorical/iterative options, and stamps birth
         contours when max_doublings=0."""
         algo = blackjax.nnurs(
             lambda p: stats.norm.logpdf(p["a"]).sum() + stats.norm.logpdf(p["b"]).sum(),
@@ -804,7 +817,7 @@ class NestedSliceSamplingTest(chex.TestCase):
             self.assertGreaterEqual(cur_dead_ll, float(prev_dead_ll) - 1e-6)
             prev_dead_ll = cur_dead_ll
 
-        # adapt_width=False, categorical selection, and iterative doubling
+        # Fixed spacing, categorical selection, and iterative doubling
         algo_cat = blackjax.nnurs(
             gaussian_logprior,
             gaussian_loglikelihood,
@@ -812,7 +825,7 @@ class NestedSliceSamplingTest(chex.TestCase):
             num_delete=2,
             selection="categorical",
             vectorize_doublings=False,
-            adapt_width=False,
+            inner_kernel_params=nss.live_covariance_factor,
         )
         st_cat = algo_cat.init(jax.random.normal(k1, (20, 2)))
         self.assertNotIn("scale", st_cat.inner_kernel_params)
@@ -834,6 +847,43 @@ class NestedSliceSamplingTest(chex.TestCase):
         self.assertIn("cov", st_custom.inner_kernel_params)
         st_custom, _ = jax.jit(algo_custom.step)(k3, st_custom)
         chex.assert_shape(st_custom.particles.position, (20, 2))
+
+        # jitter reaches the kernel; a passed adaptation instance is used
+        algo_knobs = blackjax.nnurs(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=2,
+            num_delete=2,
+            jitter=0.0,
+            inner_kernel_params=nss.adaptive_covariance_factor(
+                statistic="is_accepted", target=0.0, initial_scale=1.0
+            ),
+        )
+        st_k = algo_knobs.init(jax.random.normal(k1, (20, 2)))
+        st_k, info_k = jax.jit(algo_knobs.step)(k3, st_k)
+        chex.assert_trees_all_close(info_k.update_info.step_size, jnp.ones((2, 2)))
+        self.assertGreater(float(st_k.inner_kernel_params["scale"]), 1.0)
+
+        # The default starts at scale 1 and adapts on the move rate
+        algo_default = blackjax.nnurs(
+            gaussian_logprior, gaussian_loglikelihood, num_inner_steps=2, num_delete=2
+        )
+        st_d = algo_default.init(jax.random.normal(k1, (20, 2)))
+        self.assertAlmostEqual(float(st_d.inner_kernel_params["scale"]), 1.0)
+        st_d, _ = jax.jit(algo_default.step)(k3, st_d)
+        self.assertNotAlmostEqual(float(st_d.inner_kernel_params["scale"]), 1.0)
+
+        # Adapting on a statistic NURS does not report raises
+        algo_bad = blackjax.nnurs(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=2,
+            num_delete=2,
+            inner_kernel_params=nss.adaptive_covariance_factor(),
+        )
+        st_bad = algo_bad.init(jax.random.normal(k1, (20, 2)))
+        with self.assertRaisesRegex(ValueError, "num_expansions"):
+            algo_bad.step(k3, st_bad)
 
         # max_doublings=0: all moves reject, but birth contours are still stamped
         algo_zero = blackjax.nnurs(
@@ -1072,8 +1122,8 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         )
         self.assertAlmostEqual(total_logZ, analytic_logZ, delta=0.75)
 
-    def test_nss_rm_thin_shell_evidence_and_width_adaptation(self):
-        """Online RM width adaptation shrinks slice scale to track local shell
+    def test_nss_thin_shell_evidence_and_width_adaptation(self):
+        """Online width adaptation shrinks slice scale to track local shell
         thickness on a 3D thin spherical shell and recovers the analytic evidence."""
         ndim = 3
         r0, w0 = 1.5, 0.05
@@ -1533,9 +1583,9 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         )
         self.assertFalse(jnp.isnan(ess_value), "ESS should not be NaN")
 
-    def test_nnurs_2d_correlated_gaussian_evidence_and_rm_adaptation(self):
+    def test_nnurs_2d_correlated_gaussian_evidence_and_scale_adaptation(self):
         """blackjax.nnurs recovers analytic evidence on a 2D correlated Gaussian
-        while RM adapts scale upward from an initially tiny value."""
+        while the adaptation grows scale from an initially tiny value."""
         mean = jnp.array([1.0, -0.5])
         cov = jnp.array([[0.25, 0.18], [0.18, 0.25]])
         prec = jnp.linalg.inv(cov)
@@ -1571,7 +1621,7 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             loglikelihood_fn,
             num_inner_steps=6,
             num_delete=num_delete,
-            inner_kernel_params=nss.robbins_monro_covariance_factor(
+            inner_kernel_params=nss.adaptive_covariance_factor(
                 statistic="is_accepted",
                 target=0.6,
                 gain=0.5,
