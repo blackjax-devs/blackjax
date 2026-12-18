@@ -69,23 +69,23 @@ class BarkerPreconditioiningTest(chex.TestCase):
     )
     def test_riemannian_acceptance_probability(self, step_size, diagonal, pytree):
         """The acceptance ratio includes the position-dependent Gaussian base."""
-        covariance = np.array([[1.0, 0.3], [0.3, 1.5]])
+        base_mass = np.array([[1.0, 0.3], [0.3, 1.5]])
         if diagonal:
-            covariance = np.diag(np.diag(covariance))
+            base_mass = np.diag(np.diag(base_mass))
 
         def mass_matrix(position):
             flat_position, _ = ravel_pytree(position)
-            mass = jnp.asarray(covariance) / (1 + jnp.sum(flat_position**2))
+            mass = jnp.asarray(base_mass) / (1 + jnp.sum(flat_position**2))
             return jnp.diag(mass) if diagonal else mass
 
         def proposal_logpdf(destination, origin):
-            mass = covariance / (1 + origin @ origin)
+            mass = base_mass / (1 + origin @ origin)
             cholesky = np.linalg.cholesky(mass)
-            displacement = np.linalg.solve(cholesky, destination - origin)
-            gradient = cholesky.T @ (-origin)
+            displacement = cholesky.T @ (destination - origin)
+            gradient = np.linalg.solve(cholesky, -origin)
             return (
                 scipy_stats.multivariate_normal.logpdf(
-                    destination, mean=origin, cov=step_size**2 * mass
+                    destination, mean=origin, cov=step_size**2 * np.linalg.inv(mass)
                 )
                 + origin.size * np.log(2)
                 - np.logaddexp(0, -displacement * gradient).sum()
@@ -110,6 +110,38 @@ class BarkerPreconditioiningTest(chex.TestCase):
             chex.assert_trees_all_close(
                 info.acceptance_rate, expected, atol=1e-6, rtol=1e-6
             )
+
+    @parameterized.parameters(["diagonal", "dense", "low_rank", "riemannian"])
+    def test_moves_scale_with_inverse_mass_matrix(self, metric):
+        """Without a gradient the move has covariance step_size**2 * M^{-1}, so that the
+        covariance found by window adaptation can be used as inverse mass matrix."""
+        step_size = 0.3
+        inverse_mass_matrix = np.array([[4.0, 0.6], [0.6, 0.25]])
+        if metric == "diagonal":
+            inverse_mass_matrix = np.diag([4.0, 0.25])
+            argument = jnp.array([4.0, 0.25])
+        elif metric == "dense":
+            argument = jnp.asarray(inverse_mass_matrix)
+        elif metric == "low_rank":
+            sigma, U = np.array([2.0, 0.5]), np.array([[0.6], [0.8]])
+            argument = metrics.LowRankInverseMassMatrix(
+                jnp.asarray(sigma), jnp.asarray(U), jnp.array([3.0])
+            )
+            inverse_mass_matrix = np.outer(sigma, sigma) * (np.eye(2) + 2 * U @ U.T)
+        else:
+            mass_matrix = jnp.asarray(np.linalg.inv(inverse_mass_matrix))
+            argument = lambda position: mass_matrix
+
+        sampler = blackjax.barker(lambda x: 0.0 * jnp.sum(x), step_size, argument)
+        state = sampler.init(jnp.zeros(2))
+        keys = jax.random.split(jax.random.key(0), 100_000)
+        _, info = jax.vmap(sampler.step, in_axes=(0, None))(keys, state)
+        np.testing.assert_allclose(
+            np.cov(np.asarray(info.proposal.position).T) / step_size**2,
+            inverse_mass_matrix,
+            rtol=5e-2,
+            atol=2e-2,
+        )
 
     @parameterized.parameters([1234, 5678])
     def test_preconditioning_matrix(self, seed):
@@ -144,7 +176,7 @@ class BarkerPreconditioiningTest(chex.TestCase):
 
         # scaled, trivial pre-conditioning
         def scaled_logdensity(x_scaled, data, metric):
-            x = metric.scale(x_scaled, x_scaled, inv=False, trans=False)
+            x = metric.scale(x_scaled, x_scaled, inv=True, trans=False)
             return logdensity(x, data)
 
         logposterior_fn2 = functools.partial(
@@ -152,7 +184,7 @@ class BarkerPreconditioiningTest(chex.TestCase):
         )
         barker2 = blackjax.barker(logposterior_fn2, 1e-1, jnp.eye(2))
 
-        true_x_trans = metric.scale(true_x, true_x, inv=True, trans=True)
+        true_x_trans = metric.scale(true_x, true_x, inv=False, trans=True)
         state2 = barker2.init(true_x_trans)
 
         n_steps = 10
@@ -176,7 +208,7 @@ class BarkerPreconditioiningTest(chex.TestCase):
         states2_trans = []
         for ii in range(n_steps):
             s = states2[ii]
-            states2_trans.append(metric.scale(s, s, inv=False, trans=False))
+            states2_trans.append(metric.scale(s, s, inv=True, trans=False))
         states2_trans = jnp.array(states2_trans)
         assert jnp.allclose(states1, states2_trans)
 
