@@ -120,6 +120,7 @@ def _make_algorithm(name):
         "irmh": lambda: blackjax.irmh(
             std_normal_logdensity,
             proposal_distribution=lambda key: jax.random.normal(key, (_DIM,)),
+            proposal_logdensity_fn=lambda _, to: std_normal_logdensity(to.position),
         ),
         "slice_sampling": lambda: blackjax.slice_sampling(
             std_normal_logdensity,

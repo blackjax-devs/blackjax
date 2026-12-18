@@ -185,6 +185,41 @@ class SGHMCKernelTest(BlackJAXTest):
         )
         chex.assert_trees_all_equal_shapes(position, new_position)
 
+    def test_zero_grad_temp0_position_unchanged(self):
+        """With zero gradient and temperature=0 the position does not move."""
+        position = jnp.array([1.0, -2.0, 0.5])
+        new_position = sghmc.build_kernel()(
+            self.next_key(),
+            position,
+            _make_zero_grad_estimator(),
+            MINIBATCH,
+            self.step_size,
+            5,
+            temperature=0.0,
+        )
+        np.testing.assert_allclose(new_position, position, atol=1e-6)
+
+    def test_momentum_refresh_scales_with_temperature(self):
+        """One step moves by step_size * momentum, with momentum ~ N(0, temperature)."""
+        position = jnp.zeros(3)
+
+        def momentum(temperature):
+            new_position = sghmc.build_kernel()(
+                jax.random.key(0),
+                position,
+                _make_zero_grad_estimator(),
+                MINIBATCH,
+                0.1,
+                1,
+                temperature,
+            )
+            return new_position / 0.1
+
+        for temperature in (0.25, 4.0):
+            np.testing.assert_allclose(
+                momentum(temperature), temperature**0.5 * momentum(1.0), rtol=1e-5
+            )
+
     def test_zero_grad_temp0_deterministic(self):
         """With zero gradient and temperature=0, two calls give identical result."""
         position = jnp.array([1.0, 2.0])
@@ -357,6 +392,24 @@ class CSGLDKernelTest(BlackJAXTest):
         )
         # energy_pdf should still be approximately non-negative
         assert jnp.all(new_state.energy_pdf >= 0)
+
+    def test_lowest_bin_reduces_to_sgld(self):
+        """In bin 1 the gradient multiplier is 1, whatever ``energy_pdf[0]``."""
+        position = jnp.array([2.0])
+        grad_estimator = lambda position, minibatch: -position
+        key = self.next_key()
+        expected = sgld.build_kernel()(key, position, grad_estimator, MINIBATCH, 0.01)
+        for first_entry in (0.4, 1e-20, 0.0):
+            energy_pdf = jnp.array([first_entry, 0.3, 0.2, 0.1])
+            new_state = csgld.build_kernel(4, self.energy_gap)(
+                key,
+                csgld.ContourSGLDState(position, energy_pdf, 1),
+                self._make_logdensity_estimator(),
+                grad_estimator,
+                MINIBATCH,
+                0.01,
+            )
+            np.testing.assert_allclose(new_state.position, expected, rtol=1e-6)
 
     def test_zeta_zero_reduces_to_sgld(self):
         """With zeta=0, CSGLD reduces to standard SGLD (same gradient multiplier)."""
