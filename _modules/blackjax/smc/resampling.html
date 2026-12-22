@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gda6a4e95d" />
+  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -582,10 +582,16 @@
     <span class="n">integer_part</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="n">N_sample_weights</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
     <span class="n">sum_integer_part</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">integer_part</span><span class="p">)</span>
 
+    <span class="n">remaining</span> <span class="o">=</span> <span class="n">num_samples</span> <span class="o">-</span> <span class="n">sum_integer_part</span>
     <span class="n">residual_part</span> <span class="o">=</span> <span class="n">N_sample_weights</span> <span class="o">-</span> <span class="n">integer_part</span>
-    <span class="n">residual_sample</span> <span class="o">=</span> <span class="n">multinomial</span><span class="p">(</span>
-        <span class="n">key1</span><span class="p">,</span> <span class="n">residual_part</span> <span class="o">/</span> <span class="p">(</span><span class="n">num_samples</span> <span class="o">-</span> <span class="n">sum_integer_part</span><span class="p">),</span> <span class="n">num_samples</span>
+    <span class="c1"># Avoid 0 / 0 NaN (e.g. under jax.debug_nans(True)) when all scaled weights</span>
+    <span class="c1"># are exact integers; residual_sample is masked out when remaining == 0.</span>
+    <span class="n">residual_weights</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+        <span class="n">remaining</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">residual_part</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">remaining</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">remaining</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+        <span class="n">jnp</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">residual_part</span><span class="p">)</span> <span class="o">/</span> <span class="n">N</span><span class="p">,</span>
     <span class="p">)</span>
+    <span class="n">residual_sample</span> <span class="o">=</span> <span class="n">multinomial</span><span class="p">(</span><span class="n">key1</span><span class="p">,</span> <span class="n">residual_weights</span><span class="p">,</span> <span class="n">num_samples</span><span class="p">)</span>
 
     <span class="c1"># Permutation is needed due to the concatenation happening at the last step.</span>
     <span class="c1">#</span>
@@ -596,7 +602,7 @@
 
     <span class="n">integer_idx</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span>
         <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">N</span> <span class="o">+</span> <span class="mi">1</span><span class="p">),</span>
-        <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">integer_part</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">num_samples</span> <span class="o">-</span> <span class="n">sum_integer_part</span><span class="p">])],</span> <span class="mi">0</span><span class="p">),</span>
+        <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">([</span><span class="n">integer_part</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">remaining</span><span class="p">])],</span> <span class="mi">0</span><span class="p">),</span>
         <span class="n">total_repeat_length</span><span class="o">=</span><span class="n">num_samples</span><span class="p">,</span>
     <span class="p">)</span>
 

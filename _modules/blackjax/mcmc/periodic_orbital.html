@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gda6a4e95d" />
+  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -831,10 +831,14 @@
                 <span class="k">lambda</span><span class="p">:</span> <span class="n">init_state</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="n">kinetic_energy</span> <span class="o">=</span> <span class="n">kinetic_energy_fn</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">momentum</span><span class="p">)</span>
-            <span class="n">weight</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">logdensity</span> <span class="o">-</span> <span class="n">kinetic_energy</span>
-            <span class="k">return</span> <span class="n">state</span><span class="p">,</span> <span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">weight</span><span class="p">))</span>
+            <span class="n">log_weight</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">logdensity</span> <span class="o">-</span> <span class="n">kinetic_energy</span>
+            <span class="k">return</span> <span class="n">state</span><span class="p">,</span> <span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">log_weight</span><span class="p">)</span>
 
-        <span class="n">_</span><span class="p">,</span> <span class="p">(</span><span class="n">states</span><span class="p">,</span> <span class="n">weights</span><span class="p">)</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">scan</span><span class="p">(</span><span class="n">orbit_fn</span><span class="p">,</span> <span class="n">init_state</span><span class="p">,</span> <span class="n">index_steps</span><span class="p">)</span>
+        <span class="n">_</span><span class="p">,</span> <span class="p">(</span><span class="n">states</span><span class="p">,</span> <span class="n">log_weights</span><span class="p">)</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">scan</span><span class="p">(</span><span class="n">orbit_fn</span><span class="p">,</span> <span class="n">init_state</span><span class="p">,</span> <span class="n">index_steps</span><span class="p">)</span>
+        <span class="c1"># Normalize in log space: `exp` of an unnormalized log density easily</span>
+        <span class="c1"># under- or overflows, which would turn every weight into NaN.</span>
+        <span class="n">normalized_weights</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">softmax</span><span class="p">(</span><span class="n">log_weights</span><span class="p">)</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">log_weights</span><span class="p">)</span>
 
         <span class="n">directions</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
             <span class="n">index_steps</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="p">(</span><span class="n">index_steps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">),</span> <span class="n">index_steps</span> <span class="o">+</span> <span class="n">direction</span>
@@ -842,7 +846,7 @@
 
         <span class="n">state</span> <span class="o">=</span> <span class="n">PeriodicOrbitalState</span><span class="p">(</span>
             <span class="n">states</span><span class="o">.</span><span class="n">position</span><span class="p">,</span>
-            <span class="n">weights</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">weights</span><span class="p">),</span>
+            <span class="n">normalized_weights</span><span class="p">,</span>
             <span class="n">directions</span><span class="p">,</span>
             <span class="n">states</span><span class="o">.</span><span class="n">logdensity</span><span class="p">,</span>
             <span class="n">states</span><span class="o">.</span><span class="n">logdensity_grad</span><span class="p">,</span>
