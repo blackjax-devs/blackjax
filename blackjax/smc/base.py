@@ -16,6 +16,7 @@ from typing import Any, NamedTuple, Protocol
 
 import jax
 import jax.numpy as jnp
+from jax.scipy.special import logsumexp
 
 from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
 
@@ -167,14 +168,10 @@ def step(
     particles, update_info = update_fn(keys, particles, state.update_parameters)
 
     log_weights = weight_fn(particles)
-    # Normalize before adding the offset back: a large log likelihood can
-    # otherwise round away the entire log-sum correction.
-    shift = jax.lax.stop_gradient(jnp.max(log_weights))
-    shift = jnp.where(jnp.isfinite(shift), shift, 0.0)
-    unnormalized = jnp.exp(log_weights - shift)
-    total = jnp.sum(unnormalized)
-    weights = unnormalized / total
-    normalizing_constant = shift + jnp.log(total / num_particles)
+    # ``softmax``, not ``exp(log_weights - logsumexp(log_weights))``: a large
+    # log likelihood rounds the log-sum correction away in that difference.
+    weights = jax.nn.softmax(log_weights)
+    normalizing_constant = logsumexp(log_weights) - jnp.log(num_particles)
 
     return SMCState(particles, weights, state.update_parameters), SMCInfo(
         resampling_idx, normalizing_constant, update_info
