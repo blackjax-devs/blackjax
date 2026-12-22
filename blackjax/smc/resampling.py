@@ -101,10 +101,16 @@ def residual(rng_key: PRNGKey, weights: Array, num_samples: int) -> Array:
     integer_part = jnp.floor(N_sample_weights).astype(jnp.int32)
     sum_integer_part = jnp.sum(integer_part)
 
+    remaining = num_samples - sum_integer_part
     residual_part = N_sample_weights - integer_part
-    residual_sample = multinomial(
-        key1, residual_part / (num_samples - sum_integer_part), num_samples
+    # Avoid 0 / 0 NaN (e.g. under jax.debug_nans(True)) when all scaled weights
+    # are exact integers; residual_sample is masked out when remaining == 0.
+    residual_weights = jnp.where(
+        remaining > 0,
+        residual_part / jnp.where(remaining > 0, remaining, 1),
+        jnp.ones_like(residual_part) / N,
     )
+    residual_sample = multinomial(key1, residual_weights, num_samples)
 
     # Permutation is needed due to the concatenation happening at the last step.
     #
@@ -115,7 +121,7 @@ def residual(rng_key: PRNGKey, weights: Array, num_samples: int) -> Array:
 
     integer_idx = jnp.repeat(
         jnp.arange(N + 1),
-        jnp.concatenate([integer_part, jnp.array([num_samples - sum_integer_part])], 0),
+        jnp.concatenate([integer_part, jnp.array([remaining])], 0),
         total_repeat_length=num_samples,
     )
 
