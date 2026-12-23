@@ -21,6 +21,8 @@ import jax.numpy as jnp
 import numpy as np
 from jax.flatten_util import ravel_pytree
 
+import blackjax
+
 
 class BlackJAXTest(chex.TestCase):
     """Base test case with date-based PRNG key management.
@@ -190,3 +192,150 @@ def assert_grand_mean_within_robust_tolerance(
         f"(difference {abs(grand_mean - expected_mean):.6f} >= threshold {threshold:.6f}). "
         f"atol_floor={atol_floor:.3f}, robust_se={robust_se:.6f}, n_chains={n_chains:d}."
     )
+
+
+MCMC_DIM = 2
+
+# Top-level MCMC algorithms that ``make_mcmc_algorithm`` can build.
+MCMC_ALGORITHMS = [
+    "hmc",
+    "nuts",
+    "mala",
+    "mclmc",
+    "adjusted_mclmc",
+    "adjusted_mclmc_dynamic",
+    "barker",
+    "dhmc",
+    "mhmc",
+    "dmhmc",
+    "rmhmc",
+    "ghmc",
+    "elliptical_slice",
+    "additive_step_random_walk",
+    "rmh",
+    "irmh",
+    "slice_sampling",
+    "coordinate_slice",
+    "gist_step_size",
+    "gist_trajectory_length",
+]
+
+# Algorithms whose init requires rng_key (not None)
+MCMC_NEEDS_RNG_KEY = {"mclmc", "ghmc", "adjusted_mclmc_dynamic", "dhmc", "dmhmc"}
+
+
+def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
+    """Instantiate a top-level ``SamplingAlgorithm`` for a public MCMC sampler.
+
+    Targets positions of shape ``(MCMC_DIM,)``. ``dtype`` sets the dtype of
+    every array parameter (default: JAX's default float). Returns ``None``
+    for a name outside ``MCMC_ALGORITHMS``.
+    """
+    cov = jnp.eye(MCMC_DIM, dtype=dtype)
+    inv_mass = jnp.ones(MCMC_DIM, dtype=dtype)
+
+    factories = {
+        "hmc": lambda: blackjax.hmc(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+            num_integration_steps=10,
+        ),
+        "nuts": lambda: blackjax.nuts(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+        ),
+        "mala": lambda: blackjax.mala(logdensity_fn, step_size=0.1),
+        "mclmc": lambda: blackjax.mclmc(
+            logdensity_fn,
+            L=1.0,
+            step_size=0.1,
+        ),
+        "adjusted_mclmc": lambda: blackjax.adjusted_mclmc(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+            num_integration_steps=10,
+        ),
+        "adjusted_mclmc_dynamic": lambda: blackjax.adjusted_mclmc_dynamic(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+        ),
+        "barker": lambda: blackjax.barker(logdensity_fn, step_size=0.1),
+        "dhmc": lambda: blackjax.dhmc(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+        ),
+        "mhmc": lambda: blackjax.mhmc(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+            num_integration_steps=10,
+        ),
+        "dmhmc": lambda: blackjax.dmhmc(
+            logdensity_fn,
+            step_size=0.1,
+            inverse_mass_matrix=inv_mass,
+        ),
+        "rmhmc": lambda: blackjax.rmhmc(
+            logdensity_fn,
+            step_size=0.1,
+            mass_matrix=cov,
+            num_integration_steps=10,
+        ),
+        "ghmc": lambda: blackjax.ghmc(
+            logdensity_fn,
+            step_size=0.1,
+            momentum_inverse_scale=inv_mass,
+            alpha=0.5,
+            delta=0.5,
+        ),
+        "elliptical_slice": lambda: blackjax.elliptical_slice(
+            logdensity_fn,
+            mean=jnp.zeros(MCMC_DIM, dtype=dtype),
+            cov=cov,
+        ),
+        "additive_step_random_walk": lambda: (
+            blackjax.additive_step_random_walk.normal_random_walk(
+                logdensity_fn,
+                sigma=0.1 * cov,
+            )
+        ),
+        "rmh": lambda: blackjax.rmh(
+            logdensity_fn,
+            proposal_generator=lambda key, x: (
+                x + 0.1 * jax.random.normal(key, x.shape, x.dtype)
+            ),
+        ),
+        "irmh": lambda: blackjax.irmh(
+            logdensity_fn,
+            proposal_distribution=lambda key: jax.random.normal(
+                key, (MCMC_DIM,), dtype
+            ),
+            proposal_logdensity_fn=lambda _, to: std_normal_logdensity(to.position),
+        ),
+        "slice_sampling": lambda: blackjax.slice_sampling(
+            logdensity_fn,
+        ),
+        "coordinate_slice": lambda: blackjax.coordinate_slice(
+            logdensity_fn,
+            max_expansions=5,
+        ),
+        "gist_step_size": lambda: blackjax.gist_step_size(
+            logdensity_fn,
+            inverse_mass_matrix=inv_mass,
+            initial_step_size=0.1,
+        ),
+        "gist_trajectory_length": lambda: blackjax.gist_trajectory_length(
+            logdensity_fn,
+            inverse_mass_matrix=inv_mass,
+            step_size=0.1,
+        ),
+    }
+
+    if name not in factories:
+        return None
+    return factories[name]()

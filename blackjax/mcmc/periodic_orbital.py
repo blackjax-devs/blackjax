@@ -334,10 +334,14 @@ def periodic_orbital_proposal(
                 lambda: init_state,
             )
             kinetic_energy = kinetic_energy_fn(state.momentum)
-            weight = state.logdensity - kinetic_energy
-            return state, (state, jnp.exp(weight))
+            log_weight = state.logdensity - kinetic_energy
+            return state, (state, log_weight)
 
-        _, (states, weights) = jax.lax.scan(orbit_fn, init_state, index_steps)
+        _, (states, log_weights) = jax.lax.scan(orbit_fn, init_state, index_steps)
+        # Normalize in log space: `exp` of an unnormalized log density easily
+        # under- or overflows, which would turn every weight into NaN.
+        normalized_weights = jax.nn.softmax(log_weights)
+        weights = jnp.exp(log_weights)
 
         directions = jnp.where(
             index_steps < 0, -(index_steps + 1), index_steps + direction
@@ -345,7 +349,7 @@ def periodic_orbital_proposal(
 
         state = PeriodicOrbitalState(
             states.position,
-            weights / jnp.sum(weights),
+            normalized_weights,
             directions,
             states.logdensity,
             states.logdensity_grad,

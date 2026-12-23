@@ -51,7 +51,7 @@ def linear_map(diag_or_dense_a, b, *, precision="highest"):
     -------
         The result vector of the matrix multiplication.
     """
-    dtype = jnp.result_type(diag_or_dense_a.dtype, b.dtype)
+    dtype = jnp.result_type(diag_or_dense_a, b)
     diag_or_dense_a = diag_or_dense_a.astype(dtype)
     b = b.astype(dtype)
     ndim = jnp.ndim(diag_or_dense_a)

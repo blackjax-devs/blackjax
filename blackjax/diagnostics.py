@@ -773,7 +773,7 @@ def _gpdfit(exceedances: Array) -> tuple[Array, Array]:
 
     # Profile log-likelihood weights.
     len_scale = n * (jnp.log(-b / k_ary) - k_ary - 1.0)
-    w = jnp.exp(len_scale - jax.nn.logsumexp(len_scale))
+    w = jax.nn.softmax(len_scale)
 
     # Posterior mean of b, then derive k and sigma.
     b_post = jnp.sum(b * w)
