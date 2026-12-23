@@ -330,6 +330,7 @@ def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
                 proposal_distribution=lambda key: jax.random.normal(
                     key, (MCMC_DIM,), dtype
                 ),
+                proposal_logdensity_fn=lambda _, to: std_normal_logdensity(to.position),
             ),
             log_kappa=0.0,
         ),

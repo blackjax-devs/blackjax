@@ -402,7 +402,11 @@ class KernelTest(BlackJAXTest):
         algorithm = blackjax.imc(
             target_logdensity,
             proposal_logdensity,
-            blackjax.irmh(proposal_logdensity, proposal_distribution),
+            blackjax.irmh(
+                proposal_logdensity,
+                proposal_distribution,
+                lambda _, to_state: proposal_logdensity(to_state.position),
+            ),
             log_kappa=0.0,
         )
 
@@ -439,7 +443,11 @@ class KernelTest(BlackJAXTest):
         algorithm = blackjax.imc(
             target_logdensity,
             proposal_logdensity,
-            blackjax.irmh(proposal_logdensity, proposal_distribution),
+            blackjax.irmh(
+                proposal_logdensity,
+                proposal_distribution,
+                lambda _, to_state: proposal_logdensity(to_state.position),
+            ),
             log_kappa=0.0,
         )
         num_chains = 8
