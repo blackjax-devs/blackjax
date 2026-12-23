@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8e1eb1187" />
+  <meta name="docsearch:version" content="0.1.dev1+g7da157ea5" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -198,6 +198,7 @@
 <li class="toctree-l1"><a class="reference internal" href="examples/quickstart.html">Quickstart</a></li>
 <li class="toctree-l1"><a class="reference internal" href="examples/diagnostics.html">MCMC Diagnostics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="examples/speed_up_guide.html">Speed-up Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/discrete_langevin.html">Discrete Langevin</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">PPL INTEGRATION</span></p>
 <ul class="nav bd-sidenav">
@@ -264,6 +265,7 @@
 </details></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/coupled_hmc/index.html">blackjax.mcmc.coupled_hmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/diffusions/index.html">blackjax.mcmc.diffusions</a></li>
+<li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/dmala/index.html">blackjax.mcmc.dmala</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/dynamic_hmc/index.html">blackjax.mcmc.dynamic_hmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/elliptical_slice/index.html">blackjax.mcmc.elliptical_slice</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/ghmc/index.html">blackjax.mcmc.ghmc</a></li>
@@ -504,6 +506,8 @@
       <li><a href="autoapi/blackjax/mcmc/barker/index.html#blackjax.mcmc.barker.BarkerInfo.acceptance_rate">acceptance_rate (BarkerInfo attribute)</a>
 
       <ul>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAInfo.acceptance_rate">(DMALAInfo attribute)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/composed/step_size/index.html#blackjax.mcmc.composed.step_size.GISTStepSizeInfo.acceptance_rate">(GISTStepSizeInfo attribute)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/composed/trajectory_length/index.html#blackjax.mcmc.composed.trajectory_length.GISTTrajectoryLengthInfo.acceptance_rate">(GISTTrajectoryLengthInfo attribute)</a>
@@ -597,6 +601,8 @@
         <li><a href="autoapi/blackjax/mcmc/composed/trajectory_length/index.html#blackjax.mcmc.composed.trajectory_length.as_top_level_api">(in module blackjax.mcmc.composed.trajectory_length)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/coupled_hmc/index.html#blackjax.mcmc.coupled_hmc.as_top_level_api">(in module blackjax.mcmc.coupled_hmc)</a>
+</li>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.as_top_level_api">(in module blackjax.mcmc.dmala)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#blackjax.mcmc.dynamic_hmc.as_top_level_api">(in module blackjax.mcmc.dynamic_hmc)</a>
 </li>
@@ -935,6 +941,13 @@
 
       <ul>
         <li><a href="autoapi/blackjax/mcmc/diffusions/index.html#module-blackjax.mcmc.diffusions">module</a>
+</li>
+      </ul></li>
+      <li>
+    blackjax.mcmc.dmala
+
+      <ul>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#module-blackjax.mcmc.dmala">module</a>
 </li>
       </ul></li>
       <li>
@@ -1412,6 +1425,8 @@
 </li>
         <li><a href="autoapi/blackjax/mcmc/coupled_hmc/index.html#blackjax.mcmc.coupled_hmc.build_kernel">(in module blackjax.mcmc.coupled_hmc)</a>
 </li>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.build_kernel">(in module blackjax.mcmc.dmala)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#blackjax.mcmc.dynamic_hmc.build_kernel">(in module blackjax.mcmc.dynamic_hmc)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/elliptical_slice/index.html#blackjax.mcmc.elliptical_slice.build_kernel">(in module blackjax.mcmc.elliptical_slice)</a>
@@ -1591,9 +1606,15 @@
 </li>
       <li><a href="autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.divergence_concentration_from_counts">divergence_concentration_from_counts() (in module blackjax.diagnostics)</a>
 </li>
+      <li><a href="autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.DivergenceConcentrationReport">DivergenceConcentrationReport (class in blackjax.diagnostics)</a>
+</li>
+      <li><a href="autoapi/blackjax/index.html#blackjax.dmala">dmala (in module blackjax)</a>
+</li>
   </ul></td>
   <td style="width: 33%; vertical-align: top;"><ul>
-      <li><a href="autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.DivergenceConcentrationReport">DivergenceConcentrationReport (class in blackjax.diagnostics)</a>
+      <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAInfo">DMALAInfo (class in blackjax.mcmc.dmala)</a>
+</li>
+      <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAState">DMALAState (class in blackjax.mcmc.dmala)</a>
 </li>
       <li><a href="autoapi/blackjax/index.html#blackjax.dmhmc">dmhmc (in module blackjax)</a>
 </li>
@@ -1896,6 +1917,8 @@
 </li>
         <li><a href="autoapi/blackjax/mcmc/coupled_hmc/index.html#blackjax.mcmc.coupled_hmc.init">(in module blackjax.mcmc.coupled_hmc)</a>
 </li>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.init">(in module blackjax.mcmc.dmala)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#blackjax.mcmc.dynamic_hmc.init">(in module blackjax.mcmc.dynamic_hmc)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/elliptical_slice/index.html#blackjax.mcmc.elliptical_slice.init">(in module blackjax.mcmc.elliptical_slice)</a>
@@ -1987,6 +2010,8 @@
 
       <ul>
         <li><a href="autoapi/blackjax/ns/from_mcmc/index.html#blackjax.ns.from_mcmc.ConstrainedMCMCInfo.is_accepted">(ConstrainedMCMCInfo attribute)</a>, <a href="autoapi/blackjax/ns/from_mcmc/index.html#id1">[1]</a>
+</li>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAInfo.is_accepted">(DMALAInfo attribute)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/composed/step_size/index.html#blackjax.mcmc.composed.step_size.GISTStepSizeInfo.is_accepted">(GISTStepSizeInfo attribute)</a>
 </li>
@@ -2135,10 +2160,10 @@
 </li>
       <li><a href="autoapi/blackjax/adaptation/chees_adaptation/index.html#blackjax.adaptation.chees_adaptation.LOG_UPDATE_CLIP">LOG_UPDATE_CLIP (in module blackjax.adaptation.chees_adaptation)</a>
 </li>
-  </ul></td>
-  <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="autoapi/blackjax/ns/utils/index.html#blackjax.ns.utils.log_weights">log_weights() (in module blackjax.ns.utils)</a>
 </li>
+  </ul></td>
+  <td style="width: 33%; vertical-align: top;"><ul>
       <li><a href="autoapi/blackjax/smc/persistent_sampling/index.html#blackjax.smc.persistent_sampling.PersistentSMCState.log_Z">log_Z (PersistentSMCState property)</a>
 </li>
       <li><a href="autoapi/blackjax/mcmc/periodic_orbital/index.html#blackjax.mcmc.periodic_orbital.PeriodicOrbitalState.logdensities">logdensities (PeriodicOrbitalState attribute)</a>
@@ -2148,6 +2173,8 @@
       <li><a href="autoapi/blackjax/mcmc/barker/index.html#blackjax.mcmc.barker.BarkerState.logdensity">logdensity (BarkerState attribute)</a>
 
       <ul>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAState.logdensity">(DMALAState attribute)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#blackjax.mcmc.dynamic_hmc.DynamicHMCState.logdensity">(DynamicHMCState attribute)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/elliptical_slice/index.html#blackjax.mcmc.elliptical_slice.EllipSliceState.logdensity">(EllipSliceState attribute)</a>
@@ -2176,6 +2203,8 @@
       <li><a href="autoapi/blackjax/mcmc/barker/index.html#blackjax.mcmc.barker.BarkerState.logdensity_grad">logdensity_grad (BarkerState attribute)</a>
 
       <ul>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAState.logdensity_grad">(DMALAState attribute)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#blackjax.mcmc.dynamic_hmc.DynamicHMCState.logdensity_grad">(DynamicHMCState attribute)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/ghmc/index.html#blackjax.mcmc.ghmc.GHMCState.logdensity_grad">(GHMCState attribute)</a>
@@ -2376,6 +2405,8 @@
         <li><a href="autoapi/blackjax/mcmc/coupled_hmc/index.html#module-blackjax.mcmc.coupled_hmc">blackjax.mcmc.coupled_hmc</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/diffusions/index.html#module-blackjax.mcmc.diffusions">blackjax.mcmc.diffusions</a>
+</li>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#module-blackjax.mcmc.dmala">blackjax.mcmc.dmala</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#module-blackjax.mcmc.dynamic_hmc">blackjax.mcmc.dynamic_hmc</a>
 </li>
@@ -2739,6 +2770,8 @@
       <ul>
         <li><a href="autoapi/blackjax/sgmcmc/csgld/index.html#blackjax.sgmcmc.csgld.ContourSGLDState.position">(ContourSGLDState attribute)</a>
 </li>
+        <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAState.position">(DMALAState attribute)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/dynamic_hmc/index.html#blackjax.mcmc.dynamic_hmc.DynamicHMCState.position">(DynamicHMCState attribute)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/elliptical_slice/index.html#blackjax.mcmc.elliptical_slice.EllipSliceState.position">(EllipSliceState attribute)</a>
@@ -2784,9 +2817,11 @@
 </li>
       <li><a href="autoapi/blackjax/mcmc/proposal/index.html#blackjax.mcmc.proposal.Proposal">Proposal (class in blackjax.mcmc.proposal)</a>
 </li>
-      <li><a href="autoapi/blackjax/mcmc/trajectory/index.html#blackjax.mcmc.trajectory.DynamicExpansionState.proposal">proposal (DynamicExpansionState attribute)</a>
+      <li><a href="autoapi/blackjax/mcmc/dmala/index.html#blackjax.mcmc.dmala.DMALAInfo.proposal">proposal (DMALAInfo attribute)</a>
 
       <ul>
+        <li><a href="autoapi/blackjax/mcmc/trajectory/index.html#blackjax.mcmc.trajectory.DynamicExpansionState.proposal">(DynamicExpansionState attribute)</a>
+</li>
         <li><a href="autoapi/blackjax/mcmc/trajectory/index.html#blackjax.mcmc.trajectory.DynamicIntegrationState.proposal">(DynamicIntegrationState attribute)</a>
 </li>
         <li><a href="autoapi/blackjax/mcmc/hmc/index.html#blackjax.mcmc.hmc.HMCInfo.proposal">(HMCInfo attribute)</a>

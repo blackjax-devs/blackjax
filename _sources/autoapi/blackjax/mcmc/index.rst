@@ -16,6 +16,7 @@ Submodules
    /autoapi/blackjax/mcmc/composed/index
    /autoapi/blackjax/mcmc/coupled_hmc/index
    /autoapi/blackjax/mcmc/diffusions/index
+   /autoapi/blackjax/mcmc/dmala/index
    /autoapi/blackjax/mcmc/dynamic_hmc/index
    /autoapi/blackjax/mcmc/elliptical_slice/index
    /autoapi/blackjax/mcmc/ghmc/index

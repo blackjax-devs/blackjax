@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8e1eb1187" />
+  <meta name="docsearch:version" content="0.1.dev1+g7da157ea5" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -198,6 +198,7 @@
 <li class="toctree-l1"><a class="reference internal" href="../examples/quickstart.html">Quickstart</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../examples/diagnostics.html">MCMC Diagnostics</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../examples/speed_up_guide.html">Speed-up Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/discrete_langevin.html">Discrete Langevin</a></li>
 </ul>
 <p aria-level="2" class="caption" role="heading"><span class="caption-text">PPL INTEGRATION</span></p>
 <ul class="nav bd-sidenav">
@@ -264,6 +265,7 @@
 </details></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/coupled_hmc/index.html">blackjax.mcmc.coupled_hmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/diffusions/index.html">blackjax.mcmc.diffusions</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/dmala/index.html">blackjax.mcmc.dmala</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/dynamic_hmc/index.html">blackjax.mcmc.dynamic_hmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/elliptical_slice/index.html">blackjax.mcmc.elliptical_slice</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/ghmc/index.html">blackjax.mcmc.ghmc</a></li>
@@ -489,6 +491,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">adjusted_mclmc</span> <span class="k">as</span> <span class="n">_adjusted_mclmc</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">adjusted_mclmc_dynamic</span> <span class="k">as</span> <span class="n">_adjusted_mclmc_dynamic</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">barker</span> <span class="k">as</span> <span class="n">_barker</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">dmala</span> <span class="k">as</span> <span class="n">_dmala</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">dynamic_hmc</span> <span class="k">as</span> <span class="n">_dynamic_hmc</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">elliptical_slice</span> <span class="k">as</span> <span class="n">_elliptical_slice</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">ghmc</span> <span class="k">as</span> <span class="n">_ghmc</span>
@@ -613,6 +616,10 @@
 <div class="viewcode-block" id="mala">
 <a class="viewcode-back" href="../autoapi/blackjax/index.html#blackjax.mala">[docs]</a>
 <span class="n">mala</span> <span class="o">=</span> <span class="n">generate_top_level_api_from</span><span class="p">(</span><span class="n">_mala</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="dmala">
+<a class="viewcode-back" href="../autoapi/blackjax/index.html#blackjax.dmala">[docs]</a>
+<span class="n">dmala</span> <span class="o">=</span> <span class="n">generate_top_level_api_from</span><span class="p">(</span><span class="n">_dmala</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="mgrad_gaussian">
 <a class="viewcode-back" href="../autoapi/blackjax/index.html#blackjax.mgrad_gaussian">[docs]</a>
@@ -868,6 +875,7 @@
     <span class="s2">"dhmc"</span><span class="p">,</span>
     <span class="s2">"dmhmc"</span><span class="p">,</span>
     <span class="s2">"mala"</span><span class="p">,</span>
+    <span class="s2">"dmala"</span><span class="p">,</span>
     <span class="s2">"rmhmc"</span><span class="p">,</span>
     <span class="s2">"ghmc"</span><span class="p">,</span>
     <span class="s2">"barker"</span><span class="p">,</span>
