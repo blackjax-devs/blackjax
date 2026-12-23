@@ -392,6 +392,7 @@ class CSGLDKernelTest(BlackJAXTest):
         )
         # energy_pdf should still be approximately non-negative
         assert jnp.all(new_state.energy_pdf >= 0)
+
     def test_zero_energy_pdf_entries_stay_finite(self):
         """Underflowed zero entries in energy_pdf must not produce inf/NaN."""
         position = jnp.array([2.0])
