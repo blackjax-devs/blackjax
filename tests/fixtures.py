@@ -214,6 +214,7 @@ MCMC_ALGORITHMS = [
     "additive_step_random_walk",
     "rmh",
     "irmh",
+    "imc",
     "slice_sampling",
     "coordinate_slice",
     "gist_step_size",
@@ -233,6 +234,11 @@ def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
     """
     cov = jnp.eye(MCMC_DIM, dtype=dtype)
     inv_mass = jnp.ones(MCMC_DIM, dtype=dtype)
+
+    # Half the standard normal log density, plus any constant in the target:
+    # ``imc`` depends on the ratio of the two densities.
+    def instrumental_logdensity_fn(x):
+        return logdensity_fn(x) - 0.5 * std_normal_logdensity(x)
 
     factories = {
         "hmc": lambda: blackjax.hmc(
@@ -315,6 +321,18 @@ def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
             proposal_distribution=lambda key: jax.random.normal(
                 key, (MCMC_DIM,), dtype
             ),
+        ),
+        "imc": lambda: blackjax.imc(
+            logdensity_fn,
+            instrumental_logdensity_fn,
+            blackjax.irmh(
+                instrumental_logdensity_fn,
+                proposal_distribution=lambda key: jax.random.normal(
+                    key, (MCMC_DIM,), dtype
+                ),
+                proposal_logdensity_fn=lambda _, to: std_normal_logdensity(to.position),
+            ),
+            log_kappa=0.0,
         ),
         "slice_sampling": lambda: blackjax.slice_sampling(
             logdensity_fn,
