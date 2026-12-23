@@ -411,6 +411,49 @@ class CSGLDKernelTest(BlackJAXTest):
             )
             np.testing.assert_allclose(new_state.position, expected, rtol=1e-6)
 
+    def test_empty_bins_stay_finite(self):
+        """Bins that underflowed to zero must not poison the position.
+
+        Regression test: with energy_pdf[1] == 0 and the chain in bin 2, the
+        gradient multiplier took log(0) and every later position was
+        non-finite; with zeta=0 it evaluated 0 * (log 0 - log 0) = NaN
+        instead of reducing to SGLD.
+        """
+        position = jnp.array([1.0])
+        grad_estimator = lambda position, minibatch: -position
+        key = self.next_key()
+        energy_pdf = jnp.array([0.0, 0.0, 0.5, 0.5])
+        kernel = csgld.build_kernel(4, 0.25)
+        state = csgld.ContourSGLDState(position, energy_pdf, 2)
+
+        new_state = kernel(
+            key,
+            state,
+            self._make_logdensity_estimator(),
+            grad_estimator,
+            MINIBATCH,
+            0.01,
+            step_size_stoch=1e-2,
+        )
+        assert jnp.all(jnp.isfinite(new_state.position))
+        # Every real bin is floored above zero, so it can recover, and the
+        # histogram still sums to one.
+        assert jnp.all(new_state.energy_pdf[1:] > 0)
+        np.testing.assert_allclose(new_state.energy_pdf.sum(), 1.0, atol=1e-6)
+
+        expected = sgld.build_kernel()(key, position, grad_estimator, MINIBATCH, 0.01)
+        new_state = kernel(
+            key,
+            state,
+            self._make_logdensity_estimator(),
+            grad_estimator,
+            MINIBATCH,
+            0.01,
+            step_size_stoch=1e-2,
+            zeta=0.0,
+        )
+        np.testing.assert_allclose(new_state.position, expected, rtol=1e-6)
+
     def test_zeta_zero_reduces_to_sgld(self):
         """With zeta=0, CSGLD reduces to standard SGLD (same gradient multiplier)."""
         position = jnp.ones(2)

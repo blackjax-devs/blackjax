@@ -136,12 +136,19 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         # Update the position using the overdamped Langevin diffusion.
         # The bins are numbered from 1, so `energy_pdf[0]` belongs to no bin, never
         # increases and must not be read. Deng et al. (2020) set theta(0) = theta(1).
+        # A rarely visited bin decays exponentially and can underflow to exactly
+        # zero (in float32 after ~1e5 steps); log(0) would then make the gradient
+        # multiplier infinite -- or NaN when zeta=0, where the kernel should
+        # reduce to plain SGLD. Floor the entries at eps before taking logs:
+        # entries below eps cannot affect a vector that sums to 1 in this dtype.
+        eps = jnp.finfo(energy_pdf.dtype).eps
+        log_energy_pdf = jnp.log(jnp.maximum(energy_pdf, eps))
         previous_idx = jnp.maximum(idx - 1, 1)
         gradient_multiplier = (
             1.0
             + zeta
             * temperature
-            * (jnp.log(energy_pdf[idx]) - jnp.log(energy_pdf[previous_idx]))
+            * (log_energy_pdf[idx] - log_energy_pdf[previous_idx])
             / energy_gap
         )
 
@@ -170,6 +177,12 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
             lambda e: e + step_size_stoch * energy_pdf[idx] * energy_pdf_update,
             energy_pdf,
         )
+        # Keep every real bin recoverable: the update above is proportional to
+        # energy_pdf[idx], so a bin that reached exactly zero could never grow
+        # again, and visiting it would freeze the whole histogram. Floor the
+        # bins (not entry 0, which belongs to no bin) and renormalise.
+        energy_pdf = energy_pdf.at[1:].set(jnp.maximum(energy_pdf[1:], eps))
+        energy_pdf = energy_pdf / jnp.sum(energy_pdf)
 
         return ContourSGLDState(position, energy_pdf, idx)
 
