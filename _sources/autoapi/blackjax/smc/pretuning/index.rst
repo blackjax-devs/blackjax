@@ -77,7 +77,7 @@ Module Contents
 
 .. py:function:: default_measure_factory(state)
 
-.. py:function:: build_pretune(mcmc_init_fn: collections.abc.Callable, mcmc_step_fn: collections.abc.Callable, alpha: float, sigma_parameters: blackjax.types.ArrayLikeTree, n_particles: int, performance_of_chain_measure_factory: collections.abc.Callable = default_measure_factory, natural_parameters: list[str] | None = None, positive_parameters: list[str] | None = None)
+.. py:function:: build_pretune(mcmc_init_fn: collections.abc.Callable, mcmc_step_fn: collections.abc.Callable, alpha: float, sigma_parameters: blackjax.types.ArrayLikeTree, n_particles: int, performance_of_chain_measure_factory: collections.abc.Callable = default_measure_factory, natural_parameters: list[str] | None = None, positive_parameters: list[str] | None = None, batch_size: int = 0)
 
    Implements Buchholz et al https://arxiv.org/pdf/1808.07730 pretuning procedure.
    The goal is to maintain a probability distribution of parameters, in order
@@ -88,8 +88,11 @@ Module Contents
    the parameters based on the particles and transition information after the SMC step is executed. This
    implementation runs a single MCMC step which gets discarded, to then proceed with the SMC step execution.
 
+   ``batch_size > 0`` runs that step over the particles in sequential batches
+   of that size (``jax.lax.map``) instead of one ``jax.vmap``, to bound memory.
 
-.. py:function:: build_kernel(smc_algorithm, logprior_fn: collections.abc.Callable, loglikelihood_fn: collections.abc.Callable, mcmc_step_fn: collections.abc.Callable, mcmc_init_fn: collections.abc.Callable, resampling_fn: collections.abc.Callable, pretune_fn: collections.abc.Callable, num_mcmc_steps: int = 10, update_strategy=update_and_take_last, **extra_parameters) -> collections.abc.Callable
+
+.. py:function:: build_kernel(smc_algorithm, logprior_fn: collections.abc.Callable, loglikelihood_fn: collections.abc.Callable, mcmc_step_fn: collections.abc.Callable, mcmc_init_fn: collections.abc.Callable, resampling_fn: collections.abc.Callable, pretune_fn: collections.abc.Callable, num_mcmc_steps: int = 10, update_strategy=update_and_take_last, batch_size: int = 0, **extra_parameters) -> collections.abc.Callable
 
    In the context of an SMC sampler (whose step_fn returning state has a .particles attribute), there's an inner
    MCMC that is used to perturbate/update each of the particles. This adaptation tunes some parameter of that MCMC,
@@ -103,6 +106,7 @@ Module Contents
                         ``mcmc_step_fn(rng_key, state, tempered_logposterior_fn, **mcmc_parameter_update_fn())``
    :param mcmc_init_fn: A callable that initializes the inner kernel
    :param pretune_fn: A callable that can update the probability distribution of parameters.
+   :param batch_size: Number of particles processed per sequential batch when batch_size > 0.
    :param extra_parameters: Parameters to be used for the creation of the smc_algorithm.
 
    :rtype: A ``kernel(rng_key, state, \*\*extra_step_parameters) -> (StateWithParameterOverride, SMCInfo)`` function.
