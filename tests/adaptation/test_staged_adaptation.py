@@ -60,6 +60,25 @@ from tests.fixtures import BlackJAXTest, std_normal_logdensity
 # ---------------------------------------------------------------------------
 
 
+class AutoMetricJitTest(BlackJAXTest):
+    def test_auto_metric_warmup_matches_eager_under_jit(self):
+        warmup = staged_adaptation(
+            blackjax.nuts,
+            lambda x: -0.5 * jnp.sum(x**2),
+            metric="auto",
+            max_grad_budget=4000,
+        )
+        key, position = jax.random.key(0), jnp.zeros(5)
+        eager, _ = warmup.run(key, position, num_steps=128)
+        compiled, _ = jax.jit(lambda k, x: warmup.run(k, x, num_steps=128))(
+            key, position
+        )
+        for actual, expected in zip(
+            jax.tree.leaves(compiled), jax.tree.leaves(eager), strict=True
+        ):
+            np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-7)
+
+
 class StagedAdaptationStateAliasTest(BlackJAXTest):
     """WindowAdaptationState is an alias for StagedAdaptationState."""
 
@@ -147,6 +166,41 @@ class StagedAdaptationMetricArgPathTest(BlackJAXTest):
 
         with self.assertRaises(TypeError):
             staged_adaptation(blackjax.nuts, logdensity_fn, metric=42)
+
+    def test_invalid_target_acceptance_rate_raises(self):
+        """A target acceptance rate outside (0, 1) raises at construction."""
+
+        def logdensity_fn(x):
+            return std_normal_logdensity(x)
+
+        for target in (0.0, 1.0, 1.5, -0.5, float("nan")):
+            with self.assertRaisesRegex(
+                ValueError, "target_acceptance_rate must be in"
+            ):
+                staged_adaptation(
+                    blackjax.nuts, logdensity_fn, target_acceptance_rate=target
+                )
+            # window_adaptation delegates to staged_adaptation
+            with self.assertRaisesRegex(
+                ValueError, "target_acceptance_rate must be in"
+            ):
+                blackjax.window_adaptation(
+                    blackjax.nuts, logdensity_fn, target_acceptance_rate=target
+                )
+
+    def test_invalid_initial_step_size_raises(self):
+        """A non-positive or non-finite initial step size raises."""
+
+        def logdensity_fn(x):
+            return std_normal_logdensity(x)
+
+        for step_size in (0.0, -1.0, float("inf"), float("nan")):
+            with self.assertRaisesRegex(
+                ValueError, "initial_step_size must be positive"
+            ):
+                staged_adaptation(
+                    blackjax.nuts, logdensity_fn, initial_step_size=step_size
+                )
 
     def test_unknown_string_metric_raises(self):
         """An unknown string metric name should raise ValueError."""
