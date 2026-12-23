@@ -14,7 +14,7 @@ kernelspec:
 # Metropolis-adjusted Langevin sampling on binary variables
 
 `blackjax.dmala` implements the binary Metropolis-adjusted discrete Langevin
-algorithm from :cite:t:`zhang2022langevin`.
+algorithm from {cite:t}`zhang2022langevin`.
 All coordinates can be proposed in a single transition. The forward and reverse
 proposal probabilities enter the Metropolis correction.
 
