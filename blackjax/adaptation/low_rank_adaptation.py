@@ -83,8 +83,11 @@ allocation ``jax.lax.scan`` would otherwise stack for no benefit); pass
 ``adaptation_info_fn=blackjax.adaptation.base.return_all_adapt_info``
 explicitly to keep them.
 """
-from typing import Callable, NamedTuple
 
+from collections.abc import Callable
+from typing import NamedTuple
+
+import jax
 import jax.flatten_util as fu
 import jax.numpy as jnp
 import numpy as np
@@ -108,7 +111,7 @@ from blackjax.adaptation.staged_adaptation import (
 from blackjax.adaptation.step_size import DualAveragingAdaptationState
 from blackjax.adaptation.window_adaptation import build_schedule
 from blackjax.base import AdaptationAlgorithm
-from blackjax.types import Array, ArrayLikeTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, Numeric, PRNGKey
 from blackjax.util import pytree_size
 
 __all__ = [
@@ -163,9 +166,9 @@ class LowRankAdaptationState(NamedTuple):
     mu_star: Array
     U: Array
     lam: Array
-    step_size: float
-    draws_buffer: Array
-    grads_buffer: Array
+    step_size: Numeric
+    draws_buffer: Array | None
+    grads_buffer: Array | None
     buffer_idx: int
     background_split: int
     recompute_counter: int
@@ -286,10 +289,8 @@ def _accumulating_buffer_capacity(schedule: Array) -> int:
     many draws have accumulated in the in-progress next window at *its* own
     switch (up to that window's own size) -- so the tight worst case across
     the whole schedule is ``max(window[i] + window[i-1])`` over consecutive
-    window-size pairs. Computed once, outside any trace (the schedule is a
-    concrete array by construction -- ``num_steps`` must already be a static
-    Python int for ``jax.random.split``/the scan length elsewhere in
-    :func:`window_adaptation_low_rank`'s ``run``), so ordinary numpy suffices.
+    window-size pairs. The schedule must be concrete because this capacity
+    defines the shape of the warmup buffer.
     """
     is_end = np.asarray(schedule[:, 1]).astype(bool)
     window_end_idx = np.flatnonzero(is_end)
@@ -530,7 +531,8 @@ def window_adaptation_low_rank(
     buffer_policy
         ``"reset"`` (default, unchanged behaviour) or ``"accumulating"``
         (nutpie's partial-forget buffer, ``nuts-rs`` ``switch()``).
-        Composes with any ``schedule_fn``.
+        Composes with any ``schedule_fn``. Under ``jax.jit``, the
+        accumulating policy requires a schedule independent of traced inputs.
     recompute_every
         Only used when ``buffer_policy="accumulating"``: number of slow-stage
         steps between mid-window metric recomputes.  Default 1 matches
@@ -560,6 +562,8 @@ def window_adaptation_low_rank(
 
     Notes
     -----
+    Under ``jax.jit``, ``num_steps`` must be static for every buffer policy.
+
     Both buffer policies run on the staged-adaptation engine.  The reset
     policy hard-clears the draw/gradient buffer at each slow-window boundary;
     the accumulating policy retains the previous window's draws as background
@@ -583,8 +587,9 @@ def window_adaptation_low_rank(
             # capacity from the window boundaries.  The partial-forget switch
             # keeps the just-completed window's draws as the new background, so
             # the tight bound is max(window[i] + window[i-1]) over all pairs.
-            schedule = schedule_fn(num_steps)
-            buffer_size = max(_accumulating_buffer_capacity(schedule), 1)
+            with jax.ensure_compile_time_eval():
+                schedule = schedule_fn(num_steps)
+                buffer_size = max(_accumulating_buffer_capacity(schedule), 1)
 
             def _schedule_fn(n):
                 return schedule  # reuse the pre-computed array

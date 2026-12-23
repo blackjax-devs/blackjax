@@ -45,7 +45,8 @@ References
    Ann. Statist. 31(3), 705-767, (June 2003).
 """
 
-from typing import Callable, NamedTuple, TypeAlias
+from collections.abc import Callable
+from typing import NamedTuple, TypeAlias
 
 import jax
 import jax.flatten_util
@@ -86,7 +87,7 @@ class SliceState(NamedTuple):
 
     """
 
-    position: ArrayTree
+    position: ArrayLikeTree
     logdensity: float
 
 
@@ -145,33 +146,33 @@ def stepping_out(
     endpoints, the number of expansions, and the acceptance test.
     """
     u_key, jk_key = random.split(rng_key)
-    u = random.uniform(u_key)
+    dtype = jnp.result_type(float, width)
+    u = random.uniform(u_key, dtype=dtype)
     left = -width * u
     right = left + width
 
-    v = random.uniform(jk_key)
+    v = random.uniform(jk_key, dtype=dtype)
     j = jnp.floor(max_expansions * v).astype(int)
     k = (max_expansions - 1) - j
 
-    def left_cond(carry):
-        left, n = carry
-        return in_slice(left) & (n > 0)
+    # The in-slice test of each bracket end is computed once, in the loop body,
+    # and carried in the loop state. Evaluating it in the loop condition instead
+    # makes it run twice per step under ``vmap`` (to decide whether to continue
+    # and to select which elements to update); the two copies can round
+    # differently in float32, and the loop then never ends.
+    def cond(carry):
+        _, n, inside = carry
+        return inside & (n > 0)
 
-    def left_body(carry):
-        left, n = carry
-        return left - width, n - 1
+    def expand(step):
+        def body(carry):
+            t, n, _ = carry
+            return t + step, n - 1, in_slice(t + step)
 
-    left, jl = jax.lax.while_loop(left_cond, left_body, (left, j))
+        return body
 
-    def right_cond(carry):
-        right, n = carry
-        return in_slice(right) & (n > 0)
-
-    def right_body(carry):
-        right, n = carry
-        return right + width, n - 1
-
-    right, kr = jax.lax.while_loop(right_cond, right_body, (right, k))
+    left, jl, _ = jax.lax.while_loop(cond, expand(-width), (left, j, in_slice(left)))
+    right, kr, _ = jax.lax.while_loop(cond, expand(width), (right, k, in_slice(right)))
     num_expansions = (j - jl) + (k - kr)
     accept_fn = lambda t: jnp.asarray(True)  # noqa: E731  (stepping-out: no test)
     return left, right, num_expansions, accept_fn
@@ -202,21 +203,21 @@ def doubling(
     endpoints, the number of expansions, and the acceptance test.
     """
     key1, key2 = random.split(rng_key)
-    initial_left = -width * random.uniform(key1)
+    dtype = jnp.result_type(float, width)
+    initial_left = -width * random.uniform(key1, dtype=dtype)
     initial_right = initial_left + width
 
     k = max_expansions + 1
     left_expands = random.bernoulli(key2, 0.5, (k,))
-    right_expands = 1 - left_expands.astype(int)
-    step_widths = width * (2.0 ** jnp.arange(k))
+    step_widths = width * (2.0 ** jnp.arange(k, dtype=dtype))
 
     # Exclusive cumsum: level j reflects expansions at steps 0..j-1; index 0 is
     # the initial (un-doubled) interval.
     left_inc = jnp.concatenate(
-        [jnp.zeros(1), jnp.cumsum(step_widths * left_expands)[:-1]]
+        [jnp.zeros(1, dtype), jnp.cumsum(jnp.where(left_expands, step_widths, 0))[:-1]]
     )
     right_inc = jnp.concatenate(
-        [jnp.zeros(1), jnp.cumsum(step_widths * right_expands)[:-1]]
+        [jnp.zeros(1, dtype), jnp.cumsum(jnp.where(left_expands, 0, step_widths))[:-1]]
     )
     lefts = initial_left - left_inc
     rights = initial_right + right_inc
@@ -227,9 +228,7 @@ def doubling(
     )
     idx = _best_interval(both_out.astype(int))
     left, right = lefts[idx], rights[idx]
-    accept_fn = lambda t: _doubling_accept(
-        in_slice, t, left, right, width
-    )  # noqa: E731
+    accept_fn = lambda t: _doubling_accept(in_slice, t, left, right, width)  # noqa: E731
     return left, right, idx, accept_fn
 
 
@@ -289,7 +288,7 @@ def _shrink(
     def body(carry):
         _, left, right, key, n, state, _ = carry
         key, subkey = random.split(key)
-        t = left + random.uniform(subkey) * (right - left)
+        t = left + random.uniform(subkey, dtype=left.dtype) * (right - left)
         candidate, is_valid = slice_fn(t)
         found = (candidate.logdensity >= level) & is_valid & accept_fn(t)
         left = jnp.where(t < 0.0, t, left)
@@ -300,7 +299,7 @@ def _shrink(
         return t, left, right, key, n + 1, state, found
 
     init = (
-        0.0,
+        jnp.zeros_like(left),
         left,
         right,
         rng_key,
@@ -327,7 +326,10 @@ def _univariate_slice(
     ``t``.
     """
     level_key, interval_key, shrink_key = random.split(rng_key, 3)
-    level = current_state.logdensity + jnp.log(random.uniform(level_key))
+    # Everything along the slice is drawn in the chain's own dtype: JAX's
+    # default float is float64 under x64 and would widen a float32 chain.
+    dtype = jnp.result_type(current_state.logdensity)
+    level = current_state.logdensity + jnp.log(random.uniform(level_key, dtype=dtype))
 
     # ``slice_fn(t) -> (state, is_valid)`` is the slice function: it builds the
     # candidate state at coordinate ``t`` (computing whatever it records) and
@@ -340,7 +342,7 @@ def _univariate_slice(
     # ``interval`` is a pluggable procedure (doubling / stepping_out) that
     # returns the bracket and its own acceptance test, so there is no name match.
     left, right, num_expansions, accept_fn = interval(
-        interval_key, in_slice, width, max_expansions
+        interval_key, in_slice, jnp.asarray(width, dtype), max_expansions
     )
 
     new_state, num_shrink, is_accepted = _shrink(
@@ -483,7 +485,9 @@ def build_coordinate_kernel(
     ) -> tuple[SliceState, SliceInfo]:
         flat0, unravel_fn = jax.flatten_util.ravel_pytree(state.position)
         d = flat0.shape[0]
-        widths = jnp.broadcast_to(jnp.asarray(initial_widths, float).ravel(), (d,))
+        widths = jnp.broadcast_to(
+            jnp.asarray(initial_widths, flat0.dtype).ravel(), (d,)
+        )
 
         order_key, scan_key = random.split(rng_key)
         # ``coordinate_order`` is the choice function ``(rng_key, d) -> indices``

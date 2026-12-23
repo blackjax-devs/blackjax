@@ -35,9 +35,12 @@ Notes
 ``build_schedule`` is defined here (canonical location) and re-exported from
 ``window_adaptation`` for backward compatibility.  Import from either module.
 """
+
 import inspect
 import warnings
-from typing import Any, Callable, NamedTuple
+from collections.abc import Callable
+from functools import partial
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -50,7 +53,7 @@ from blackjax.adaptation.step_size import (
     dual_averaging_adaptation,
 )
 from blackjax.base import AdaptationAlgorithm
-from blackjax.types import Array, ArrayLikeTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, Numeric, PRNGKey
 from blackjax.util import pytree_size
 
 __all__ = [
@@ -99,7 +102,7 @@ class StagedAdaptationState(NamedTuple):
 
     ss_state: DualAveragingAdaptationState
     imm_state: Any  # MassMatrixAdaptationState | FisherMassMatrixAdaptationState
-    step_size: float
+    step_size: Numeric
     inverse_mass_matrix: Array
 
 
@@ -113,6 +116,7 @@ def _make_engine(
     *,
     target_acceptance_rate: float,
     n_da_updates: int = 1,
+    metric_telemetry: bool = False,
 ) -> tuple[Callable, Callable, Callable]:
     """Build the (init, update, final) triple for the staged adaptation HOST.
 
@@ -170,12 +174,54 @@ def _make_engine(
 
         return da_update(ss_state, jnp.mean(acceptance_rates))
 
+    def _stamp_host_fields(imm_state, *, warmup_step_index, **epsilons):
+        """Write the host-owned fields into the publication record.
+
+        The metric core computes the record but sees neither the scan index nor
+        the step-size state, so it leaves these placeholders; this is the only
+        writer.  Every epsilon is cast to the dual-averaging scheme's own
+        working dtype (float64 under ``jax_enable_x64``) rather than a fixed
+        float32, which would silently destroy the chronology the record
+        promises.  The scan index is the only field here measured in warmup
+        steps -- the record's core-update counts are not.
+        """
+        record = imm_state.publication
+        eps_dtype = record.epsilon_in_force.dtype
+        return imm_state._replace(
+            publication=record._replace(
+                warmup_step_index=jnp.asarray(warmup_step_index, dtype=jnp.int32),
+                **{k: jnp.asarray(v).astype(eps_dtype) for k, v in epsilons.items()},
+            )
+        )
+
     def init(
         position: ArrayLikeTree, initial_step_size: float
     ) -> StagedAdaptationState:
         n_dims = pytree_size(position)
         imm_state = metric_core.init(n_dims)
         ss_state = da_init(initial_step_size)
+        if metric_telemetry:
+            if not hasattr(imm_state, "publication"):
+                raise ValueError(
+                    "staged_adaptation: metric_telemetry=True requires a metric core "
+                    "that carries a publication record, but "
+                    f"{type(imm_state).__name__} has no 'publication' field. Build the "
+                    "core with build_meta_adaptation_core(..., telemetry=True), or pass "
+                    "metric='auto' with n_chains=1 and let staged_adaptation build it."
+                )
+            # Match the record's epsilon dtype to the DA's own, then leave the
+            # values NaN: no window has been published yet.
+            eps_dtype = jnp.exp(ss_state.log_step_size).dtype
+            nan = jnp.array(float("nan"), dtype=eps_dtype)
+            imm_state = imm_state._replace(
+                publication=imm_state.publication._replace(
+                    warmup_step_index=jnp.array(-1, dtype=jnp.int32),
+                    epsilon_in_force=nan,
+                    epsilon_after_window_da=nan,
+                    epsilon_window_average=nan,
+                    epsilon_next_window=nan,
+                )
+            )
         return StagedAdaptationState(
             ss_state,
             imm_state,
@@ -230,17 +276,39 @@ def _make_engine(
             new_ss, new_metric_st, new_step_size, new_metric_st.inverse_mass_matrix
         )
 
-    def slow_final(ws: StagedAdaptationState) -> StagedAdaptationState:
+    def slow_final(
+        ws: StagedAdaptationState, epsilon_in_force=None, warmup_step_index=-1
+    ) -> StagedAdaptationState:
         """Finalize a slow window: recompute IMM and re-initialise step-size DA.
 
         Delegates IMM computation and window-buffer reset to
         ``metric_core.final``.  The new inverse mass matrix is read from
         ``new_metric_st.inverse_mass_matrix`` and stored in the returned state
         for the MCMC kernel to use in the next window.
+
+        ``epsilon_in_force`` is the step size the MCMC kernel actually used for
+        the transition whose draw this window just absorbed — read from the
+        carry *before* this step's dual-averaging update, which is the only
+        place it exists.  It is used for telemetry only and is ignored when
+        ``metric_telemetry`` is off.
         """
         new_metric_st = metric_core.final(ws.imm_state)
-        new_ss = da_init(da_final(ws.ss_state))
+        epsilon_after_window_da = jnp.exp(ws.ss_state.log_step_size)
+        epsilon_window_average = da_final(ws.ss_state)
+        new_ss = da_init(epsilon_window_average)
         new_step_size = jnp.exp(new_ss.log_step_size)
+        if metric_telemetry:
+            # Four distinct values, never collapsed: epsilon_window_average and
+            # epsilon_next_window are related by exp(log(.)), which is not
+            # guaranteed bitwise-identical, and neither equals what was in force.
+            new_metric_st = _stamp_host_fields(
+                new_metric_st,
+                warmup_step_index=warmup_step_index,
+                epsilon_in_force=epsilon_in_force,
+                epsilon_after_window_da=epsilon_after_window_da,
+                epsilon_window_average=epsilon_window_average,
+                epsilon_next_window=new_step_size,
+            )
         return StagedAdaptationState(
             new_ss,
             new_metric_st,
@@ -254,6 +322,7 @@ def _make_engine(
         position: ArrayLikeTree,
         grad: ArrayLikeTree,
         acceptance_rate: float,
+        warmup_step_index=-1,
     ) -> StagedAdaptationState:
         """Dispatch one warmup step to the correct fast/slow update.
 
@@ -289,16 +358,28 @@ def _make_engine(
             adaptation_state,
         )
 
-        ws = jax.lax.cond(
-            is_middle_window_end,
-            slow_final,
-            lambda x: x,
-            ws,
-        )
+        if metric_telemetry:
+            # Capture the step size the kernel used for the transition just
+            # absorbed, before slow_update's DA update overwrote it.
+            epsilon_in_force = adaptation_state.step_size
+            ws = jax.lax.cond(
+                is_middle_window_end,
+                lambda w: slow_final(w, epsilon_in_force, warmup_step_index),
+                lambda w: w,
+                ws,
+            )
+        else:
+            # Python-time branch: the off path traces exactly as before.
+            ws = jax.lax.cond(
+                is_middle_window_end,
+                slow_final,
+                lambda x: x,
+                ws,
+            )
 
         return ws
 
-    def final(ws: StagedAdaptationState) -> tuple[float, Array]:
+    def final(ws: StagedAdaptationState) -> tuple[Array, Array]:
         """Return the final step size and inverse mass matrix after warmup."""
         step_size = jnp.exp(ws.ss_state.log_step_size_avg)
         inverse_mass_matrix = ws.imm_state.inverse_mass_matrix
@@ -317,7 +398,7 @@ def build_schedule(
     initial_buffer_size: int = 75,
     final_buffer_size: int = 50,
     first_window_size: int = 25,
-) -> list[tuple[int, bool]]:
+) -> Array:
     """Return the schedule for Stan's warmup.
 
     The schedule below is intended to be as close as possible to Stan's :cite:p:`stan_hmc_param`.
@@ -400,9 +481,12 @@ def build_schedule(
         schedule += [(0, False)] * (num_steps - 1 - final_buffer_start)
         schedule.append((0, False))
 
-    schedule = jnp.array(schedule)
+    # Renamed from `schedule` (the Array result shadowed the
+    # list[tuple[int, bool]] built above under a different, incompatible
+    # type).
+    schedule_array = jnp.array(schedule)
 
-    return schedule
+    return schedule_array
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +502,8 @@ def _resolve_metric_and_schedule(
     n_chains: int = 1,
     imm_shrinkage_to_previous: float = 0.0,
     initial_inverse_mass_matrix: Array | None = None,
+    metric_telemetry: bool = False,
+    telemetry_full_matrices: bool = False,
 ) -> tuple[MetricCore, Callable]:
     """Resolve (metric, schedule_fn) to a (MetricCore, schedule_callable) pair.
 
@@ -459,11 +545,20 @@ def _resolve_metric_and_schedule(
         if n_chains > 1:
             from blackjax.adaptation.meta import build_multi_chain_meta_core
 
-            metric_core = build_multi_chain_meta_core(max_grad_budget, n_chains)
+            metric_core = build_multi_chain_meta_core(
+                max_grad_budget,
+                n_chains,
+                telemetry=metric_telemetry,
+                full_matrices=telemetry_full_matrices,
+            )
         else:
             from blackjax.adaptation.meta import build_meta_adaptation_core
 
-            metric_core = build_meta_adaptation_core(max_grad_budget)
+            metric_core = build_meta_adaptation_core(
+                max_grad_budget,
+                telemetry=metric_telemetry,
+                full_matrices=telemetry_full_matrices,
+            )
         # Override the schedule ONLY when the caller has not specified one.
         # Using None as the sentinel (not build_schedule) is load-bearing: an
         # explicit schedule_fn=build_schedule must be preserved — the old
@@ -531,6 +626,8 @@ def staged_adaptation(
     integrator=mcmc.integrators.velocity_verlet,
     schedule_fn: Callable | None = None,
     initial_metric_state: Any = None,
+    metric_telemetry: bool = False,
+    telemetry_full_matrices: bool = False,
     **extra_parameters,
 ) -> AdaptationAlgorithm:
     """Adapt the step size and inverse mass matrix for HMC-family algorithms.
@@ -601,6 +698,21 @@ def staged_adaptation(
     target_acceptance_rate
         Target Metropolis acceptance rate for step-size adaptation.  Default
         ``0.80`` (Stan default).
+    metric_telemetry
+        Opt-in read-only observation of the metric-publication decision made at
+        each slow-window boundary: the support actually consumed, the candidate
+        metrics even when they are withheld, the raw-truth and
+        escalation-applicability gate masks, and the step-size chronology across
+        the boundary.  Supported on both the single- and multi-chain
+        ``metric="auto"`` paths; raises for a core that carries no publication
+        record.  Default ``False``, which is a Python-time constant — the off
+        path traces and computes exactly as before.  Read the records with
+        :func:`~blackjax.adaptation.meta._telemetry.publication_adapt_info_fn`
+        as ``adaptation_info_fn``.
+    telemetry_full_matrices
+        Also carry the full candidate/deployed low-rank factors in each record.
+        ``O(d*k)`` per record *per step*; off by default.  Requires
+        ``metric_telemetry=True``.
     adaptation_info_fn
         Function to select the adaptation info returned at each step.  See
         :func:`~blackjax.adaptation.base.return_all_adapt_info` and
@@ -661,6 +773,20 @@ def staged_adaptation(
     # The helper encapsulates the auto-override rule (growing-window only when
     # schedule_fn is None, never when the caller supplied one explicitly).
     # Use a distinct name so mypy knows _resolved_schedule_fn is Callable (not None).
+    # Validate the step-size adaptation parameters before any JIT-traced
+    # path: an acceptance target outside (0, 1) or a non-positive initial
+    # step size otherwise silently produces a useless (huge or NaN) adapted
+    # step size instead of an error.
+    if not 0.0 < target_acceptance_rate < 1.0:
+        raise ValueError(
+            f"staged_adaptation: target_acceptance_rate must be in (0, 1), "
+            f"got {target_acceptance_rate}."
+        )
+    if not 0.0 < initial_step_size < float("inf"):
+        raise ValueError(
+            f"staged_adaptation: initial_step_size must be positive and "
+            f"finite, got {initial_step_size}."
+        )
     # Validate n_chains before resolution (fail early with a clear message).
     if n_chains < 1:
         raise ValueError(f"staged_adaptation: n_chains must be >= 1, got {n_chains}.")
@@ -672,6 +798,11 @@ def staged_adaptation(
             "vmap the warmup call externally."
         )
 
+    if telemetry_full_matrices and not metric_telemetry:
+        raise ValueError(
+            "staged_adaptation: telemetry_full_matrices=True requires "
+            "metric_telemetry=True; there is no record to attach the matrices to."
+        )
     metric_core, _resolved_schedule_fn = _resolve_metric_and_schedule(
         metric,
         schedule_fn,
@@ -679,6 +810,8 @@ def staged_adaptation(
         n_chains=n_chains,
         imm_shrinkage_to_previous=imm_shrinkage_to_previous,
         initial_inverse_mass_matrix=initial_inverse_mass_matrix,
+        metric_telemetry=metric_telemetry,
+        telemetry_full_matrices=telemetry_full_matrices,
     )
 
     # Closure variables for the auto-metric path: used inside run() to derive
@@ -711,6 +844,7 @@ def staged_adaptation(
         # statistical model for M chains sharing one epsilon.
         # Single-chain path (n_da_updates=1) is unchanged.
         n_da_updates=_n_chains if _is_multi_chain else 1,
+        metric_telemetry=metric_telemetry,
     )
 
     if initial_metric_state is not None:
@@ -729,7 +863,7 @@ def staged_adaptation(
             )
 
     def one_step(carry, xs):
-        _, rng_key, adaptation_stage = xs
+        warmup_step_index, rng_key, adaptation_stage = xs
         state, adaptation_state = carry
 
         new_state, info = mcmc_kernel(
@@ -746,6 +880,7 @@ def staged_adaptation(
             new_state.position,
             new_state.logdensity_grad,
             info.acceptance_rate,
+            warmup_step_index,
         )
 
         return (
@@ -790,8 +925,8 @@ def staged_adaptation(
 
         # For metric="auto": warn when the largest warmup window is below the
         # rank-detection support floor for this model's dimension.  The check
-        # runs once at run() call time (Python, not JAX-traced), so model
-        # dimension is available from position.
+        # runs once at run() call or trace time, so model dimension is
+        # available from position.
         if _is_auto_metric:
             import numpy as _np
 
@@ -824,8 +959,9 @@ def staged_adaptation(
             else:
                 _eff_schedule_fn = _resolved_schedule_fn
 
-            # Find the largest slow window in the effective schedule.
-            _sched_np = _np.asarray(_eff_schedule_fn(num_steps))
+            # The schedule is static even when run() is traced by an outer jit.
+            with jax.ensure_compile_time_eval():
+                _sched_np = _np.asarray(_eff_schedule_fn(num_steps))
             _max_window = 0
             _window_start = 0
             for _i, (_stage, _end) in enumerate(zip(_sched_np[:, 0], _sched_np[:, 1])):
@@ -867,10 +1003,8 @@ def staged_adaptation(
             start_state = (init_state, init_adaptation_state)
             keys = jax.random.split(rng_key, num_steps)
             schedule = _eff_schedule_fn(num_steps)
-            last_state, info = jax.lax.scan(
-                one_step,
-                start_state,
-                (jnp.arange(num_steps), keys, schedule),
+            last_state, info = jax.jit(partial(jax.lax.scan, one_step))(
+                start_state, (jnp.arange(num_steps), keys, schedule)
             )
 
             last_chain_state, last_warmup_state, *_ = last_state
@@ -913,7 +1047,7 @@ def staged_adaptation(
             )
 
             def one_step_mc(carry, xs):
-                _, rng_key_mc, adaptation_stage = xs
+                warmup_step_index, rng_key_mc, adaptation_stage = xs
                 states_mc, adaptation_state = carry
 
                 # Split one key per chain for independent proposals.
@@ -947,6 +1081,7 @@ def staged_adaptation(
                     positions_mc,
                     grads_mc,
                     per_chain_accepts,
+                    warmup_step_index,
                 )
 
                 return (
@@ -957,10 +1092,8 @@ def staged_adaptation(
             start_state = (init_states, init_adaptation_state)
             keys = jax.random.split(rng_key, num_steps)
             schedule = _eff_schedule_fn(num_steps)
-            last_state, info = jax.lax.scan(
-                one_step_mc,
-                start_state,
-                (jnp.arange(num_steps), keys, schedule),
+            last_state, info = jax.jit(partial(jax.lax.scan, one_step_mc))(
+                start_state, (jnp.arange(num_steps), keys, schedule)
             )
 
             last_chain_state, last_warmup_state, *_ = last_state

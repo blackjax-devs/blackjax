@@ -12,14 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public API for the Elliptical Slice sampling Kernel"""
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 from jax.flatten_util import ravel_pytree
 
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
-from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, ArrayTree, Numeric, PRNGKey
 from blackjax.util import generate_gaussian_noise
 
 __all__ = [
@@ -41,8 +43,8 @@ class EllipSliceState(NamedTuple):
 
     """
 
-    position: ArrayTree
-    logdensity: ArrayTree
+    position: ArrayLikeTree
+    logdensity: Array
 
 
 class EllipSliceInfo(NamedTuple):
@@ -65,7 +67,7 @@ class EllipSliceInfo(NamedTuple):
     """
 
     momentum: ArrayTree
-    theta: float
+    theta: Numeric
     subiter: int
 
 
@@ -198,9 +200,10 @@ def elliptical_proposal(
         # step 1: sample momentum
         momentum = momentum_generator(key_momentum, position)
         # step 2: get slice (y)
-        logy = logdensity + jnp.log(jax.random.uniform(key_uniform))
+        dtype = jnp.result_type(logdensity)
+        logy = logdensity + jnp.log(jax.random.uniform(key_uniform, dtype=dtype))
         # step 3: get theta (ellipsis move), set inital interval
-        theta = 2 * jnp.pi * jax.random.uniform(key_theta)
+        theta = 2 * jnp.pi * jax.random.uniform(key_theta, dtype=dtype)
         theta_min = theta - 2 * jnp.pi
         theta_max = theta
         # step 4: proposal
@@ -223,7 +226,9 @@ def elliptical_proposal(
             """
             _, subiter, theta, theta_min, theta_max, *_ = vals
             thetak = jax.random.fold_in(key_slice, subiter)
-            theta = jax.random.uniform(thetak, minval=theta_min, maxval=theta_max)
+            theta = jax.random.uniform(
+                thetak, dtype=dtype, minval=theta_min, maxval=theta_max
+            )
             p, m = ellipsis(position, momentum, theta, mean_tree)
             logdensity = logdensity_fn(p)
             theta_min = jnp.where(theta < 0, theta, theta_min)

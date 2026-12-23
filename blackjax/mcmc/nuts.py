@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public API for the NUTS Kernel"""
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -25,7 +27,7 @@ import blackjax.mcmc.proposal as proposal
 import blackjax.mcmc.termination as termination
 import blackjax.mcmc.trajectory as trajectory
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
-from blackjax.types import ArrayTree, PRNGKey
+from blackjax.types import ArrayTree, Numeric, PRNGKey
 
 __all__ = ["NUTSInfo", "init", "build_kernel", "as_top_level_api"]
 
@@ -238,8 +240,6 @@ def iterative_nuts_proposal(
     uturn_check_fn:
         Function that determines whether the trajectory is turning on itself
         (metric-dependant).
-    step_size
-        Size of the integration step.
     max_num_expansions
         The number of sub-trajectory samples we take to build the trajectory.
     divergence_threshold
@@ -271,7 +271,7 @@ def iterative_nuts_proposal(
         max_num_expansions,
     )
 
-    def _compute_energy(state: integrators.IntegratorState) -> float:
+    def _compute_energy(state: integrators.IntegratorState) -> Numeric:
         energy = -state.logdensity + kinetic_energy(state.momentum)
         return energy
 
@@ -280,8 +280,10 @@ def iterative_nuts_proposal(
             initial_state, max_num_expansions
         )
         initial_energy = _compute_energy(initial_state)  # H0 of the HMC step
+        # The weight takes the energy's dtype: a Python ``0.0`` is float64 under
+        # x64 and breaks the ``cond`` in ``expand_once`` for a float32 chain.
         initial_proposal = proposal.Proposal(
-            initial_state, initial_energy, 0.0, -np.inf
+            initial_state, initial_energy, jnp.zeros_like(initial_energy), -np.inf
         )
         initial_trajectory = trajectory.Trajectory(
             initial_state,
