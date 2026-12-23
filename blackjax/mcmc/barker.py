@@ -95,11 +95,11 @@ def build_kernel():
 
         y_minus_x = jax.tree.map(lambda a, b: a - b, y, x)
         x_minus_y = jax.tree.map(lambda a: -a, y_minus_x)
-        z_tilde_x_to_y = metric.scale(x, y_minus_x, inv=True, trans=True)
-        z_tilde_y_to_x = metric.scale(y, x_minus_y, inv=True, trans=True)
+        z_tilde_x_to_y = metric.scale(x, y_minus_x, inv=False, trans=True)
+        z_tilde_y_to_x = metric.scale(y, x_minus_y, inv=False, trans=True)
 
-        c_x_to_y = metric.scale(x, log_x, inv=False, trans=True)
-        c_y_to_x = metric.scale(y, log_y, inv=False, trans=True)
+        c_x_to_y = metric.scale(x, log_x, inv=True, trans=True)
+        c_y_to_x = metric.scale(y, log_y, inv=True, trans=True)
 
         log1pexp_yx = jax.tree.map(
             lambda z, c: _log1pexp(-z * c), z_tilde_y_to_x, c_y_to_x
@@ -111,12 +111,19 @@ def build_kernel():
         sum_log1pexp_yx = sum(jnp.sum(leaf) for leaf in jax.tree.leaves(log1pexp_yx))
         sum_log1pexp_xy = sum(jnp.sum(leaf) for leaf in jax.tree.leaves(log1pexp_xy))
 
-        # The Gaussian base has covariance step_size**2 * M(position).
-        # The common step-size normalization cancels in the density ratio.
-        scaled_displacement = jax.tree.map(lambda d: d / step_size, y_minus_x)
+        # The Gaussian base has covariance step_size**2 * M(position)^{-1}, so its
+        # log-density is log|M| / 2 - |z_tilde|^2 / (2 step_size^2) up to a constant.
+        # The kinetic energy of a zero momentum is log|M| / 2 up to a constant.
+        def log_base(position, z_tilde):
+            zero_momentum = jax.tree.map(jnp.zeros_like, z_tilde)
+            sum_squares = sum(
+                jnp.sum((leaf / step_size) ** 2) for leaf in jax.tree.leaves(z_tilde)
+            )
+            return metric.kinetic_energy(zero_momentum, position) - 0.5 * sum_squares
+
         ratio_proposal = (
-            metric.kinetic_energy(scaled_displacement, x)
-            - metric.kinetic_energy(scaled_displacement, y)
+            log_base(y, z_tilde_y_to_x)
+            - log_base(x, z_tilde_x_to_y)
             - sum_log1pexp_yx
             + sum_log1pexp_xy
         )
@@ -216,7 +223,8 @@ def as_top_level_api(
         The inverse mass matrix to use for pre-conditioning (see Appendix G of :cite:p:`Livingstone2022Barker`).
         May also be a metric or a callable returning the mass matrix at the current
         position. The Gaussian base proposal has covariance ``step_size**2`` times
-        the mass matrix.
+        the inverse mass matrix, which should therefore approximate the covariance
+        of the target, as for HMC.
 
     Returns
     -------
@@ -271,7 +279,7 @@ def _barker_sample(key, mean, a, scale, metric):
     key1, key2 = jax.random.split(key)
 
     z = generate_gaussian_noise(key1, mean, sigma=scale)
-    c = metric.scale(mean, a, inv=False, trans=True)
+    c = metric.scale(mean, a, inv=True, trans=True)
 
     # Sample b=1 with probability p and 0 with probability 1 - p where
     # p = 1 / (1 + exp(-a * (z - mean)))
@@ -282,7 +290,7 @@ def _barker_sample(key, mean, a, scale, metric):
     bz = jax.tree.map(lambda x, y: jnp.where(x, y, -y), b, z)
 
     return jax.tree.map(
-        lambda a, b: a + b, mean, metric.scale(mean, bz, inv=False, trans=False)
+        lambda a, b: a + b, mean, metric.scale(mean, bz, inv=True, trans=False)
     )
 
 
