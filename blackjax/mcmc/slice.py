@@ -329,7 +329,7 @@ def _univariate_slice(
     # Everything along the slice is drawn in the chain's own dtype: JAX's
     # default float is float64 under x64 and would widen a float32 chain.
     dtype = jnp.result_type(current_state.logdensity)
-    level = current_state.logdensity + jnp.log(random.uniform(level_key, dtype=dtype))
+    level = current_state.logdensity - random.exponential(level_key, dtype=dtype)
 
     # ``slice_fn(t) -> (state, is_valid)`` is the slice function: it builds the
     # candidate state at coordinate ``t`` (computing whatever it records) and
