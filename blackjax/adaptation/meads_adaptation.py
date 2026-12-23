@@ -11,7 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Callable, NamedTuple
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -230,13 +231,14 @@ def _low_rank_apply(element: Array, U: Array, lam_pow: Array) -> Array:
 def _low_rank_precondition_pos(pos: Array, sigma: Array, U: Array, lam: Array) -> Array:
     """Low-rank generalization of the legacy ``pos / sigma`` preconditioning.
 
-    Mirrors ``M^{1/2} pos`` (i.e. ``metric.scale(_, pos, inv=False,
-    trans=False)`` for
-    :func:`~blackjax.mcmc.metrics.gaussian_euclidean_low_rank`); reduces to
-    ``pos / sigma`` when ``lam == 1`` (the diagonal limit), matching the
-    legacy preconditioning bit-for-bit.
+    Mirrors ``(M^{1/2})^T pos = B (pos / sigma)`` (i.e.
+    ``metric.scale(_, pos, inv=False, trans=True)`` for
+    :func:`~blackjax.mcmc.metrics.gaussian_euclidean_low_rank`), so that
+    ``Cov(tilde_x) = B D^{-1} (D R D) D^{-1} B = I`` for ``Cov(pos) = M^{-1}``.
+    Reduces to ``pos / sigma`` when ``lam == 1`` (the diagonal limit), matching
+    the legacy preconditioning bit-for-bit.
     """
-    return _low_rank_apply(pos, U, 1.0 / jnp.sqrt(lam)) / sigma
+    return _low_rank_apply(pos / sigma, U, 1.0 / jnp.sqrt(lam))
 
 
 def _lrd_from_accumulated_covariance(
@@ -727,6 +729,9 @@ def meads_adaptation(
             # two jax.lax.cond branches disagree on output shapes. A rank-d metric
             # equals the full dense metric, so this clamp is lossless.
             nonlocal low_rank_k
+            # Guaranteed non-None: set to a concrete int above, in the same
+            # `low_rank_rank is not None` branch this is nested under.
+            assert low_rank_k is not None
             low_rank_k = min(low_rank_k, d)
             init_lrd_accum = MomentBlock(
                 count=jnp.zeros(()), mean=jnp.zeros((d,)), m2=jnp.zeros((d, d))
@@ -757,6 +762,10 @@ def meads_adaptation(
             # low_rank_k is set to a non-None int whenever low_rank_rank is
             # not None (validated above); assert narrows it for mypy.
             assert low_rank_k is not None
+            # last_lrd_accum mirrors init_lrd_accum, which is only ever a
+            # MomentBlock (never None) in this same low_rank_rank is not
+            # None branch.
+            assert last_lrd_accum is not None
             d_final = flat_final_pos.shape[-1]
             use_accumulated_final = last_lrd_accum.count >= 2 * d_final
             final_sigma, final_U, final_lam = jax.lax.cond(

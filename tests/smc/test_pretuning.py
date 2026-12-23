@@ -4,7 +4,7 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
-from absl.testing import absltest
+from absl.testing import absltest, parameterized
 
 import blackjax
 from blackjax.smc import extend_params, resampling
@@ -144,6 +144,29 @@ class TestUpdateParameterDistribution(BlackJAXTest):
             atol=0.1,
         )
 
+    @parameterized.parameters(((1000,),), ((1000, 2),))
+    def test_same_shape_parameters_get_independent_noise(self, shape):
+        """Parameters of the same shape are perturbed by independent draws."""
+        # All parameters start at zero and every chain gets the same weight, so the
+        # resampled values are the noise draws themselves.
+        num_chains = shape[0]
+        new_parameter_distribution, _ = update_parameter_distribution(
+            self.next_key(),
+            {"step_size": jnp.zeros(shape), "num_integration_steps": jnp.zeros(shape)},
+            self.previous_position,
+            self.next_position,
+            measure_of_chain_mixing=lambda x, y, z: jnp.ones(num_chains),
+            alpha=0,
+            sigma_parameters={"step_size": 1.0, "num_integration_steps": 1.0},
+            acceptance_probability=None,
+        )
+        step_size_samples = np.ravel(new_parameter_distribution["step_size"])
+        integration_steps_samples = np.ravel(
+            new_parameter_distribution["num_integration_steps"]
+        )
+        correlation = np.corrcoef(step_size_samples, integration_steps_samples)[0, 1]
+        assert abs(correlation) < 0.2
+
 
 def tuned_adaptive_tempered_inference_loop(kernel, rng_key, initial_state):
     def cond(carry):
@@ -169,15 +192,17 @@ class PretuningSMCTest(SMCLinearRegressionTestCase):
 
     @chex.variants(with_jit=True)
     def test_tempered(self):
-        step_provider = lambda logprior_fn, loglikelihood_fn, pretune: blackjax.smc.pretuning.build_kernel(
-            blackjax.tempered_smc,
-            logprior_fn,
-            loglikelihood_fn,
-            blackjax.hmc.build_kernel(),
-            blackjax.hmc.init,
-            resampling.systematic,
-            num_mcmc_steps=3,
-            pretune_fn=pretune,
+        step_provider = lambda logprior_fn, loglikelihood_fn, pretune: (
+            blackjax.smc.pretuning.build_kernel(
+                blackjax.tempered_smc,
+                logprior_fn,
+                loglikelihood_fn,
+                blackjax.hmc.build_kernel(),
+                blackjax.hmc.init,
+                resampling.systematic,
+                num_mcmc_steps=3,
+                pretune_fn=pretune,
+            )
         )
 
         def loop(smc_kernel, init_particles, initial_parameters):
@@ -203,16 +228,18 @@ class PretuningSMCTest(SMCLinearRegressionTestCase):
 
     @chex.variants(with_jit=True)
     def test_adaptive_tempered(self):
-        step_provider = lambda logprior_fn, loglikelihood_fn, pretune: blackjax.smc.pretuning.build_kernel(
-            blackjax.adaptive_tempered_smc,
-            logprior_fn,
-            loglikelihood_fn,
-            blackjax.hmc.build_kernel(),
-            blackjax.hmc.init,
-            resampling.systematic,
-            num_mcmc_steps=3,
-            pretune_fn=pretune,
-            target_ess=0.5,
+        step_provider = lambda logprior_fn, loglikelihood_fn, pretune: (
+            blackjax.smc.pretuning.build_kernel(
+                blackjax.adaptive_tempered_smc,
+                logprior_fn,
+                loglikelihood_fn,
+                blackjax.hmc.build_kernel(),
+                blackjax.hmc.init,
+                resampling.systematic,
+                num_mcmc_steps=3,
+                pretune_fn=pretune,
+                target_ess=0.5,
+            )
         )
 
         def loop(smc_kernel, init_particles, initial_parameters):
@@ -347,6 +374,53 @@ class PretuningSMCTest(SMCLinearRegressionTestCase):
         assert all(result_state.parameter_override["num_integration_steps"] >= 1), (
             f"Expected all num_integration_steps >= 1, but got "
             f"{result_state.parameter_override['num_integration_steps']}"
+        )
+
+    def test_batch_size_does_not_change_the_step(self):
+        """Batching the particles bounds memory; it must not change the result."""
+        init_particles, logprior_fn, loglikelihood_fn = (
+            self.particles_prior_loglikelihood()
+        )
+        num_particles = 100
+
+        def one_step(batch_size):
+            pretune = build_pretune(
+                blackjax.hmc.init,
+                blackjax.hmc.build_kernel(),
+                alpha=1,
+                n_particles=num_particles,
+                sigma_parameters={"step_size": 0.01},
+                positive_parameters=["step_size"],
+                batch_size=batch_size,
+            )
+            kernel = blackjax.smc.pretuning.build_kernel(
+                blackjax.tempered_smc,
+                logprior_fn,
+                loglikelihood_fn,
+                blackjax.hmc.build_kernel(),
+                blackjax.hmc.init,
+                resampling.systematic,
+                num_mcmc_steps=3,
+                pretune_fn=pretune,
+                batch_size=batch_size,
+            )
+            initial_parameters = dict(
+                inverse_mass_matrix=extend_params(jnp.eye(2)),
+                step_size=jnp.full(num_particles, 0.05),
+                num_integration_steps=jnp.full(num_particles, 5),
+            )
+            state = init(blackjax.tempered_smc.init, init_particles, initial_parameters)
+            new_state, _ = kernel(jax.random.key(0), state, tempering_param=0.5)
+            return new_state
+
+        expected = one_step(0)
+        # 7 does not divide 100, so the remainder batch is exercised too.
+        batched = one_step(7)
+        chex.assert_trees_all_close(
+            batched.sampler_state.particles, expected.sampler_state.particles, rtol=1e-5
+        )
+        chex.assert_trees_all_close(
+            batched.parameter_override, expected.parameter_override, rtol=1e-5
         )
 
 

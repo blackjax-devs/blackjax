@@ -11,7 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Any, Callable, NamedTuple, Protocol
+from collections.abc import Callable
+from typing import Any, NamedTuple, Protocol
 
 import jax
 import jax.numpy as jnp
@@ -167,16 +168,17 @@ def step(
     particles, update_info = update_fn(keys, particles, state.update_parameters)
 
     log_weights = weight_fn(particles)
-    logsum_weights = logsumexp(log_weights)
-    normalizing_constant = logsum_weights - jnp.log(num_particles)
-    weights = jnp.exp(log_weights - logsum_weights)
+    # ``softmax``, not ``exp(log_weights - logsumexp(log_weights))``: a large
+    # log likelihood rounds the log-sum correction away in that difference.
+    weights = jax.nn.softmax(log_weights)
+    normalizing_constant = logsumexp(log_weights) - jnp.log(num_particles)
 
     return SMCState(particles, weights, state.update_parameters), SMCInfo(
         resampling_idx, normalizing_constant, update_info
     )
 
 
-def extend_params(params: Array) -> Array:
+def extend_params(params: ArrayLikeTree) -> ArrayTree:
     """Extend parameters to be used for all particles in SMC.
 
     Given a dictionary of params, repeats them for every single particle. The
@@ -185,12 +187,12 @@ def extend_params(params: Array) -> Array:
 
     Parameters
     ----------
-    params: Array
+    params: ArrayLikeTree
         Parameters to extend for all particles.
 
     Returns
     -------
-    Array
+    ArrayTree
         Extended parameters with an additional dimension for particles.
     """
 

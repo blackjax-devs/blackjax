@@ -65,7 +65,7 @@ accumulates in the next one -- and it recomputes the metric up to every draw
 (``mass_matrix_update_freq=1`` in ``nuts-rs``), not just at window ends
 (``nuts-rs`` ``src/transform/adapt/low_rank.rs::switch`` /
 ``src/adapt_strategy.rs``). Passing ``buffer_policy="accumulating"`` to
-:func:`base` / :func:`window_adaptation_low_rank` enables this; the default
+:func:`window_adaptation_low_rank` enables this; the default
 ``"reset"`` reproduces the original hard-reset behaviour exactly.
 
 **Numerical robustness** (round-9 schedule-port audit). ``_compute_low_rank_metric``
@@ -83,8 +83,9 @@ allocation ``jax.lax.scan`` would otherwise stack for no benefit); pass
 ``adaptation_info_fn=blackjax.adaptation.base.return_all_adapt_info``
 explicitly to keep them.
 """
-import inspect
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.flatten_util as fu
@@ -93,20 +94,28 @@ import numpy as np
 
 import blackjax.mcmc as mcmc
 from blackjax.adaptation.base import AdaptationInfo, AdaptationResults
-from blackjax.adaptation.metric_estimators import _relative_pd_floor, _spd_mean
-from blackjax.adaptation.step_size import (
-    DualAveragingAdaptationState,
-    dual_averaging_adaptation,
+from blackjax.adaptation.metric_estimators import (  # noqa: F401 — backward-compat re-export; callers import from here
+    _compute_low_rank_metric,
+    _relative_pd_floor,
+    _spd_mean,
 )
+from blackjax.adaptation.metric_recipes import (
+    _build_fisher_low_rank_accumulating_core,
+    _build_fisher_low_rank_core,
+    seed_low_rank_sigma_from_grad,
+)
+from blackjax.adaptation.staged_adaptation import (
+    StagedAdaptationState,
+    staged_adaptation,
+)
+from blackjax.adaptation.step_size import DualAveragingAdaptationState
 from blackjax.adaptation.window_adaptation import build_schedule
 from blackjax.base import AdaptationAlgorithm
-from blackjax.mcmc.metrics import LowRankInverseMassMatrix, gaussian_euclidean_low_rank
-from blackjax.types import Array, ArrayLikeTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, Numeric, PRNGKey
 from blackjax.util import pytree_size
 
 __all__ = [
     "LowRankAdaptationState",
-    "base",
     "build_growing_window_schedule",
     "window_adaptation_low_rank",
 ]
@@ -157,9 +166,9 @@ class LowRankAdaptationState(NamedTuple):
     mu_star: Array
     U: Array
     lam: Array
-    step_size: float
-    draws_buffer: Array
-    grads_buffer: Array
+    step_size: Numeric
+    draws_buffer: Array | None
+    grads_buffer: Array | None
     buffer_idx: int
     background_split: int
     recompute_counter: int
@@ -208,33 +217,67 @@ def _default_low_rank_adaptation_info_fn(
     return AdaptationInfo(state, info, trimmed_adaptation_state)
 
 
+def _engine_state_to_low_rank_adaptation_state(
+    engine_state: StagedAdaptationState,
+) -> "LowRankAdaptationState":
+    """Convert a :class:`~blackjax.adaptation.staged_adaptation.StagedAdaptationState`
+    (whose ``imm_state`` is a :class:`~blackjax.adaptation.metric_recipes
+    .LowRankMetricCoreState`) to a :class:`LowRankAdaptationState`.
+
+    Used by the engine-path info bridge in :func:`window_adaptation_low_rank`
+    to expose the same ``adaptation_state`` field layout for both buffer policies.
+    Downstream code that inspects
+    ``info[-1].adaptation_state.sigma``, ``.mu_star``, ``.U``, etc. continues
+    to work without change across both buffer policies.
+    """
+    imm = engine_state.imm_state  # LowRankMetricCoreState
+    return LowRankAdaptationState(
+        ss_state=engine_state.ss_state,
+        sigma=imm.inverse_mass_matrix.sigma,
+        mu_star=imm.mu_star,
+        U=imm.inverse_mass_matrix.U,
+        lam=imm.inverse_mass_matrix.lam,
+        step_size=engine_state.step_size,
+        draws_buffer=imm.draws_buffer,
+        grads_buffer=imm.grads_buffer,
+        buffer_idx=imm.buffer_idx,
+        background_split=imm.background_split,
+        recompute_counter=imm.recompute_counter,
+    )
+
+
+def _make_low_rank_bridge_info_fn(user_fn: Callable) -> Callable:
+    """Wrap a :class:`LowRankAdaptationState`-expecting info fn for use
+    with the staged-adaptation engine.
+
+    :func:`~blackjax.adaptation.staged_adaptation.staged_adaptation` produces
+    :class:`~blackjax.adaptation.staged_adaptation.StagedAdaptationState` as
+    its per-step adaptation state.  :func:`window_adaptation_low_rank`'s
+    ``adaptation_info_fn`` parameter (including the default
+    :func:`_default_low_rank_adaptation_info_fn`) expects a
+    :class:`LowRankAdaptationState`.  This factory bridges the two: the engine's
+    state is converted via :func:`_engine_state_to_low_rank_adaptation_state`
+    before ``user_fn`` is called, so the returned ``info`` pytree has the same
+    structure whether the reset or accumulating path is active.
+    """
+
+    def _wrapped(state, info, engine_state: StagedAdaptationState) -> AdaptationInfo:
+        lr_state = _engine_state_to_low_rank_adaptation_state(engine_state)
+        return user_fn(state, info, lr_state)
+
+    return _wrapped
+
+
 # ---------------------------------------------------------------------------
 # Core batch algorithm
 # ---------------------------------------------------------------------------
 
 
-# _relative_pd_floor and _spd_mean are defined in metric_estimators and
-# imported above.  They remain accessible from this module's namespace for
-# backward-compatibility (existing callers that import from low_rank_adaptation
-# continue to work).  Canonical location: blackjax.adaptation.metric_estimators.
-
-
-def _shift_buffer_left(buf: Array, shift: Array) -> Array:
-    """Drop the first ``shift`` rows of ``buf``, shifting the remainder to
-    the front and zero-filling the newly-vacated tail.
-
-    Implements nutpie's partial-forget buffer pop under JAX's static-shape
-    constraint (``nuts-rs`` ``src/transform/adapt/low_rank.rs::switch``:
-    ``for _ in 0..background_split { draws.pop_front() }``): pad the buffer
-    with its own capacity in zeros, then take a single dynamic-length-free
-    ``dynamic_slice`` starting at ``shift`` (a traced integer is fine here,
-    only the slice *size* -- the static ``capacity`` -- needs to be a
-    concrete Python int).
-    """
-    capacity = buf.shape[0]
-    shift = jnp.clip(shift, 0, capacity)
-    padded = jnp.concatenate([buf, jnp.zeros_like(buf)], axis=0)
-    return jax.lax.dynamic_slice_in_dim(padded, shift, capacity, axis=0)
+# _relative_pd_floor, _spd_mean, and _compute_low_rank_metric are defined in
+# metric_estimators and imported above.  They remain accessible from this
+# module's namespace for backward-compatibility (existing callers that import
+# from low_rank_adaptation continue to work).
+# Canonical location: blackjax.adaptation.metric_estimators.
 
 
 def _accumulating_buffer_capacity(schedule: Array) -> int:
@@ -246,10 +289,8 @@ def _accumulating_buffer_capacity(schedule: Array) -> int:
     many draws have accumulated in the in-progress next window at *its* own
     switch (up to that window's own size) -- so the tight worst case across
     the whole schedule is ``max(window[i] + window[i-1])`` over consecutive
-    window-size pairs. Computed once, outside any trace (the schedule is a
-    concrete array by construction -- ``num_steps`` must already be a static
-    Python int for ``jax.random.split``/the scan length elsewhere in
-    :func:`window_adaptation_low_rank`'s ``run``), so ordinary numpy suffices.
+    window-size pairs. The schedule must be concrete because this capacity
+    defines the shape of the warmup buffer.
     """
     is_end = np.asarray(schedule[:, 1]).astype(bool)
     window_end_idx = np.flatnonzero(is_end)
@@ -260,199 +301,6 @@ def _accumulating_buffer_capacity(schedule: Array) -> int:
         return int(window_sizes[0])
     pair_sums = window_sizes[1:] + window_sizes[:-1]
     return int(max(window_sizes[0], pair_sums.max()))
-
-
-def _compute_low_rank_metric(
-    draws_buffer: Array,
-    grads_buffer: Array,
-    n: int,
-    max_rank: int,
-    gamma: float,
-    cutoff: float,
-) -> tuple[Array, Array, Array, Array]:
-    """Compute the low-rank metric from a buffer of draws and gradients.
-
-    Implements Algorithm 1 of :cite:p:`seyboldt2026preconditioning`, following
-    the nutpie reference implementation.
-
-    Parameters
-    ----------
-    draws_buffer
-        Shape ``(B, d)``.  The first ``n`` rows are valid; remaining rows are
-        zero-padded and masked out.
-    grads_buffer
-        Shape ``(B, d)``.  Log-density gradients corresponding to each draw.
-    n
-        Number of valid samples in the buffer (may be a traced integer).
-    max_rank
-        Maximum number of eigenvectors to retain.
-    gamma
-        Regularisation scale.  The projected covariance is divided by ``gamma``
-        (not scaled by ``n``) before adding the identity, following nutpie's
-        convention.  Smaller values → weaker regularisation (the identity term
-        matters less relative to the data term); the influence of the
-        regularisation fades as the number of draws grows.
-    cutoff
-        Eigenvectors whose eigenvalue falls in ``[1/cutoff, cutoff]`` are
-        masked (eigenvalue set to 1), as they provide no useful preconditioning.
-
-    Returns
-    -------
-    sigma
-        Shape ``(d,)``.  Diagonal scaling.
-    mu_star
-        Shape ``(d,)``.  Optimal translation ``x̄ + σ² ⊙ ᾱ``.
-    U
-        Shape ``(d, max_rank)``.  Low-rank eigenvectors (orthonormal columns).
-    lam
-        Shape ``(max_rank,)``.  Eigenvalues (1 for masked components).
-
-    Notes
-    -----
-    **Dtype promotion** (round-9 schedule-port audit, GAP-1). nuts-rs runs
-    this whole estimator in ``f64`` unconditionally; blackjax chains
-    typically run in ``float32`` (JAX's default), and the audit found that
-    running THIS pipeline specifically (inverting + AIRM-geometric-meaning
-    matrices whose condition number can reach ``~1/gamma``, e.g. ``1e5`` at
-    the default ``gamma=1e-5``) in float32 produces small negative
-    eigenvalues ~98% of the time on the models tested, silently making the
-    returned metric indefinite. If the caller has enabled JAX's ``x64``
-    mode (``jax.config.update("jax_enable_x64", True)``), this function
-    promotes its inputs to ``float64`` internally regardless of the
-    incoming (possibly ``float32``) chain dtype, then casts the result back
-    -- decoupling the metric estimate's numerical precision from the
-    sampler's own working dtype, at zero cost to any other part of the
-    chain. If ``x64`` is not enabled, a cast to ``float64`` would silently
-    be truncated back to ``float32`` by JAX (there is no per-call way to
-    opt into ``float64`` without the global flag), so this function instead
-    proceeds in the input's native dtype and relies on the PD guard in
-    :func:`_spd_mean` (and the floor below) to keep the returned metric
-    positive-definite regardless. **Enabling x64 is strongly recommended**
-    for ``buffer_policy="accumulating"``/nutpie-schedule low-rank warmup,
-    matching nuts-rs's own dtype and the shipped sampling-book example.
-
-    **Array-based equivalent:**
-    :func:`blackjax.adaptation.metric_estimators.fisher_score_low_rank`
-    implements the same estimator on a plain draws array (all-valid rows, no
-    masking).  This buffer-masked variant cannot delegate to that function
-    because ``n`` is a traced JAX integer (inside ``jax.lax.scan`` closures
-    from :func:`slow_final` / :func:`slow_switch` /
-    :func:`slow_recompute_only`): dynamic slicing to ``draws_buffer[:n]``
-    changes the array shape at trace time (not supported under JAX's
-    static-shape rule), so the masking pattern is necessary and integral to
-    ALL computation steps (masked mean, masked variance, masked covariance),
-    not just a pre-processing trim before the pure math.
-    ``_spd_mean`` and ``_relative_pd_floor`` are defined in
-    ``blackjax.adaptation.metric_estimators`` and imported above.
-    """
-    orig_dtype = draws_buffer.dtype
-    compute_dtype = jnp.float64 if jax.config.jax_enable_x64 else orig_dtype
-    draws_buffer = draws_buffer.astype(compute_dtype)
-    grads_buffer = grads_buffer.astype(compute_dtype)
-
-    B, d = draws_buffer.shape
-
-    # Mask valid rows
-    mask = (jnp.arange(B) < n).astype(draws_buffer.dtype)  # (B,)
-    n_safe = jnp.maximum(n, 2).astype(draws_buffer.dtype)  # avoid div-by-zero
-
-    # --- Step 1: diagonal scaling  σ = (Var[x] / Var[∇log p])^{1/4} ---
-    mean_x = (mask[:, None] * draws_buffer).sum(0) / n_safe  # (d,)
-    mean_g = (mask[:, None] * grads_buffer).sum(0) / n_safe  # (d,)
-
-    diff_x = mask[:, None] * (draws_buffer - mean_x[None, :])  # (B, d)
-    diff_g = mask[:, None] * (grads_buffer - mean_g[None, :])  # (B, d)
-
-    # Population variance (n not n-1), matching nutpie
-    var_x = (diff_x**2).sum(0) / n_safe  # (d,)
-    var_g = (diff_g**2).sum(0) / n_safe  # (d,)
-
-    sigma = jnp.power(jnp.clip(var_x / jnp.maximum(var_g, 1e-10), 0.0, None), 0.25)
-    sigma = jnp.clip(sigma, 1e-20, 1e20)  # nutpie range
-
-    # Optimal translation μ* = x̄ + σ² ⊙ ᾱ  (paper §3.2)
-    mu_star = mean_x + sigma**2 * mean_g
-
-    # --- Step 2: scale draws and gradients ---
-    X = diff_x / sigma[None, :]  # (B, d)  scaled centered draws
-    A = diff_g * sigma[None, :]  # (B, d)  scaled centered gradients
-
-    # --- Step 3: principal subspaces via thin SVD ---
-    _, _, Vt_x = jnp.linalg.svd(X, full_matrices=False)  # Vt_x: (min(B,d), d)
-    _, _, Vt_a = jnp.linalg.svd(A, full_matrices=False)
-    U_x = Vt_x[:max_rank].T  # (d, max_rank)
-    U_a = Vt_a[:max_rank].T  # (d, max_rank)
-
-    # --- Step 4: combined orthonormal basis Q ∈ R^{d × q}, q = min(d, 2k) ---
-    combined = jnp.concatenate([U_x, U_a], axis=1)  # (d, 2*max_rank)
-    Q, _ = jnp.linalg.qr(combined)  # Q: (d, min(d, 2*max_rank))
-    q = Q.shape[1]  # actual subspace dimension
-
-    # --- Step 5: project onto Q ---
-    P_x = Q.T @ X.T  # (q, B)
-    P_a = Q.T @ A.T  # (q, B)
-
-    # --- Step 6: projected covariance matrices ---
-    # nutpie: C = P P^T / gamma + I  (raw gamma, NOT scaled by n -- nuts-rs
-    # estimate_mass_matrix divides the unnormalised sum-of-outer-products by
-    # gamma directly; there is no /n anywhere in that pipeline).
-    C_x = (P_x @ P_x.T) / gamma + jnp.eye(q)
-    C_a = (P_a @ P_a.T) / gamma + jnp.eye(q)
-
-    # --- Step 7: SPD geometric mean Σ = C_x # C_a^{-1} ---
-    # Theorem 2.3 / Eq. 9 (arXiv:2603.18845): the regularized optimal inverse
-    # mass matrix is M_gamma^{-1} = (cov(x)+gamma*I) # (cov(alpha)+gamma*I)^{-1}
-    # -- the score/gradient covariance must be INVERTED before the geometric
-    # mean. Cross-validated against nutpie's own `spd_mean` (nuts-rs
-    # src/transform/adapt/low_rank.rs), whose own unit test confirms
-    # spd_mean(cov_draws, cov_grads) == cov_draws # cov_grads^{-1}.
-    Sigma = _spd_mean(C_x, jnp.linalg.inv(C_a))
-
-    # --- Step 8: eigendecompose Σ in the projected subspace ---
-    vals, vecs = jnp.linalg.eigh(Sigma)  # vals ascending, (2k,)
-    # PD guard (round-9 audit, GAP-2): Sigma is PD by construction in exact
-    # arithmetic (both C_x, C_a are `P P^T / gamma + I`, hence PD, and
-    # _spd_mean itself is now floored -- see its docstring), but float32
-    # rounding through this eigendecomposition-heavy pipeline can still tip
-    # a near-zero eigenvalue negative. Flooring here is the same
-    # scale-relative guard as _spd_mean's (see _relative_pd_floor -- an
-    # ABSOLUTE eps floor is wrong for this pipeline's wide dynamic range),
-    # applied to the metric's OWN final eigenvalues (belt-and-suspenders,
-    # matching nuts-rs's own `vals.all(|x| x > 0.)` assertion in
-    # `test_estimate_mass_matrix`).
-    vals = jnp.maximum(vals, _relative_pd_floor(vals))
-    U_full = Q @ vecs  # (d, 2k) back to original space
-
-    # --- Step 9: select top max_rank by |λ-1|; mask near-unity eigenvalues ---
-    # nutpie keeps λ < 1/cutoff or λ > cutoff; others carry no preconditioning
-    # benefit.  In JAX (fixed shapes) we retain the slots but set λ=1 to
-    # effectively zero out those directions in the metric.
-    # When q < max_rank (i.e. d < 2k), only q eigenvectors exist; pad the
-    # remainder with zero columns (λ=1 → no effect on the metric).
-    actual_rank = min(max_rank, q)  # static: both are Python ints at trace time
-    distances = jnp.abs(vals - 1.0)
-    order = jnp.argsort(-distances)[:actual_rank]  # (actual_rank,) indices
-    U_out = U_full[:, order]  # (d, actual_rank)
-    lam_raw = vals[order]
-    is_informative = (lam_raw < 1.0 / cutoff) | (lam_raw > cutoff)
-    lam_out = jnp.where(is_informative, lam_raw, 1.0)
-
-    if actual_rank < max_rank:
-        pad = max_rank - actual_rank
-        U_out = jnp.concatenate([U_out, jnp.zeros((d, pad))], axis=1)
-        lam_out = jnp.concatenate([lam_out, jnp.ones(pad)])
-
-    # Cast back to the caller's original dtype -- the metric's INTERNAL
-    # computation may have been promoted to float64 above, but the returned
-    # state fields (sigma/mu_star/U/lam, folded into LowRankAdaptationState)
-    # must stay in the chain's own working dtype so the rest of the warmup
-    # loop's pytree structure is unaffected.
-    return (
-        sigma.astype(orig_dtype),
-        mu_star.astype(orig_dtype),
-        U_out.astype(orig_dtype),
-        lam_out.astype(orig_dtype),
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -485,11 +333,11 @@ def build_growing_window_schedule(
       (``mass_matrix_window_growth`` in nutpie's receipts).
 
     **Scope note.** This function (together with the ``gradient_based_init``
-    option on :func:`base` / :func:`window_adaptation_low_rank`) implements
+    option on :func:`window_adaptation_low_rank`) implements
     the window-sizing and gradient-based-init components of nutpie's warmup;
-    pair it with ``buffer_policy="accumulating"`` (see :func:`base`) for the
-    partial-forget buffer and continuous recompute cadence, matching
-    nutpie's other main pieces.
+    pair it with ``buffer_policy="accumulating"`` on
+    :func:`window_adaptation_low_rank` for the partial-forget buffer and
+    continuous recompute cadence, matching nutpie's other main pieces.
 
     nutpie's actual schedule is an *online*, per-draw decision
     (``adapt_strategy.rs``'s ``is_late`` look-ahead + a partial-forget
@@ -604,381 +452,6 @@ def build_growing_window_schedule(
 
 
 # ---------------------------------------------------------------------------
-# Warmup primitives  (init / update / final)
-# ---------------------------------------------------------------------------
-
-
-def base(
-    max_rank: int = 10,
-    target_acceptance_rate: float = 0.80,
-    gamma: float = 1e-5,
-    cutoff: float = 2.0,
-    gradient_based_init: bool = False,
-    buffer_policy: str = "reset",
-    recompute_every: int = 1,
-) -> tuple[Callable, Callable, Callable]:
-    """Warmup scheme using the low-rank mass matrix adaptation.
-
-    Mirrors Stan's three-phase schedule but replaces Welford covariance
-    estimation with the Fisher-divergence-minimising low-rank metric of
-    :cite:p:`seyboldt2026preconditioning`, following nutpie's implementation.
-
-    Parameters
-    ----------
-    max_rank
-        Maximum number of eigenvectors retained in the low-rank correction.
-    target_acceptance_rate
-        Target acceptance rate for dual-averaging step-size adaptation.
-    gamma
-        Regularisation scale.  The projected covariance is divided by ``gamma``
-        (nutpie convention -- no ``n`` scaling).  Default ``1e-5`` matches
-        nutpie's ``LowRankSettings::default``.
-    cutoff
-        Eigenvectors with eigenvalue in ``[1/cutoff, cutoff]`` are masked
-        (eigenvalue set to 1).  Default ``2.0`` matches nutpie's ``c=2``.
-    gradient_based_init
-        If ``True``, seed the diagonal scale from the initial gradient
-        instead of the identity: nutpie's own ``init`` calls
-        ``update_from_grad`` on the very first observed point (``nuts-rs``
-        ``src/transform/adapt/low_rank.rs::init``), which the paper's §3.1
-        motivates as ``M = diag(|alpha^(0)|)`` -- a regularised diagonal of
-        the gradient outer-product, a common Hessian approximation at the
-        starting point (cf. L-BFGS). Since blackjax's ``sigma**2`` is the
-        *inverse*-mass-matrix diagonal, this sets
-        ``sigma = 1/sqrt(clip(|grad|, 1e-20, 1e20))`` so that
-        ``M^{-1}_diag = sigma**2 = 1/|grad|``, matching ``M = diag(|grad|)``
-        -- **except per-coordinate where** ``|grad_i| < 1e-10``, **where
-        sigma_i falls back to 1.0** (the identity) instead of propagating
-        the ``1e-20`` clip floor into an astronomically loose ``sigma_i =
-        1e10``. This defends the real edge case of initialising at (or very
-        near) a stationary point of the target -- e.g. ``x=0`` on any
-        centered/standardised density -- where the gradient is exactly (or
-        near-)zero and an extreme initial scale causes near-certain
-        divergence on the very first trajectory (see the fisher-2x2
-        calibration study's root-caused finding). Only the diagonal scale
-        changes; ``U``/``lam`` still start at no-correction (``U=0``,
-        ``lam=1``), same as the default. Default ``False`` reproduces the
-        original identity/zero initialisation exactly (see also
-        :func:`build_growing_window_schedule`, which implements the
-        companion window-sizing piece of nutpie's warmup).
-    buffer_policy
-        ``"reset"`` (default) hard-resets the draw/gradient buffer to empty
-        at every window switch, matching the original Stan-schedule
-        behaviour exactly -- zero default-behavior change.
-        ``"accumulating"`` instead ports nutpie's partial-forget buffer
-        (``nuts-rs`` ``src/transform/adapt/low_rank.rs::switch``): at a
-        window switch, only the draws that were already "background" (the
-        window before last) are dropped, so the buffer keeps the
-        just-completed window's draws in addition to the next window's, and
-        the metric is recomputed both at every switch (unconditionally,
-        nutpie's ``force_update``) and periodically in between per
-        ``recompute_every`` (nutpie's ``mass_matrix_update_freq``). Composes
-        with any ``schedule_fn`` -- the buffer policy only changes what
-        happens *at* a window boundary the schedule already defines, not
-        when those boundaries occur.
-    recompute_every
-        Only used when ``buffer_policy="accumulating"``. Number of
-        slow-stage steps between metric recomputes *between* window
-        switches (switches themselves always force a recompute,
-        independent of this cadence). Default ``1`` recomputes on every
-        slow-stage step, matching nutpie's default
-        ``mass_matrix_update_freq=1`` (the fully faithful port). Raising
-        this trades fidelity for compute: an SVD-based recompute every
-        single step can be costly in JAX for large ``d``/buffer size; see
-        the PR description for measured timings before deviating from the
-        default. Ignored under ``buffer_policy="reset"`` (recompute there is
-        tied solely to ``is_window_end``, as before).
-
-    Returns
-    -------
-    ``(init, update, final)``
-        The three adaptation primitives expected by the window-adaptation loop.
-    """
-    if buffer_policy not in ("reset", "accumulating"):
-        raise ValueError(
-            f"buffer_policy must be 'reset' or 'accumulating', got {buffer_policy!r}"
-        )
-    if recompute_every < 1:
-        raise ValueError(f"recompute_every must be >= 1, got {recompute_every!r}")
-    da_init, da_update, da_final = dual_averaging_adaptation(target_acceptance_rate)
-
-    def init(
-        position: ArrayLikeTree,
-        grad: ArrayLikeTree,
-        initial_step_size: float,
-        buffer_size: int,
-    ) -> LowRankAdaptationState:
-        d = pytree_size(position)
-        if gradient_based_init:
-            grad_flat, _ = fu.ravel_pytree(grad)
-            abs_grad = jnp.abs(grad_flat)
-            # Per-coordinate fallback to the identity (sigma_i=1.0) below a
-            # near-zero-gradient threshold, rather than propagating the
-            # 1e-20 clip floor into sigma_i=1e10. A real user-facing edge:
-            # x=0 initialisation on any centered/standardised target gives
-            # an EXACTLY zero gradient, and nuts-rs's own
-            # array_update_var_inv_std_grad has no formula-level defense for
-            # this either (clamp(0, 1e-20, 1e20).recip() = 1e20 is finite,
-            # so its `fill_invalid` branch -- reserved for non-finite results
-            # -- never fires); nutpie avoids this in practice purely by
-            # jittering the initial position elsewhere in its pipeline, not
-            # via this formula. sigma=1e10 at every dimension mistunes the
-            # metric so severely relative to initial_step_size that the
-            # first trajectory diverges immediately, freezing the chain for
-            # the whole first window and collapsing the subsequent estimate
-            # -- root-caused via the Fisher 2x2 calibration study's
-            # instrumented re-run (design doc "Calibration verdict" section).
-            # Threshold 1e-10 is a defensible, disclosed choice (no nuts-rs
-            # precedent to cite at this exact boundary).
-            near_zero_grad_threshold = 1e-10
-            safe_sigma = jnp.power(jnp.clip(abs_grad, 1e-20, 1e20), -0.5)
-            sigma = jnp.where(abs_grad < near_zero_grad_threshold, 1.0, safe_sigma)
-        else:
-            sigma = jnp.ones(d)
-        mu_star = jnp.zeros(d)
-        U = jnp.zeros((d, max_rank))
-        lam = jnp.ones(max_rank)
-        ss_state = da_init(initial_step_size)
-        draws_buffer = jnp.zeros((buffer_size, d))
-        grads_buffer = jnp.zeros((buffer_size, d))
-        return LowRankAdaptationState(
-            ss_state,
-            sigma,
-            mu_star,
-            U,
-            lam,
-            initial_step_size,
-            draws_buffer,
-            grads_buffer,
-            0,
-            0,
-            0,
-        )
-
-    def fast_update(
-        position: ArrayLikeTree,
-        grad: ArrayLikeTree,
-        acceptance_rate: float,
-        state: LowRankAdaptationState,
-    ) -> LowRankAdaptationState:
-        """Fast window: only adapt step size."""
-        del position, grad
-        new_ss = da_update(state.ss_state, acceptance_rate)
-        return LowRankAdaptationState(
-            new_ss,
-            state.sigma,
-            state.mu_star,
-            state.U,
-            state.lam,
-            jnp.exp(new_ss.log_step_size),
-            state.draws_buffer,
-            state.grads_buffer,
-            state.buffer_idx,
-            state.background_split,
-            state.recompute_counter,
-        )
-
-    def slow_update(
-        position: ArrayLikeTree,
-        grad: ArrayLikeTree,
-        acceptance_rate: float,
-        state: LowRankAdaptationState,
-    ) -> LowRankAdaptationState:
-        """Slow window: adapt step size and accumulate draws/grads in buffer."""
-        pos_flat, _ = fu.ravel_pytree(position)
-        grad_flat, _ = fu.ravel_pytree(grad)
-        B = state.draws_buffer.shape[0]
-        idx = state.buffer_idx % B  # wrap to avoid out-of-bounds during trace
-        new_draws = jax.lax.dynamic_update_slice(
-            state.draws_buffer, pos_flat[None, :], (idx, 0)
-        )
-        new_grads = jax.lax.dynamic_update_slice(
-            state.grads_buffer, grad_flat[None, :], (idx, 0)
-        )
-        new_ss = da_update(state.ss_state, acceptance_rate)
-        # Only accumulate under "accumulating" -- keeps the field genuinely
-        # inert (always 0) rather than merely unread under "reset", so state
-        # inspection under the default policy is unambiguous.
-        new_recompute_counter = (
-            state.recompute_counter + 1
-            if buffer_policy == "accumulating"
-            else state.recompute_counter
-        )
-        return LowRankAdaptationState(
-            new_ss,
-            state.sigma,
-            state.mu_star,
-            state.U,
-            state.lam,
-            jnp.exp(new_ss.log_step_size),
-            new_draws,
-            new_grads,
-            state.buffer_idx + 1,
-            state.background_split,
-            new_recompute_counter,
-        )
-
-    def slow_final(state: LowRankAdaptationState) -> LowRankAdaptationState:
-        """End of slow window under ``buffer_policy="reset"``: recompute
-        metric and hard-reset the buffer to empty. Unchanged from the
-        original (pre-``buffer_policy``) behaviour -- ``background_split``/
-        ``recompute_counter`` are inert under this policy, zeroed here to
-        match the buffer's own reset for cleanliness."""
-        sigma, mu_star, U, lam = _compute_low_rank_metric(
-            state.draws_buffer,
-            state.grads_buffer,
-            state.buffer_idx,
-            max_rank,
-            gamma,
-            cutoff,
-        )
-        # Re-initialise dual averaging at the current averaged step size
-        new_ss = da_init(da_final(state.ss_state))
-        B, d = state.draws_buffer.shape
-        return LowRankAdaptationState(
-            new_ss,
-            sigma,
-            mu_star,
-            U,
-            lam,
-            jnp.exp(new_ss.log_step_size),
-            jnp.zeros((B, d)),
-            jnp.zeros((B, d)),
-            0,
-            0,
-            0,
-        )
-
-    def slow_switch(state: LowRankAdaptationState) -> LowRankAdaptationState:
-        """End of slow window under ``buffer_policy="accumulating"``: nutpie's
-        partial-forget ``switch()`` -- drop only the ``background_split``
-        oldest rows (shift the rest to the front), then the *entire*
-        surviving buffer (the just-completed window) becomes the new
-        background, matching ``nuts-rs``'s
-        ``self.background_split = self.draws.len()`` (set *after* the pop).
-        The recompute is unconditional here (nutpie's ``force_update=true``
-        on every switch), guarded only by the same ``n>=3`` minimum ``adapt()``
-        floor nuts-rs itself uses (``current_count() < 3 => return false``)
-        to avoid fitting a metric from a near-empty buffer."""
-        shift = state.background_split
-        new_draws = _shift_buffer_left(state.draws_buffer, shift)
-        new_grads = _shift_buffer_left(state.grads_buffer, shift)
-        new_n_valid = state.buffer_idx - shift
-
-        def _recompute():
-            return _compute_low_rank_metric(
-                new_draws, new_grads, new_n_valid, max_rank, gamma, cutoff
-            )
-
-        def _keep():
-            return state.sigma, state.mu_star, state.U, state.lam
-
-        sigma, mu_star, U, lam = jax.lax.cond(new_n_valid >= 3, _recompute, _keep)
-        # Re-initialise dual averaging at the current averaged step size --
-        # unchanged Stan-schedule convention, orthogonal to the buffer
-        # question (nuts-rs restarts step size only once, on the *first*
-        # successful mass-matrix change; porting that is out of this task's
-        # scope, see the module docstring / PR description).
-        new_ss = da_init(da_final(state.ss_state))
-        return LowRankAdaptationState(
-            new_ss,
-            sigma,
-            mu_star,
-            U,
-            lam,
-            jnp.exp(new_ss.log_step_size),
-            new_draws,
-            new_grads,
-            new_n_valid,
-            new_n_valid,
-            0,
-        )
-
-    def slow_recompute_only(state: LowRankAdaptationState) -> LowRankAdaptationState:
-        """Continuous (mid-window) metric recompute under
-        ``buffer_policy="accumulating"``: reuses whatever is currently in
-        the buffer (the retained previous window plus the partial current
-        window), matching nuts-rs's ``adapt()`` firing on (up to) every draw
-        independent of the window-end ``switch()`` event
-        (``mass_matrix_update_freq=1``, gated here by ``recompute_every``).
-        Buffer contents, ``background_split``, and the step-size
-        dual-averaging state are left untouched -- only the mass-matrix
-        factors change."""
-        n = state.buffer_idx
-
-        def _recompute():
-            return _compute_low_rank_metric(
-                state.draws_buffer, state.grads_buffer, n, max_rank, gamma, cutoff
-            )
-
-        def _keep():
-            return state.sigma, state.mu_star, state.U, state.lam
-
-        sigma, mu_star, U, lam = jax.lax.cond(n >= 3, _recompute, _keep)
-        return LowRankAdaptationState(
-            state.ss_state,
-            sigma,
-            mu_star,
-            U,
-            lam,
-            state.step_size,
-            state.draws_buffer,
-            state.grads_buffer,
-            state.buffer_idx,
-            state.background_split,
-            0,
-        )
-
-    def update(
-        state: LowRankAdaptationState,
-        adaptation_stage: tuple,
-        position: ArrayLikeTree,
-        grad: ArrayLikeTree,
-        acceptance_rate: float,
-    ) -> LowRankAdaptationState:
-        stage, is_window_end = adaptation_stage
-
-        new_state = jax.lax.switch(
-            stage,
-            (fast_update, slow_update),
-            position,
-            grad,
-            acceptance_rate,
-            state,
-        )
-        if buffer_policy == "accumulating":
-
-            def _maybe_periodic_recompute(s: LowRankAdaptationState):
-                due = jnp.logical_and(
-                    stage == 1, s.recompute_counter % recompute_every == 0
-                )
-                return jax.lax.cond(due, slow_recompute_only, lambda x: x, s)
-
-            new_state = jax.lax.cond(
-                is_window_end,
-                slow_switch,
-                _maybe_periodic_recompute,
-                new_state,
-            )
-        else:
-            new_state = jax.lax.cond(
-                is_window_end,
-                slow_final,
-                lambda s: s,
-                new_state,
-            )
-        return new_state
-
-    def final(
-        state: LowRankAdaptationState,
-    ) -> tuple[float, Array, Array, Array, Array]:
-        step_size = jnp.exp(state.ss_state.log_step_size_avg)
-        return step_size, state.sigma, state.mu_star, state.U, state.lam
-
-    return init, update, final
-
-
-# ---------------------------------------------------------------------------
 # High-level API
 # ---------------------------------------------------------------------------
 
@@ -1044,7 +517,7 @@ def window_adaptation_low_rank(
         Integrator to pass to ``algorithm.build_kernel``.
     gradient_based_init
         Seed the diagonal scale from the initial gradient instead of the
-        identity, matching nutpie's own initialisation (see :func:`base`).
+        identity, matching nutpie's own initialisation.
         Default ``False`` reproduces the original behaviour exactly.
     schedule_fn
         Schedule-generator function ``num_steps -> (num_steps, 2)`` array of
@@ -1057,10 +530,13 @@ def window_adaptation_low_rank(
         (online, per-draw) schedule.
     buffer_policy
         ``"reset"`` (default, unchanged behaviour) or ``"accumulating"``
-        (nutpie's partial-forget buffer) -- see :func:`base` for the exact
-        semantics. Composes with any ``schedule_fn``.
+        (nutpie's partial-forget buffer, ``nuts-rs`` ``switch()``).
+        Composes with any ``schedule_fn``. Under ``jax.jit``, the
+        accumulating policy requires a schedule independent of traced inputs.
     recompute_every
-        Only used when ``buffer_policy="accumulating"``; see :func:`base`.
+        Only used when ``buffer_policy="accumulating"``: number of slow-stage
+        steps between mid-window metric recomputes.  Default 1 matches
+        nutpie's ``mass_matrix_update_freq=1``.
     **extra_parameters
         Additional keyword arguments forwarded to the kernel at every step
         (e.g. ``num_integration_steps`` for HMC).
@@ -1086,104 +562,96 @@ def window_adaptation_low_rank(
 
     Notes
     -----
+    Under ``jax.jit``, ``num_steps`` must be static for every buffer policy.
+
+    Both buffer policies run on the staged-adaptation engine.  The reset
+    policy hard-clears the draw/gradient buffer at each slow-window boundary;
+    the accumulating policy retains the previous window's draws as background
+    (nutpie partial-forget) and recomputes the metric mid-window according to
+    ``recompute_every``.
+
     Wrap ``warmup.run(...)`` in :func:`blackjax.progress_bar` to display a
     progress bar, e.g. ``with blackjax.progress_bar(): warmup.run(...)``.
     """
-    if len(inspect.signature(algorithm.build_kernel).parameters) > 0:
-        mcmc_kernel = algorithm.build_kernel(integrator)
-    else:
-        mcmc_kernel = algorithm.build_kernel()
-
-    adapt_init, adapt_step, adapt_final = base(
-        max_rank=max_rank,
-        target_acceptance_rate=target_acceptance_rate,
-        gamma=gamma,
-        cutoff=cutoff,
-        gradient_based_init=gradient_based_init,
-        buffer_policy=buffer_policy,
-        recompute_every=recompute_every,
-    )
-
-    def one_step(carry, xs):
-        _, rng_key, adaptation_stage = xs
-        state, adaptation_state = carry
-
-        metric = gaussian_euclidean_low_rank(
-            adaptation_state.sigma,
-            adaptation_state.U,
-            adaptation_state.lam,
+    if buffer_policy not in ("reset", "accumulating"):
+        raise ValueError(
+            f"buffer_policy must be 'reset' or 'accumulating', got {buffer_policy!r}"
         )
-        new_state, info = mcmc_kernel(
-            rng_key,
-            state,
-            logdensity_fn,
-            adaptation_state.step_size,
-            metric,
-            **extra_parameters,
-        )
-        new_adaptation_state = adapt_step(
-            adaptation_state,
-            adaptation_stage,
-            new_state.position,
-            new_state.logdensity_grad,
-            info.acceptance_rate,
-        )
-        return (
-            (new_state, new_adaptation_state),
-            adaptation_info_fn(new_state, info, new_adaptation_state),
-        )
+    if recompute_every < 1:
+        raise ValueError(f"recompute_every must be >= 1, got {recompute_every!r}")
 
     def run(rng_key: PRNGKey, position: ArrayLikeTree, num_steps: int = 1000):
-        init_state = algorithm.init(position, logdensity_fn)
-        # `schedule` must be computed before sizing the buffer under
-        # "accumulating" (its capacity is schedule-derived); `num_steps` is
-        # already required to be a concrete Python int here regardless (it
-        # sizes `jax.random.split` and the scan length below), so `schedule`
-        # is a concrete array too -- safe to inspect with plain numpy.
-        schedule = schedule_fn(num_steps)
+        # Build the MetricCore: policy-specific buffer sizing + core builder.
         if buffer_policy == "accumulating":
-            # Capacity = the accumulating policy's own worst-case buffer
-            # content (previous + current window), not the "reset" policy's
-            # heuristic below -- see _accumulating_buffer_capacity.
-            buffer_size = max(_accumulating_buffer_capacity(schedule), 1)
+            # Pre-compute schedule to derive the tight worst-case buffer
+            # capacity from the window boundaries.  The partial-forget switch
+            # keeps the just-completed window's draws as the new background, so
+            # the tight bound is max(window[i] + window[i-1]) over all pairs.
+            with jax.ensure_compile_time_eval():
+                schedule = schedule_fn(num_steps)
+                buffer_size = max(_accumulating_buffer_capacity(schedule), 1)
+
+            def _schedule_fn(n):
+                return schedule  # reuse the pre-computed array
+
+            core = _build_fisher_low_rank_accumulating_core(
+                buffer_size=buffer_size,
+                max_rank=max_rank,
+                gamma=gamma,
+                cutoff=cutoff,
+                recompute_every=recompute_every,
+            )
         else:
             # Size the buffer to the expected largest slow window rather than
-            # the full warmup length.  The modular indexing in slow_update
-            # means that if a window exceeds buffer_size only the most
-            # recent buffer_size draws are kept — matching nutpie's
-            # fixed-buffer behaviour and avoiding O(num_steps × d)
-            # allocations for large d.
+            # the full warmup length.  Modular indexing in the core's update()
+            # keeps only the most recent buffer_size draws when a window exceeds
+            # buffer_size -- avoiding O(num_steps × d) allocations for large d.
             typical_window = max(num_steps // 5, 128)
             buffer_size = min(typical_window * 2, max(num_steps, 1))
-        init_adaptation_state = adapt_init(
-            position,
-            init_state.logdensity_grad,
-            initial_step_size,
-            buffer_size,
+            _schedule_fn = schedule_fn
+            core = _build_fisher_low_rank_core(
+                buffer_size=buffer_size,
+                max_rank=max_rank,
+                gamma=gamma,
+                cutoff=cutoff,
+            )
+
+        seeded_imm_state = None
+        if gradient_based_init:
+            # Call algorithm.init once to get the initial gradient for sigma
+            # seeding.  staged_adaptation().run() will call algorithm.init
+            # again internally (deterministic -- same result, negligible cost).
+            _init_state = algorithm.init(position, logdensity_fn)
+            n_dims = pytree_size(position)
+            seeded_imm_state = seed_low_rank_sigma_from_grad(
+                core.init(n_dims), _init_state.logdensity_grad
+            )
+
+        engine = staged_adaptation(
+            algorithm,
+            logdensity_fn,
+            metric=core,
+            initial_step_size=initial_step_size,
+            target_acceptance_rate=target_acceptance_rate,
+            # Bridge: engine produces StagedAdaptationState; user's info fn
+            # expects LowRankAdaptationState -- _make_low_rank_bridge_info_fn
+            # converts between the two so that info field access is unchanged.
+            adaptation_info_fn=_make_low_rank_bridge_info_fn(adaptation_info_fn),
+            integrator=integrator,
+            schedule_fn=_schedule_fn,
+            initial_metric_state=seeded_imm_state,
+            **extra_parameters,
         )
 
-        keys = jax.random.split(rng_key, num_steps)
-        last_state, info = jax.lax.scan(
-            one_step,
-            (init_state, init_adaptation_state),
-            (jnp.arange(num_steps), keys, schedule),
-        )
-        _, last_warmup_state, *_ = last_state
-        step_size, sigma, mu_star, U, lam = adapt_final(last_warmup_state)
-        # Return the inverse mass matrix as a pure-array NamedTuple so that the
-        # warmup composes with `jax.vmap` over chains. The kernel layer expands
-        # this into a full `Metric` via `default_metric` at call time. See #916.
-        inverse_mass_matrix = LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam)
-        parameters = {
-            "step_size": step_size,
-            "inverse_mass_matrix": inverse_mass_matrix,
-            **extra_parameters,
-        }
-        # Re-initialise chain state at the optimal translation μ* = x̄ + σ²⊙ᾱ.
-        # mu_star is flat (d,); unravel to the original position pytree structure
-        # before passing to algorithm.init.
+        results, info = engine.run(rng_key, position, num_steps)  # type: ignore[call-arg]
+
+        # Re-initialise chain at mu* = x̄ + σ²⊙ᾱ (optimal translation, §3.2).
+        # mu_star is preserved per-step in the bridged adaptation_state;
+        # [-1] gives the final warmup step's value.
+        mu_star = info.adaptation_state.mu_star[-1]
         _, unravel = fu.ravel_pytree(position)
         mu_star_state = algorithm.init(unravel(mu_star), logdensity_fn)
-        return AdaptationResults(mu_star_state, parameters), info
+
+        return AdaptationResults(mu_star_state, results.parameters), info
 
     return AdaptationAlgorithm(run)

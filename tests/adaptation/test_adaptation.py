@@ -21,6 +21,7 @@ from blackjax.adaptation.chees_adaptation import base as chees_base
 from blackjax.adaptation.mass_matrix import WelfordAlgorithmState, welford_algorithm
 from blackjax.adaptation.metric_buffers import MomentBlock, cgl_update_batch
 from blackjax.diagnostics import effective_sample_size
+from blackjax.mcmc.dynamic_hmc import halton_sequence
 from blackjax.util import run_inference_algorithm
 
 
@@ -210,6 +211,32 @@ def test_chees_mass_matrix_estimation_none_matches_omitted_bit_for_bit():
         params_none_no_floor["integration_steps_params"][0],
     )
     assert params_none["step_size"] == params_none_no_floor["step_size"]
+
+
+def test_chees_mass_matrix_estimation_runs_under_jit():
+    """The diagonal mass-matrix path must keep its adapted step size traced."""
+    num_chains, num_dim = 8, 3
+    warmup = blackjax.chees_adaptation(
+        _chees_gaussian_logdensity(jnp.ones(num_dim)),
+        num_chains=num_chains,
+        mass_matrix_estimation="diagonal",
+    )
+    positions = jnp.zeros((num_chains, num_dim))
+    optim = optax.adam(0.1)
+
+    @jax.jit
+    def run(rng_key, initial_positions):
+        (state, _), _ = warmup.run(
+            rng_key,
+            initial_positions,
+            step_size=0.1,
+            optim=optim,
+            num_steps=40,
+        )
+        return state.position
+
+    final_positions = run(jax.random.key(0), positions)
+    assert jnp.all(jnp.isfinite(final_positions))
 
 
 def test_chees_mass_matrix_estimation_invalid_value_raises():
@@ -663,8 +690,6 @@ def test_chees_length_floor_e2e_smoke_recovers_slow_direction():
 
 def test_halton_sequence_raise_value():
     """Test that halton sequence raises value error when max_bits is too large."""
-    from blackjax.mcmc.dynamic_hmc import halton_sequence
-
     with pytest.raises(ValueError, match="max_bits"):
         halton_sequence(jnp.array([0], dtype=jnp.int32), max_bits=32)
 
@@ -753,3 +778,9 @@ def test_floor_constant_value():
         np.pi
     )  # (pi/2)*sqrt(4), NOT via the CHEES_LENGTH_FLOOR_FACTOR symbol
     np.testing.assert_allclose(val, expected, rtol=1e-6)
+
+
+def test_window_adaptation_base_deprecated():
+    """Verify that calling window_adaptation.base() emits a DeprecationWarning."""
+    with pytest.warns(DeprecationWarning, match="window_adaptation.base.*deprecated"):
+        window_adaptation.base(is_mass_matrix_diagonal=True)

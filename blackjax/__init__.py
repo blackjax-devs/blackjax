@@ -1,6 +1,6 @@
 import dataclasses
 import functools
-from typing import Callable
+from collections.abc import Callable
 
 from blackjax._version import __version__
 
@@ -15,25 +15,24 @@ from .adaptation.staged_adaptation import staged_adaptation
 from .adaptation.window_adaptation import window_adaptation
 from .base import SamplingAlgorithm, VIAlgorithm
 from .diagnostics import effective_sample_size as ess
-from .diagnostics import potential_scale_reduction as rhat
+from .diagnostics import ess_bulk, ess_tail, pareto_khat, rhat
 from .mcmc import adjusted_mclmc as _adjusted_mclmc
 from .mcmc import adjusted_mclmc_dynamic as _adjusted_mclmc_dynamic
 from .mcmc import barker as _barker
 from .mcmc import dynamic_hmc as _dynamic_hmc
 from .mcmc import elliptical_slice as _elliptical_slice
 from .mcmc import ghmc as _ghmc
-from .mcmc import gist_step_size as _gist_step_size
-from .mcmc import gist_trajectory_length as _gist_trajectory_length
 from .mcmc import hmc as _hmc
 from .mcmc import laplace_dynamic_hmc as _laplace_dynamic_hmc
 from .mcmc import laplace_hmc as _laplace_hmc
 from .mcmc import mala as _mala
-from .mcmc import marginal_latent_gaussian
+from .mcmc import marginal_latent_gaussian, periodic_orbital, random_walk
 from .mcmc import mclmc as _mclmc
 from .mcmc import nuts as _nuts
-from .mcmc import periodic_orbital, random_walk
 from .mcmc import rmhmc as _rmhmc
 from .mcmc import slice as _slice
+from .mcmc.composed import step_size as _gist_step_size
+from .mcmc.composed import trajectory_length as _gist_trajectory_length
 from .mcmc.random_walk import additive_step_random_walk as _additive_step_random_walk
 from .mcmc.random_walk import (
     irmh_as_top_level_api,
@@ -47,12 +46,15 @@ from .sgmcmc import csgld as _csgld
 from .sgmcmc import sghmc as _sghmc
 from .sgmcmc import sgld as _sgld
 from .sgmcmc import sgnht as _sgnht
-from .smc import adaptive_persistent_sampling, adaptive_tempered
+from .smc import (
+    adaptive_persistent_sampling,
+    adaptive_tempered,
+    persistent_sampling,
+    tempered,
+)
 from .smc import inner_kernel_tuning as _inner_kernel_tuning
 from .smc import partial_posteriors_path as _partial_posteriors_smc
-from .smc import persistent_sampling
 from .smc import pretuning as _pretuning
-from .smc import tempered
 from .vi import fullrank_vi as _fullrank_vi
 from .vi import meanfield_vi as _meanfield_vi
 from .vi import multipathfinder as _multipathfinder
@@ -308,6 +310,9 @@ __all__ = [
     "fullrank_vi",
     "schrodinger_follmer",
     "ess",  # diagnostics
+    "ess_bulk",
+    "ess_tail",
+    "pareto_khat",
     "rhat",
     "SamplingAlgorithm",  # base
     "VIAlgorithm",

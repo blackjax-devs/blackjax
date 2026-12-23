@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public API for the MCLMC Kernel"""
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -24,7 +26,7 @@ from blackjax.mcmc.integrators import (
     with_isokinetic_maruyama,
 )
 from blackjax.mcmc.metrics import LowRankInverseMassMatrix
-from blackjax.types import ArrayLike, PRNGKey
+from blackjax.types import ArrayLike, ArrayTree, PRNGKey
 from blackjax.util import generate_unit_vector, pytree_size
 
 __all__ = [
@@ -61,7 +63,11 @@ def init(position: ArrayLike, logdensity_fn, rng_key):
     logdensity, logdensity_grad = jax.value_and_grad(logdensity_fn)(position)
 
     return IntegratorState(
-        position=position,
+        # position is stored unconverted, like every other init() in the
+        # library that forwards its user-supplied position into an
+        # ArrayTree-typed state field; pytree_size above already treats it
+        # as a general PyTree rather than a single leaf.
+        position=cast(ArrayTree, position),
         momentum=generate_unit_vector(rng_key, position),
         logdensity=logdensity,
         logdensity_grad=logdensity_grad,
@@ -227,11 +233,14 @@ def handle_nans(previous_state, next_state, info, key):
     # at moderate overshoot) are correctly detected and reverted.  Pre-fix, case-2
     # left info.nonans=True while the state carried a NaN logdensity, silently
     # corrupting subsequent energy_change computations and blocking step-size shrinkage.
+    # D1 (#1035): also require finite kinetic/energy change, else a NaN there silently poisons ECA's ensemble psum average.
     nonans = jnp.logical_and(
         jnp.logical_and(
             isfinite_pytree(next_state.position), isfinite_pytree(next_state.momentum)
         ),
-        jnp.isfinite(next_state.logdensity),
+        jnp.isfinite(next_state.logdensity)
+        & jnp.isfinite(info.kinetic_change)
+        & jnp.isfinite(info.energy_change),
     )
 
     state, info = jax.lax.cond(
