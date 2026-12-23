@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
+  <meta name="docsearch:version" content="0.1.dev1+g417f262fd" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -944,7 +944,7 @@
     <span class="p">)</span>
 
     <span class="n">state</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
-        <span class="n">jnp</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">next_state</span><span class="o">.</span><span class="n">logdensity</span><span class="p">),</span>
+        <span class="o">~</span><span class="n">nonans</span><span class="p">,</span>
         <span class="k">lambda</span><span class="p">:</span> <span class="n">state</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span>
             <span class="n">momentum</span><span class="o">=</span><span class="n">generate_unit_vector</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">previous_state</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
         <span class="p">),</span>

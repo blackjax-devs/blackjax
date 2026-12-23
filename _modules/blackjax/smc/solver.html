@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
+  <meta name="docsearch:version" content="0.1.dev1+g417f262fd" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -488,7 +488,6 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span>
 
@@ -504,14 +503,14 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Solves for delta by dichotomy.</span>
 
-<span class="sd">    If max_delta is such that fun(max_delta) &gt; 0, then we assume that max_delta</span>
+<span class="sd">    If max_delta is such that fun(max_delta) &gt;= 0, then we assume that max_delta</span>
 <span class="sd">    can be used as an increment in the tempering.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    fun: Callable</span>
-<span class="sd">        The decreasing function to solve, we must have fun(min_delta) &gt; 0,</span>
-<span class="sd">        fun(max_delta) &lt; 0</span>
+<span class="sd">        The decreasing function to solve, we must have fun(min_delta) &gt;= 0,</span>
+<span class="sd">        fun(max_delta) &lt;= 0</span>
 <span class="sd">    min_delta: float</span>
 <span class="sd">        Starting point of the interval search</span>
 <span class="sd">    max_delta: float</span>
@@ -527,12 +526,17 @@
 <span class="sd">        The root of `fun`</span>
 
 <span class="sd">    """</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">result_type</span><span class="p">(</span><span class="n">min_delta</span><span class="p">,</span> <span class="n">max_delta</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+    <span class="n">min_delta</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">min_delta</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="n">max_delta</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">max_delta</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="n">half</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="n">nan</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">body</span><span class="p">(</span><span class="n">carry</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">:</span>
         <span class="n">i</span><span class="p">,</span> <span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">f_a</span><span class="p">,</span> <span class="n">f_b</span> <span class="o">=</span> <span class="n">carry</span>
 
-        <span class="n">mid</span> <span class="o">=</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span><span class="p">)</span>
-        <span class="n">f_mid</span> <span class="o">=</span> <span class="n">fun</span><span class="p">(</span><span class="n">mid</span><span class="p">)</span>
+        <span class="n">mid</span> <span class="o">=</span> <span class="n">half</span> <span class="o">*</span> <span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span><span class="p">)</span>
+        <span class="n">f_mid</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">fun</span><span class="p">(</span><span class="n">mid</span><span class="p">))</span>
         <span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">f_a</span><span class="p">,</span> <span class="n">f_b</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
             <span class="n">f_mid</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">,</span>
             <span class="k">lambda</span> <span class="n">_</span><span class="p">:</span> <span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">mid</span><span class="p">,</span> <span class="n">f_a</span><span class="p">,</span> <span class="n">f_mid</span><span class="p">),</span>
@@ -545,23 +549,24 @@
         <span class="n">i</span><span class="p">,</span> <span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">f_a</span><span class="p">,</span> <span class="n">f_b</span> <span class="o">=</span> <span class="n">carry</span>
         <span class="k">return</span> <span class="n">jnp</span><span class="o">.</span><span class="n">logical_and</span><span class="p">(</span><span class="n">i</span> <span class="o">&lt;</span> <span class="n">max_iter</span><span class="p">,</span> <span class="n">f_a</span> <span class="o">-</span> <span class="n">f_b</span> <span class="o">&gt;</span> <span class="n">eps</span><span class="p">)</span>
 
-    <span class="n">f_min_delta</span><span class="p">,</span> <span class="n">f_max_delta</span> <span class="o">=</span> <span class="n">fun</span><span class="p">(</span><span class="n">min_delta</span><span class="p">),</span> <span class="n">fun</span><span class="p">(</span><span class="n">max_delta</span><span class="p">)</span>
+    <span class="n">f_min_delta</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">fun</span><span class="p">(</span><span class="n">min_delta</span><span class="p">))</span>
+    <span class="n">f_max_delta</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">fun</span><span class="p">(</span><span class="n">max_delta</span><span class="p">))</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">if_no_opt</span><span class="p">(</span><span class="n">_</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">Array</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">if_no_opt</span><span class="p">(</span><span class="n">_</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">max_delta</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">if_opt</span><span class="p">(</span><span class="n">_</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">Array</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">if_opt</span><span class="p">(</span><span class="n">_</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
         <span class="n">_</span><span class="p">,</span> <span class="n">res_a</span><span class="p">,</span> <span class="n">res_b</span><span class="p">,</span> <span class="n">fun_res_a</span><span class="p">,</span> <span class="n">fun_res_b</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">while_loop</span><span class="p">(</span>
             <span class="n">cond</span><span class="p">,</span> <span class="n">body</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">min_delta</span><span class="p">,</span> <span class="n">max_delta</span><span class="p">,</span> <span class="n">f_min_delta</span><span class="p">,</span> <span class="n">f_max_delta</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">res_a</span>
 
-    <span class="c1"># if the upper end of the interval returns positive already, just return it,</span>
-    <span class="c1"># otherwise search the optimum as long as the start of the interval is positive.</span>
+    <span class="c1"># if the upper end of the interval is non-negative, return it directly;</span>
+    <span class="c1"># otherwise search the optimum as long as the start of the interval is non-negative.</span>
     <span class="k">return</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
-        <span class="n">f_max_delta</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">f_max_delta</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">,</span>
         <span class="n">if_no_opt</span><span class="p">,</span>
-        <span class="k">lambda</span> <span class="n">_</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span><span class="n">f_min_delta</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">if_opt</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">_</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+        <span class="k">lambda</span> <span class="n">_</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span><span class="n">f_min_delta</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">,</span> <span class="n">if_opt</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">_</span><span class="p">:</span> <span class="n">nan</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
         <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span></div>
 

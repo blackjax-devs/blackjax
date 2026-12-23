@@ -24,11 +24,11 @@ Module Contents
 
    Solves for delta by dichotomy.
 
-   If max_delta is such that fun(max_delta) > 0, then we assume that max_delta
+   If max_delta is such that fun(max_delta) >= 0, then we assume that max_delta
    can be used as an increment in the tempering.
 
-   :param fun: The decreasing function to solve, we must have fun(min_delta) > 0,
-               fun(max_delta) < 0
+   :param fun: The decreasing function to solve, we must have fun(min_delta) >= 0,
+               fun(max_delta) <= 0
    :type fun: Callable
    :param min_delta: Starting point of the interval search
    :type min_delta: float
