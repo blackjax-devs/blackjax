@@ -125,6 +125,7 @@ def build_pretune(
     performance_of_chain_measure_factory: Callable = default_measure_factory,
     natural_parameters: list[str] | None = None,
     positive_parameters: list[str] | None = None,
+    batch_size: int = 0,
 ):
     """Implements Buchholz et al https://arxiv.org/pdf/1808.07730 pretuning procedure.
     The goal is to maintain a probability distribution of parameters, in order
@@ -134,6 +135,9 @@ def build_pretune(
     Note that although similar, this strategy is different than inner_kernel_tuning. The latter updates
     the parameters based on the particles and transition information after the SMC step is executed. This
     implementation runs a single MCMC step which gets discarded, to then proceed with the SMC step execution.
+
+    ``batch_size > 0`` runs that step over the particles in sequential batches
+    of that size (``jax.lax.map``) instead of one ``jax.vmap``, to bound memory.
     """
     if natural_parameters is None:
         round_to_integer_fn = lambda x: x
@@ -163,7 +167,12 @@ def build_pretune(
         )
 
         one_step_fn, _ = update_and_take_last(
-            mcmc_init_fn, logposterior, shared_mcmc_step_fn, 1, n_particles
+            mcmc_init_fn,
+            logposterior,
+            shared_mcmc_step_fn,
+            1,
+            n_particles,
+            batch_size,
         )
 
         new_state, info = one_step_fn(
@@ -222,6 +231,7 @@ def build_kernel(
     pretune_fn: Callable,
     num_mcmc_steps: int = 10,
     update_strategy=update_and_take_last,
+    batch_size: int = 0,
     **extra_parameters,
 ) -> Callable:
     """In the context of an SMC sampler (whose step_fn returning state has a .particles attribute), there's an inner
@@ -244,6 +254,8 @@ def build_kernel(
         A callable that initializes the inner kernel
     pretune_fn
         A callable that can update the probability distribution of parameters.
+    batch_size
+        Number of particles processed per sequential batch when batch_size > 0.
     extra_parameters
         Parameters to be used for the creation of the smc_algorithm.
 
@@ -251,7 +263,13 @@ def build_kernel(
     -------
     A ``kernel(rng_key, state, **extra_step_parameters) -> (StateWithParameterOverride, SMCInfo)`` function.
     """
-    delegate = smc_from_mcmc(mcmc_step_fn, mcmc_init_fn, resampling_fn, update_strategy)
+    delegate = smc_from_mcmc(
+        mcmc_step_fn,
+        mcmc_init_fn,
+        resampling_fn,
+        update_strategy,
+        batch_size=batch_size,
+    )
 
     def pretuned_step(
         rng_key: PRNGKey,
@@ -294,6 +312,7 @@ def build_kernel(
             mcmc_parameters=state.parameter_override,
             resampling_fn=resampling_fn,
             num_mcmc_steps=num_mcmc_steps,
+            batch_size=batch_size,
             **extra_parameters,
         ).step
         new_state, info = step_fn(rng_key, state.sampler_state, **extra_step_parameters)
