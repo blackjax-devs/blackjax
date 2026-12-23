@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
+  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -700,9 +700,10 @@
         <span class="c1"># step 1: sample momentum</span>
         <span class="n">momentum</span> <span class="o">=</span> <span class="n">momentum_generator</span><span class="p">(</span><span class="n">key_momentum</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
         <span class="c1"># step 2: get slice (y)</span>
-        <span class="n">logy</span> <span class="o">=</span> <span class="n">logdensity</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">key_uniform</span><span class="p">))</span>
+        <span class="n">dtype</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">result_type</span><span class="p">(</span><span class="n">logdensity</span><span class="p">)</span>
+        <span class="n">logy</span> <span class="o">=</span> <span class="n">logdensity</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">key_uniform</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">))</span>
         <span class="c1"># step 3: get theta (ellipsis move), set inital interval</span>
-        <span class="n">theta</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">key_theta</span><span class="p">)</span>
+        <span class="n">theta</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">key_theta</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
         <span class="n">theta_min</span> <span class="o">=</span> <span class="n">theta</span> <span class="o">-</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">pi</span>
         <span class="n">theta_max</span> <span class="o">=</span> <span class="n">theta</span>
         <span class="c1"># step 4: proposal</span>
@@ -725,7 +726,9 @@
 <span class="sd">            """</span>
             <span class="n">_</span><span class="p">,</span> <span class="n">subiter</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">theta_min</span><span class="p">,</span> <span class="n">theta_max</span><span class="p">,</span> <span class="o">*</span><span class="n">_</span> <span class="o">=</span> <span class="n">vals</span>
             <span class="n">thetak</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">fold_in</span><span class="p">(</span><span class="n">key_slice</span><span class="p">,</span> <span class="n">subiter</span><span class="p">)</span>
-            <span class="n">theta</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">thetak</span><span class="p">,</span> <span class="n">minval</span><span class="o">=</span><span class="n">theta_min</span><span class="p">,</span> <span class="n">maxval</span><span class="o">=</span><span class="n">theta_max</span><span class="p">)</span>
+            <span class="n">theta</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span>
+                <span class="n">thetak</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span> <span class="n">minval</span><span class="o">=</span><span class="n">theta_min</span><span class="p">,</span> <span class="n">maxval</span><span class="o">=</span><span class="n">theta_max</span>
+            <span class="p">)</span>
             <span class="n">p</span><span class="p">,</span> <span class="n">m</span> <span class="o">=</span> <span class="n">ellipsis</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">momentum</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">mean_tree</span><span class="p">)</span>
             <span class="n">logdensity</span> <span class="o">=</span> <span class="n">logdensity_fn</span><span class="p">(</span><span class="n">p</span><span class="p">)</span>
             <span class="n">theta_min</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">theta</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">theta_min</span><span class="p">)</span>

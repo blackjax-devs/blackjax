@@ -56,7 +56,7 @@
     <link rel="prev" title="Use custom gradients" href="howto_custom_gradients.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
+  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -658,7 +658,7 @@ that calls the Numba-compiled gradient via a second <code class="docutils litera
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>HMCState(position=Array(1.2211214, dtype=float32, weak_type=True), logdensity=Array(-2.1428366, dtype=float32), logdensity_grad=Array(-0.5492167, dtype=float32))
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>HMCState(position=Array(-0.64411056, dtype=float32, weak_type=True), logdensity=Array(-1.7798908, dtype=float32), logdensity_grad=Array(0.2529448, dtype=float32))
 </pre></div>
 </div>
 </div>
@@ -675,8 +675,8 @@ Python (and Numba) on every call. Let’s see the overhead:</p>
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 382 ms, sys: 0 ns, total: 382 ms
-Wall time: 382 ms
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 519 ms, sys: 0 ns, total: 519 ms
+Wall time: 519 ms
 </pre></div>
 </div>
 </div>
@@ -690,8 +690,8 @@ Wall time: 382 ms
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 6.62 s, sys: 198 ms, total: 6.81 s
-Wall time: 6.79 s
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 8.03 s, sys: 222 ms, total: 8.25 s
+Wall time: 8.21 s
 </pre></div>
 </div>
 </div>

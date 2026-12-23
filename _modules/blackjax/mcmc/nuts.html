@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
+  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -789,8 +789,10 @@
             <span class="n">initial_state</span><span class="p">,</span> <span class="n">max_num_expansions</span>
         <span class="p">)</span>
         <span class="n">initial_energy</span> <span class="o">=</span> <span class="n">_compute_energy</span><span class="p">(</span><span class="n">initial_state</span><span class="p">)</span>  <span class="c1"># H0 of the HMC step</span>
+        <span class="c1"># The weight takes the energy's dtype: a Python ``0.0`` is float64 under</span>
+        <span class="c1"># x64 and breaks the ``cond`` in ``expand_once`` for a float32 chain.</span>
         <span class="n">initial_proposal</span> <span class="o">=</span> <span class="n">proposal</span><span class="o">.</span><span class="n">Proposal</span><span class="p">(</span>
-            <span class="n">initial_state</span><span class="p">,</span> <span class="n">initial_energy</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span>
+            <span class="n">initial_state</span><span class="p">,</span> <span class="n">initial_energy</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">initial_energy</span><span class="p">),</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span>
         <span class="p">)</span>
         <span class="n">initial_trajectory</span> <span class="o">=</span> <span class="n">trajectory</span><span class="o">.</span><span class="n">Trajectory</span><span class="p">(</span>
             <span class="n">initial_state</span><span class="p">,</span>

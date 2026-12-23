@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
+  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -648,11 +648,12 @@
 <span class="sd">    endpoints, the number of expansions, and the acceptance test.</span>
 <span class="sd">    """</span>
     <span class="n">u_key</span><span class="p">,</span> <span class="n">jk_key</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">rng_key</span><span class="p">)</span>
-    <span class="n">u</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">u_key</span><span class="p">)</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">result_type</span><span class="p">(</span><span class="nb">float</span><span class="p">,</span> <span class="n">width</span><span class="p">)</span>
+    <span class="n">u</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">u_key</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
     <span class="n">left</span> <span class="o">=</span> <span class="o">-</span><span class="n">width</span> <span class="o">*</span> <span class="n">u</span>
     <span class="n">right</span> <span class="o">=</span> <span class="n">left</span> <span class="o">+</span> <span class="n">width</span>
 
-    <span class="n">v</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">jk_key</span><span class="p">)</span>
+    <span class="n">v</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">jk_key</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
     <span class="n">j</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="n">max_expansions</span> <span class="o">*</span> <span class="n">v</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>
     <span class="n">k</span> <span class="o">=</span> <span class="p">(</span><span class="n">max_expansions</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">-</span> <span class="n">j</span>
 
@@ -707,21 +708,21 @@
 <span class="sd">    endpoints, the number of expansions, and the acceptance test.</span>
 <span class="sd">    """</span>
     <span class="n">key1</span><span class="p">,</span> <span class="n">key2</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">rng_key</span><span class="p">)</span>
-    <span class="n">initial_left</span> <span class="o">=</span> <span class="o">-</span><span class="n">width</span> <span class="o">*</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">key1</span><span class="p">)</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">result_type</span><span class="p">(</span><span class="nb">float</span><span class="p">,</span> <span class="n">width</span><span class="p">)</span>
+    <span class="n">initial_left</span> <span class="o">=</span> <span class="o">-</span><span class="n">width</span> <span class="o">*</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">key1</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
     <span class="n">initial_right</span> <span class="o">=</span> <span class="n">initial_left</span> <span class="o">+</span> <span class="n">width</span>
 
     <span class="n">k</span> <span class="o">=</span> <span class="n">max_expansions</span> <span class="o">+</span> <span class="mi">1</span>
     <span class="n">left_expands</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">bernoulli</span><span class="p">(</span><span class="n">key2</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="p">(</span><span class="n">k</span><span class="p">,))</span>
-    <span class="n">right_expands</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">left_expands</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>
-    <span class="n">step_widths</span> <span class="o">=</span> <span class="n">width</span> <span class="o">*</span> <span class="p">(</span><span class="mf">2.0</span> <span class="o">**</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">k</span><span class="p">))</span>
+    <span class="n">step_widths</span> <span class="o">=</span> <span class="n">width</span> <span class="o">*</span> <span class="p">(</span><span class="mf">2.0</span> <span class="o">**</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">))</span>
 
     <span class="c1"># Exclusive cumsum: level j reflects expansions at steps 0..j-1; index 0 is</span>
     <span class="c1"># the initial (un-doubled) interval.</span>
     <span class="n">left_inc</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">(</span>
-        <span class="p">[</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">step_widths</span> <span class="o">*</span> <span class="n">left_expands</span><span class="p">)[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]]</span>
+        <span class="p">[</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">left_expands</span><span class="p">,</span> <span class="n">step_widths</span><span class="p">,</span> <span class="mi">0</span><span class="p">))[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]]</span>
     <span class="p">)</span>
     <span class="n">right_inc</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">(</span>
-        <span class="p">[</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">step_widths</span> <span class="o">*</span> <span class="n">right_expands</span><span class="p">)[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]]</span>
+        <span class="p">[</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">dtype</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">left_expands</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">step_widths</span><span class="p">))[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]]</span>
     <span class="p">)</span>
     <span class="n">lefts</span> <span class="o">=</span> <span class="n">initial_left</span> <span class="o">-</span> <span class="n">left_inc</span>
     <span class="n">rights</span> <span class="o">=</span> <span class="n">initial_right</span> <span class="o">+</span> <span class="n">right_inc</span>
@@ -793,7 +794,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">body</span><span class="p">(</span><span class="n">carry</span><span class="p">):</span>
         <span class="n">_</span><span class="p">,</span> <span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">carry</span>
         <span class="n">key</span><span class="p">,</span> <span class="n">subkey</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-        <span class="n">t</span> <span class="o">=</span> <span class="n">left</span> <span class="o">+</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">subkey</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="n">right</span> <span class="o">-</span> <span class="n">left</span><span class="p">)</span>
+        <span class="n">t</span> <span class="o">=</span> <span class="n">left</span> <span class="o">+</span> <span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">subkey</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">left</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="n">right</span> <span class="o">-</span> <span class="n">left</span><span class="p">)</span>
         <span class="n">candidate</span><span class="p">,</span> <span class="n">is_valid</span> <span class="o">=</span> <span class="n">slice_fn</span><span class="p">(</span><span class="n">t</span><span class="p">)</span>
         <span class="n">found</span> <span class="o">=</span> <span class="p">(</span><span class="n">candidate</span><span class="o">.</span><span class="n">logdensity</span> <span class="o">&gt;=</span> <span class="n">level</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">is_valid</span> <span class="o">&amp;</span> <span class="n">accept_fn</span><span class="p">(</span><span class="n">t</span><span class="p">)</span>
         <span class="n">left</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">t</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">t</span><span class="p">,</span> <span class="n">left</span><span class="p">)</span>
@@ -804,7 +805,7 @@
         <span class="k">return</span> <span class="n">t</span><span class="p">,</span> <span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">n</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">found</span>
 
     <span class="n">init</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="mf">0.0</span><span class="p">,</span>
+        <span class="n">jnp</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">left</span><span class="p">),</span>
         <span class="n">left</span><span class="p">,</span>
         <span class="n">right</span><span class="p">,</span>
         <span class="n">rng_key</span><span class="p">,</span>
@@ -831,7 +832,10 @@
 <span class="sd">    ``t``.</span>
 <span class="sd">    """</span>
     <span class="n">level_key</span><span class="p">,</span> <span class="n">interval_key</span><span class="p">,</span> <span class="n">shrink_key</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
-    <span class="n">level</span> <span class="o">=</span> <span class="n">current_state</span><span class="o">.</span><span class="n">logdensity</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">level_key</span><span class="p">))</span>
+    <span class="c1"># Everything along the slice is drawn in the chain's own dtype: JAX's</span>
+    <span class="c1"># default float is float64 under x64 and would widen a float32 chain.</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">result_type</span><span class="p">(</span><span class="n">current_state</span><span class="o">.</span><span class="n">logdensity</span><span class="p">)</span>
+    <span class="n">level</span> <span class="o">=</span> <span class="n">current_state</span><span class="o">.</span><span class="n">logdensity</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">random</span><span class="o">.</span><span class="n">uniform</span><span class="p">(</span><span class="n">level_key</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">))</span>
 
     <span class="c1"># ``slice_fn(t) -&gt; (state, is_valid)`` is the slice function: it builds the</span>
     <span class="c1"># candidate state at coordinate ``t`` (computing whatever it records) and</span>
@@ -844,7 +848,7 @@
     <span class="c1"># ``interval`` is a pluggable procedure (doubling / stepping_out) that</span>
     <span class="c1"># returns the bracket and its own acceptance test, so there is no name match.</span>
     <span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">,</span> <span class="n">num_expansions</span><span class="p">,</span> <span class="n">accept_fn</span> <span class="o">=</span> <span class="n">interval</span><span class="p">(</span>
-        <span class="n">interval_key</span><span class="p">,</span> <span class="n">in_slice</span><span class="p">,</span> <span class="n">width</span><span class="p">,</span> <span class="n">max_expansions</span>
+        <span class="n">interval_key</span><span class="p">,</span> <span class="n">in_slice</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">width</span><span class="p">,</span> <span class="n">dtype</span><span class="p">),</span> <span class="n">max_expansions</span>
     <span class="p">)</span>
 
     <span class="n">new_state</span><span class="p">,</span> <span class="n">num_shrink</span><span class="p">,</span> <span class="n">is_accepted</span> <span class="o">=</span> <span class="n">_shrink</span><span class="p">(</span>
@@ -1001,7 +1005,9 @@
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">SliceState</span><span class="p">,</span> <span class="n">SliceInfo</span><span class="p">]:</span>
         <span class="n">flat0</span><span class="p">,</span> <span class="n">unravel_fn</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">flatten_util</span><span class="o">.</span><span class="n">ravel_pytree</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
         <span class="n">d</span> <span class="o">=</span> <span class="n">flat0</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="n">widths</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">broadcast_to</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">initial_widths</span><span class="p">,</span> <span class="nb">float</span><span class="p">)</span><span class="o">.</span><span class="n">ravel</span><span class="p">(),</span> <span class="p">(</span><span class="n">d</span><span class="p">,))</span>
+        <span class="n">widths</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">broadcast_to</span><span class="p">(</span>
+            <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">initial_widths</span><span class="p">,</span> <span class="n">flat0</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">ravel</span><span class="p">(),</span> <span class="p">(</span><span class="n">d</span><span class="p">,)</span>
+        <span class="p">)</span>
 
         <span class="n">order_key</span><span class="p">,</span> <span class="n">scan_key</span> <span class="o">=</span> <span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">rng_key</span><span class="p">)</span>
         <span class="c1"># ``coordinate_order`` is the choice function ``(rng_key, d) -&gt; indices``</span>

@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gc912e4d8e" />
+  <meta name="docsearch:version" content="0.1.dev1+gbab60f1c7" />
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -1261,7 +1261,7 @@
 
     <span class="c1"># Profile log-likelihood weights.</span>
     <span class="n">len_scale</span> <span class="o">=</span> <span class="n">n</span> <span class="o">*</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="o">-</span><span class="n">b</span> <span class="o">/</span> <span class="n">k_ary</span><span class="p">)</span> <span class="o">-</span> <span class="n">k_ary</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span>
-    <span class="n">w</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">len_scale</span> <span class="o">-</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">logsumexp</span><span class="p">(</span><span class="n">len_scale</span><span class="p">))</span>
+    <span class="n">w</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">softmax</span><span class="p">(</span><span class="n">len_scale</span><span class="p">)</span>
 
     <span class="c1"># Posterior mean of b, then derive k and sigma.</span>
     <span class="n">b_post</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">b</span> <span class="o">*</span> <span class="n">w</span><span class="p">)</span>
