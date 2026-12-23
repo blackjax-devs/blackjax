@@ -392,6 +392,70 @@ class CSGLDKernelTest(BlackJAXTest):
         )
         # energy_pdf should still be approximately non-negative
         assert jnp.all(new_state.energy_pdf >= 0)
+    def test_zero_energy_pdf_entries_stay_finite(self):
+        """Underflowed zero entries in energy_pdf must not produce inf/NaN."""
+        position = jnp.array([2.0])
+        grad_estimator = lambda position, minibatch: -position
+        key = self.next_key()
+        kernel = csgld.build_kernel(4, self.energy_gap)
+
+        # Adjacent bin underflowed to zero with zeta=1
+        energy_pdf = jnp.array([0.0, 0.0, 0.0, 1.0], dtype=jnp.float32)
+        new_state = kernel(
+            key,
+            csgld.ContourSGLDState(position, energy_pdf, 3),
+            self._make_logdensity_estimator(),
+            grad_estimator,
+            MINIBATCH,
+            0.01,
+            step_size_stoch=1e-2,
+            zeta=1.0,
+        )
+        self.assertTrue(bool(jnp.all(jnp.isfinite(new_state.position))))
+        self.assertTrue(bool(jnp.all(jnp.isfinite(new_state.energy_pdf))))
+        self.assertTrue(bool(jnp.all(new_state.energy_pdf > 0)))
+
+        # Both bins zero with zeta=0 must still match SGLD exactly
+        expected = sgld.build_kernel()(key, position, grad_estimator, MINIBATCH, 0.01)
+        zero_both_pdf = jnp.array([0.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
+        new_state_z0 = kernel(
+            key,
+            csgld.ContourSGLDState(position, zero_both_pdf, 3),
+            self._make_logdensity_estimator(),
+            grad_estimator,
+            MINIBATCH,
+            0.01,
+            step_size_stoch=1e-2,
+            zeta=0.0,
+        )
+        np.testing.assert_allclose(new_state_z0.position, expected, rtol=1e-6)
+
+    def test_rarely_visited_bin_underflow_stays_finite(self):
+        """Long chain where rarely visited bins decay past float32 underflow stays finite."""
+        logdensity = lambda x, _: -0.5 * jnp.sum(x**2)
+        gradient = lambda x, _: -x
+        kernel = csgld.build_kernel(num_partitions=50, energy_gap=0.25)
+
+        for zeta in (1.0, 0.0):
+            state = csgld.init(jnp.zeros(1, dtype=jnp.float32), 50)
+            keys = jax.random.split(jax.random.key(3), 5000)
+
+            def step(carry, key):
+                carry = kernel(
+                    key,
+                    carry,
+                    logdensity,
+                    gradient,
+                    0.0,
+                    1e-2,
+                    step_size_stoch=0.5,
+                    zeta=zeta,
+                )
+                return carry, carry.position[0]
+
+            final_state, xs = jax.lax.scan(step, state, keys)
+            self.assertTrue(bool(jnp.all(jnp.isfinite(xs))))
+            self.assertTrue(bool(jnp.all(final_state.energy_pdf > 0)))
 
     def test_lowest_bin_reduces_to_sgld(self):
         """In bin 1 the gradient multiplier is 1, whatever ``energy_pdf[0]``."""
