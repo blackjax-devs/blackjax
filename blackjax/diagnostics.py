@@ -720,7 +720,7 @@ def pareto_khat(x: ArrayLike, tail: str = "both", tail_frac: float = 0.10) -> Ar
     """
     if tail not in ("upper", "lower", "both"):
         raise ValueError(f"tail must be 'upper', 'lower', or 'both', got {tail!r}.")
-        
+
     x_flat = jnp.asarray(x).ravel()
     n = x_flat.shape[0]
     tail_size = max(int(tail_frac * n), 5)
