@@ -142,7 +142,10 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
             1.0
             + zeta
             * temperature
-            * (jnp.log(jnp.maximum(energy_pdf[idx], min_pdf)) - jnp.log(jnp.maximum(energy_pdf[previous_idx], min_pdf)))
+            * (
+                jnp.log(jnp.maximum(energy_pdf[idx], min_pdf))
+                - jnp.log(jnp.maximum(energy_pdf[previous_idx], min_pdf))
+            )
             / energy_gap
         )
 
@@ -168,7 +171,9 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         energy_pdf_update = -energy_pdf
         energy_pdf_update = energy_pdf_update.at[idx].set(energy_pdf_update[idx] + 1)
         energy_pdf = jax.tree.map(
-            lambda e: jnp.maximum(e + step_size_stoch * energy_pdf[idx] * energy_pdf_update, min_pdf),
+            lambda e: jnp.maximum(
+                e + step_size_stoch * energy_pdf[idx] * energy_pdf_update, min_pdf
+            ),
             energy_pdf,
         )
 
