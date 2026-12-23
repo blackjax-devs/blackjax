@@ -1145,6 +1145,38 @@ class ParetoKhatTest(chex.TestCase):
             f"pareto_khat for Cauchy heavy tail expected >0.3 got {got_k}"
         )
 
+    def test_tied_tail_values_do_not_return_nan(self):
+        # When >= 25% of tail exceedances are zero (e.g. tied/clamped draws),
+        # _gpdfit must not divide by zero and return NaN.
+        x = jnp.array([0.0] * 85 + [1.0] * 9 + [2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+        k_eager = float(diagnostics.pareto_khat(x, tail="upper"))
+        k_jit = float(
+            jax.jit(diagnostics.pareto_khat, static_argnames=("tail",))(x, tail="upper")
+        )
+        assert np.isfinite(k_eager), f"expected finite k̂, got {k_eager}"
+        np.testing.assert_allclose(k_jit, k_eager, rtol=1e-6)
+
+    def test_psis_weights_tied_tail_does_not_return_nan(self):
+        # Tied log-ratios at the tail threshold produce zero lower-quartile
+        # exceedances; psis_weights must stay finite and properly normalized.
+        lw = jnp.concatenate(
+            [jnp.zeros(75), jnp.ones(15) * 1.0, jnp.linspace(1.1, 3.0, 10)]
+        )
+        log_w, k = diagnostics.psis_weights(lw)
+        assert np.isfinite(float(k)), f"expected finite pareto_k, got {k}"
+        assert bool(jnp.all(jnp.isfinite(log_w)))
+        np.testing.assert_allclose(float(jnp.sum(jnp.exp(log_w))), 1.0, rtol=1e-5)
+
+    def test_invalid_tail_raises_value_error(self):
+        x = jax.random.normal(self.rng, shape=(100,))
+        with pytest.raises(ValueError, match="tail"):
+            diagnostics.pareto_khat(x, tail="top")
+
+    def test_small_sample_returns_inf(self):
+        # Fewer than 6 samples cannot form a 5-sample tail plus threshold.
+        k = float(diagnostics.pareto_khat(jnp.arange(5.0)))
+        assert np.isinf(k), f"expected inf for n=5, got {k}"
+
 
 def _build_is_divergent(chain_specs, n_draws):
     """Build a ``(n_chains, n_draws)`` bool array from ``(total,

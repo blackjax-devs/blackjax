@@ -802,6 +802,66 @@ class NestedSamplingStatisticalTest(chex.TestCase):
                 f"num_live={num_live}, num_delete={num_delete}",
             )
 
+    @parameterized.parameters((1,), (30,), (100,))
+    def test_evidence_integrator_plateau(self, num_delete):
+        """Tied likelihoods: 60% of the prior has zero likelihood and the rest has
+        three levels. Replacements are drawn exactly, so at every step the evidence
+        must match the analytic value and the prior volume the finalised run."""
+        num_live, num_steps, num_runs = 100, 100 // num_delete + 2, 200
+        lower_edges = jnp.array([0.0, 0.6, 0.75, 0.9])
+        levels = jnp.array([-jnp.inf, 0.0, 1.0, 2.0])
+        log_evidence = jnp.log(0.15 + 0.15 * jnp.exp(1.0) + 0.1 * jnp.exp(2.0))
+
+        def make_particles(u, birth):
+            loglikelihood = levels[jnp.searchsorted(lower_edges, u, side="right") - 1]
+            return base.StateWithLogLikelihood(
+                u, jnp.zeros_like(u), loglikelihood, jnp.broadcast_to(birth, u.shape)
+            )
+
+        def run(rng_key):
+            init_key, rng_key = jax.random.split(rng_key)
+            live = make_particles(jax.random.uniform(init_key, (num_live,)), jnp.nan)
+
+            def step(carry, rng_key):
+                live, integ = carry
+                dead_idx, _ = base.delete_fn(base.NSState(live), num_delete)
+                dead = jax.tree.map(lambda x: x[dead_idx], live)
+                contour = dead.loglikelihood[-1]
+                # uniform draws from the part of the prior above the contour
+                floor = lower_edges[jnp.searchsorted(levels, contour, side="right")]
+                u = floor + (1 - floor) * jax.random.uniform(rng_key, (num_delete,))
+                live = jax.tree.map(
+                    lambda x, y: x.at[dead_idx].set(y), live, make_particles(u, contour)
+                )
+                integ = integrator.update_integrator(integ, live, dead)
+                total = jnp.logaddexp(integ.logZ, integ.logZ_live)
+                return (live, integ), (dead, total, integ.logX)
+
+            keys = jax.random.split(rng_key, num_steps)
+            return jax.lax.scan(step, (live, integrator.init_integrator(live)), keys)
+
+        keys = jax.random.split(jax.random.key(0), num_runs)
+        (live, _), (dead, log_totals, logX) = jax.jit(jax.vmap(run))(keys)
+
+        standard_error = log_totals.std(axis=0) / jnp.sqrt(num_runs)
+        error = jnp.abs(log_totals.mean(axis=0) - log_evidence)
+        self.assertTrue(jnp.all(error < 5 * standard_error + 0.01))
+
+        # Same live counts as the post-processing of the finalised run
+        dead = jax.tree.map(lambda x: x[0].reshape(-1), dead)
+        live = jax.tree.map(lambda x: x[0], live)
+        final = utils.finalise(
+            base.NSState(live), [base.NSInfo(dead, None)], update_info=False
+        )
+        num_dead_at_zero = int(jnp.sum(dead.loglikelihood == -jnp.inf))
+        num_live_post = utils.compute_num_live(final)[:num_dead_at_zero]
+        step_in_plateau = num_dead_at_zero // num_delete
+        chex.assert_trees_all_close(
+            logX[0, step_in_plateau - 1] if step_in_plateau else 0.0,
+            -jnp.sum(1.0 / num_live_post[: step_in_plateau * num_delete]),
+            rtol=1e-5,
+        )
+
     def test_reject_constrained_step_rw_evidence(self):
         """End-to-end: NS with a generic random-walk inner kernel (wrapped via
         from_mcmc.reject_constrained_step) recovers the analytic evidence of a 2D

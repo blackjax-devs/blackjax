@@ -133,12 +133,15 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
 
         position, energy_pdf, idx = state
 
-        # Update the position using the overdamped Langevin diffusion
+        # Update the position using the overdamped Langevin diffusion.
+        # The bins are numbered from 1, so `energy_pdf[0]` belongs to no bin, never
+        # increases and must not be read. Deng et al. (2020) set theta(0) = theta(1).
+        previous_idx = jnp.maximum(idx - 1, 1)
         gradient_multiplier = (
             1.0
             + zeta
             * temperature
-            * (jnp.log(energy_pdf[idx]) - jnp.log(energy_pdf[idx - 1]))
+            * (jnp.log(energy_pdf[idx]) - jnp.log(energy_pdf[previous_idx]))
             / energy_gap
         )
 

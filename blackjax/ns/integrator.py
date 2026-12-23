@@ -17,6 +17,12 @@ This module provides utilities for tracking the evidence integral during
 a Nested Sampling run. The NSIntegrator accumulates statistics as the algorithm
 compresses the prior volume, computing the marginal likelihood (evidence),
 the running prior-volume estimate, and the live-point evidence contribution.
+
+References
+----------
+.. [1] Fowlie, A., Handley, W., & Su, L. (2021). "Nested sampling with plateaus."
+       Monthly Notices of the Royal Astronomical Society, 503(1), 1199-1205.
+       https://doi.org/10.1093/mnras/stab590
 """
 
 from typing import NamedTuple
@@ -98,14 +104,29 @@ def update_integrator(
         The updated integrator. logX is the prior volume after all num_deleted
         deletions, logZ is the accumulated log evidence, and logZ_live is the
         log evidence contribution from the remaining live points.
+
+    Notes
+    -----
+    Several live points can share one likelihood value, e.g. when part of the
+    prior has zero likelihood. Replacements are drawn strictly above that value,
+    so they do not count as live until the whole plateau is deleted [1]_. This is
+    the same live count as :func:`~blackjax.ns.utils.compute_num_live`.
     """
     loglikelihood = particle_state.loglikelihood
     dead_loglikelihood = dead_particles.loglikelihood
 
-    num_particles = len(loglikelihood)
     num_deleted = len(dead_loglikelihood)
     ll_dtype = loglikelihood.dtype
-    num_live = jnp.arange(num_particles, num_particles - num_deleted, -1)
+    # A particle is live at a death contour if it was born strictly below it; NaN
+    # marks a draw from the full prior and sorts last, so it is always below.
+    births = jnp.concatenate(
+        [dead_particles.loglikelihood_birth, particle_state.loglikelihood_birth]
+    )
+    num_not_born = jnp.searchsorted(
+        jnp.sort(-births), -dead_loglikelihood, side="right"
+    )
+    num_live = len(births) - num_not_born - jnp.arange(num_deleted)
+    num_live = jnp.maximum(num_live, 1)
     delta_logX = -1.0 / num_live.astype(ll_dtype)
     logX = integrator.logX + jnp.cumsum(delta_logX)  # X_i, volume after deleting i
     # Anchor each likelihood shell on the PRE-deletion volume X_{i-1}: shell i is
@@ -118,11 +139,17 @@ def update_integrator(
 
     delta_logZ = logsumexp(log_delta_Z)
     logZ = jnp.logaddexp(integrator.logZ, delta_logZ)
-    logZ_live = _logmeanexp(loglikelihood) + logX[-1]
+
+    # While a plateau is only partly deleted, the replacements miss the rest of it:
+    # only the older live points still sample the remaining volume.
+    contour = jnp.max(dead_loglikelihood)
+    is_older = ~(particle_state.loglikelihood_birth >= contour)
+    in_plateau = jnp.any(is_older & (loglikelihood == contour))
+    logZ_live = _logmeanexp(loglikelihood, is_older | ~in_plateau) + logX[-1]
     return NSIntegrator(logX[-1], logZ, logZ_live)
 
 
-def _logmeanexp(x: Array) -> Array:
+def _logmeanexp(x: Array, where: Array | None = None) -> Array:
     """Compute log(mean(exp(x))) in a numerically stable way."""
-    n = jnp.array(x.shape[0])
-    return logsumexp(x) - jnp.log(n)
+    n = jnp.array(x.shape[0]) if where is None else jnp.sum(where)
+    return logsumexp(x, where=where) - jnp.log(n).astype(x.dtype)
