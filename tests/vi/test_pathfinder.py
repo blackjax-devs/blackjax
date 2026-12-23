@@ -126,6 +126,34 @@ class PathfinderApproximateTest(BlackJAXTest):
         )
         self.assertEqual(info.path.elbo.shape, (maxiter + 1,))
 
+    def test_last_iterate_can_be_selected(self):
+        """The last L-BFGS iterate competes with the rest of the path."""
+        scale = jnp.array([1.0, 0.3])
+
+        def logdensity(x):
+            return jnp.sum(jax.scipy.stats.norm.logpdf(x, scale=scale))
+
+        initial_position = jnp.array([2.0, 1.5])
+        for maxiter in (1, 2, 3):
+            state, info = approximate(
+                self.next_key(), logdensity, initial_position, maxiter=maxiter
+            )
+            elbo = info.path.elbo
+            assert jnp.all(jnp.isfinite(elbo))
+            self.assertEqual(int(jnp.argmax(elbo)), maxiter)
+            np.testing.assert_array_equal(state.position, info.path.position[-1])
+
+    def test_entries_after_convergence_are_ignored(self):
+        """The padding after the last iterate has an ELBO of minus infinity."""
+        maxiter = 20
+        _, info = approximate(
+            self.next_key(), std_normal_logdensity, jnp.ones(2), maxiter=maxiter
+        )
+        num_valid = int(jnp.sum(jnp.isfinite(info.path.elbo)))
+        assert 1 < num_valid < maxiter
+        assert jnp.all(jnp.isfinite(info.path.elbo[:num_valid]))
+        assert jnp.all(info.path.elbo[num_valid:] == -jnp.inf)
+
     def test_pytree_position(self):
         """approximate works with PyTree initial positions."""
         initial_position = {"w": jnp.zeros(2), "b": jnp.zeros(1)}
