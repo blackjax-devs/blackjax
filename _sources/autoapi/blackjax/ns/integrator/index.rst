@@ -12,6 +12,12 @@ blackjax.ns.integrator
    compresses the prior volume, computing the marginal likelihood (evidence),
    the running prior-volume estimate, and the live-point evidence contribution.
 
+   .. rubric:: References
+
+   .. [1] Fowlie, A., Handley, W., & Su, L. (2021). "Nested sampling with plateaus."
+          Monthly Notices of the Royal Astronomical Society, 503(1), 1199-1205.
+          https://doi.org/10.1093/mnras/stab590
+
 
 
 Classes
@@ -93,5 +99,12 @@ Module Contents
              deletions, logZ is the accumulated log evidence, and logZ_live is the
              log evidence contribution from the remaining live points.
    :rtype: NSIntegrator
+
+   .. rubric:: Notes
+
+   Several live points can share one likelihood value, e.g. when part of the
+   prior has zero likelihood. Replacements are drawn strictly above that value,
+   so they do not count as live until the whole plateau is deleted [1]_. This is
+   the same live count as :func:`~blackjax.ns.utils.compute_num_live`.
 
 

@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.ns.from_mcmc" href="../from_mcmc/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gbceb39e63" />
+  <meta name="docsearch:version" content="0.1.dev1+gb14dc0d20" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -478,8 +478,8 @@
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ns.integrator.NSIntegrator.logZ"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ns.integrator.NSIntegrator.logZ_live"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ_live</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id0"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logX</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id1"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id2"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ_live</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id2"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id3"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ_live</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ns.integrator.init_integrator"><code class="docutils literal notranslate"><span class="pre">init_integrator()</span></code></a></li>
@@ -504,6 +504,15 @@
 a Nested Sampling run. The NSIntegrator accumulates statistics as the algorithm
 compresses the prior volume, computing the marginal likelihood (evidence),
 the running prior-volume estimate, and the live-point evidence contribution.</p>
+<p class="rubric">References</p>
+<aside class="footnote-list brackets">
+<aside class="footnote brackets" id="id1" role="doc-footnote">
+<span class="label"><span class="fn-bracket">[</span><a role="doc-backlink" href="#id4">1</a><span class="fn-bracket">]</span></span>
+<p>Fowlie, A., Handley, W., &amp; Su, L. (2021). “Nested sampling with plateaus.”
+Monthly Notices of the Royal Astronomical Society, 503(1), 1199-1205.
+<a class="reference external" href="https://doi.org/10.1093/mnras/stab590">https://doi.org/10.1093/mnras/stab590</a></p>
+</aside>
+</aside>
 <section id="classes">
 <h2>Classes<a class="headerlink" href="#classes" title="Link to this heading">#</a></h2>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
@@ -563,13 +572,13 @@ can be reconstructed from the dead particle history.</p>
 <dd></dd></dl>
 
 <dl class="py attribute">
-<dt class="sig sig-object py" id="id1">
-<span class="sig-name descname"><span class="pre">logZ</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/ns/integrator.html#NSIntegrator.logZ"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id1" title="Link to this definition">#</a></dt>
+<dt class="sig sig-object py" id="id2">
+<span class="sig-name descname"><span class="pre">logZ</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/ns/integrator.html#NSIntegrator.logZ"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id2" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
-<dt class="sig sig-object py" id="id2">
-<span class="sig-name descname"><span class="pre">logZ_live</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/ns/integrator.html#NSIntegrator.logZ_live"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id2" title="Link to this definition">#</a></dt>
+<dt class="sig sig-object py" id="id3">
+<span class="sig-name descname"><span class="pre">logZ_live</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/ns/integrator.html#NSIntegrator.logZ_live"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id3" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -613,6 +622,11 @@ log evidence contribution from the remaining live points.</p>
 <dd class="field-odd"><p><a class="reference internal" href="#blackjax.ns.integrator.NSIntegrator" title="blackjax.ns.integrator.NSIntegrator">NSIntegrator</a></p>
 </dd>
 </dl>
+<p class="rubric">Notes</p>
+<p>Several live points can share one likelihood value, e.g. when part of the
+prior has zero likelihood. Replacements are drawn strictly above that value,
+so they do not count as live until the whole plateau is deleted <a class="footnote-reference brackets" href="#id1" id="id4" role="doc-noteref"><span class="fn-bracket">[</span>1<span class="fn-bracket">]</span></a>. This is
+the same live count as <a class="reference internal" href="../utils/index.html#blackjax.ns.utils.compute_num_live" title="blackjax.ns.utils.compute_num_live"><code class="xref py py-func docutils literal notranslate"><span class="pre">compute_num_live()</span></code></a>.</p>
 </dd></dl>
 
 </section>
@@ -673,8 +687,8 @@ log evidence contribution from the remaining live points.</p>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ns.integrator.NSIntegrator.logZ"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ns.integrator.NSIntegrator.logZ_live"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ_live</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id0"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logX</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id1"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id2"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ_live</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id2"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id3"><code class="docutils literal notranslate"><span class="pre">NSIntegrator.logZ_live</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ns.integrator.init_integrator"><code class="docutils literal notranslate"><span class="pre">init_integrator()</span></code></a></li>
