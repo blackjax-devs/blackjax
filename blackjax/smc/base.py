@@ -168,9 +168,10 @@ def step(
     particles, update_info = update_fn(keys, particles, state.update_parameters)
 
     log_weights = weight_fn(particles)
-    logsum_weights = logsumexp(log_weights)
-    normalizing_constant = logsum_weights - jnp.log(num_particles)
-    weights = jnp.exp(log_weights - logsum_weights)
+    # ``softmax``, not ``exp(log_weights - logsumexp(log_weights))``: a large
+    # log likelihood rounds the log-sum correction away in that difference.
+    weights = jax.nn.softmax(log_weights)
+    normalizing_constant = logsumexp(log_weights) - jnp.log(num_particles)
 
     return SMCState(particles, weights, state.update_parameters), SMCInfo(
         resampling_idx, normalizing_constant, update_info
