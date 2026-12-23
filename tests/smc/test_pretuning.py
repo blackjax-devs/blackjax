@@ -376,6 +376,53 @@ class PretuningSMCTest(SMCLinearRegressionTestCase):
             f"{result_state.parameter_override['num_integration_steps']}"
         )
 
+    def test_batch_size_does_not_change_the_step(self):
+        """Batching the particles bounds memory; it must not change the result."""
+        init_particles, logprior_fn, loglikelihood_fn = (
+            self.particles_prior_loglikelihood()
+        )
+        num_particles = 100
+
+        def one_step(batch_size):
+            pretune = build_pretune(
+                blackjax.hmc.init,
+                blackjax.hmc.build_kernel(),
+                alpha=1,
+                n_particles=num_particles,
+                sigma_parameters={"step_size": 0.01},
+                positive_parameters=["step_size"],
+                batch_size=batch_size,
+            )
+            kernel = blackjax.smc.pretuning.build_kernel(
+                blackjax.tempered_smc,
+                logprior_fn,
+                loglikelihood_fn,
+                blackjax.hmc.build_kernel(),
+                blackjax.hmc.init,
+                resampling.systematic,
+                num_mcmc_steps=3,
+                pretune_fn=pretune,
+                batch_size=batch_size,
+            )
+            initial_parameters = dict(
+                inverse_mass_matrix=extend_params(jnp.eye(2)),
+                step_size=jnp.full(num_particles, 0.05),
+                num_integration_steps=jnp.full(num_particles, 5),
+            )
+            state = init(blackjax.tempered_smc.init, init_particles, initial_parameters)
+            new_state, _ = kernel(jax.random.key(0), state, tempering_param=0.5)
+            return new_state
+
+        expected = one_step(0)
+        # 7 does not divide 100, so the remainder batch is exercised too.
+        batched = one_step(7)
+        chex.assert_trees_all_close(
+            batched.sampler_state.particles, expected.sampler_state.particles, rtol=1e-5
+        )
+        chex.assert_trees_all_close(
+            batched.parameter_override, expected.parameter_override, rtol=1e-5
+        )
+
 
 if __name__ == "__main__":
     absltest.main()

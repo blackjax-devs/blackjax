@@ -135,6 +135,9 @@ def build_pretune(
     Note that although similar, this strategy is different than inner_kernel_tuning. The latter updates
     the parameters based on the particles and transition information after the SMC step is executed. This
     implementation runs a single MCMC step which gets discarded, to then proceed with the SMC step execution.
+
+    ``batch_size > 0`` runs that step over the particles in sequential batches
+    of that size (``jax.lax.map``) instead of one ``jax.vmap``, to bound memory.
     """
     if natural_parameters is None:
         round_to_integer_fn = lambda x: x
@@ -260,7 +263,13 @@ def build_kernel(
     -------
     A ``kernel(rng_key, state, **extra_step_parameters) -> (StateWithParameterOverride, SMCInfo)`` function.
     """
-    delegate = smc_from_mcmc(mcmc_step_fn, mcmc_init_fn, resampling_fn, update_strategy, batch_size=batch_size)
+    delegate = smc_from_mcmc(
+        mcmc_step_fn,
+        mcmc_init_fn,
+        resampling_fn,
+        update_strategy,
+        batch_size=batch_size,
+    )
 
     def pretuned_step(
         rng_key: PRNGKey,
@@ -295,7 +304,6 @@ def build_kernel(
         rng_key: PRNGKey, state: StateWithParameterOverride, **extra_step_parameters
     ) -> tuple[StateWithParameterOverride, SMCInfo]:
         extra_parameters["update_particles_fn"] = pretuned_step
-        extra_parameters["batch_size"] = batch_size  
         step_fn = smc_algorithm(
             logprior_fn=logprior_fn,
             loglikelihood_fn=loglikelihood_fn,
@@ -304,6 +312,7 @@ def build_kernel(
             mcmc_parameters=state.parameter_override,
             resampling_fn=resampling_fn,
             num_mcmc_steps=num_mcmc_steps,
+            batch_size=batch_size,
             **extra_parameters,
         ).step
         new_state, info = step_fn(rng_key, state.sampler_state, **extra_step_parameters)
