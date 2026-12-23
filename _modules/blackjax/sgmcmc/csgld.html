@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gb14dc0d20" />
+  <meta name="docsearch:version" content="0.1.dev1+g8dbc29aa7" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -620,12 +620,15 @@
 
         <span class="n">position</span><span class="p">,</span> <span class="n">energy_pdf</span><span class="p">,</span> <span class="n">idx</span> <span class="o">=</span> <span class="n">state</span>
 
-        <span class="c1"># Update the position using the overdamped Langevin diffusion</span>
+        <span class="c1"># Update the position using the overdamped Langevin diffusion.</span>
+        <span class="c1"># The bins are numbered from 1, so `energy_pdf[0]` belongs to no bin, never</span>
+        <span class="c1"># increases and must not be read. Deng et al. (2020) set theta(0) = theta(1).</span>
+        <span class="n">previous_idx</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">idx</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
         <span class="n">gradient_multiplier</span> <span class="o">=</span> <span class="p">(</span>
             <span class="mf">1.0</span>
             <span class="o">+</span> <span class="n">zeta</span>
             <span class="o">*</span> <span class="n">temperature</span>
-            <span class="o">*</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">energy_pdf</span><span class="p">[</span><span class="n">idx</span><span class="p">])</span> <span class="o">-</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">energy_pdf</span><span class="p">[</span><span class="n">idx</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]))</span>
+            <span class="o">*</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">energy_pdf</span><span class="p">[</span><span class="n">idx</span><span class="p">])</span> <span class="o">-</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">energy_pdf</span><span class="p">[</span><span class="n">previous_idx</span><span class="p">]))</span>
             <span class="o">/</span> <span class="n">energy_gap</span>
         <span class="p">)</span>
 

@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gb14dc0d20" />
+  <meta name="docsearch:version" content="0.1.dev1+g8dbc29aa7" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -539,7 +539,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">SamplingAlgorithm</span><span class="p">,</span> <span class="n">build_sampling_algorithm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">proposal</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span><span class="p">,</span> <span class="n">ArrayLikeTree</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">,</span> <span class="n">PRNGKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span><span class="p">,</span> <span class="n">ArrayLikeTree</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">,</span> <span class="n">Numeric</span><span class="p">,</span> <span class="n">PRNGKey</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.util</span><span class="w"> </span><span class="kn">import</span> <span class="n">generate_gaussian_noise</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
@@ -563,8 +563,12 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">normal</span><span class="p">(</span><span class="n">sigma</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Normal Random Walk proposal.</span>
 
-<span class="sd">    Propose a new position such that its distance to the current position is</span>
-<span class="sd">    normally distributed. Suitable for continuous variables.</span>
+<span class="sd">    Propose a normally distributed move, to be added to the current position.</span>
+<span class="sd">    Suitable for continuous variables.</span>
+
+<span class="sd">    The move is what ``additive_step_random_walk`` expects. ``rmh`` expects a</span>
+<span class="sd">    proposed position instead, i.e. ``lambda key, x: x + normal(sigma)(key, x)``</span>
+<span class="sd">    for an array ``x``.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -775,7 +779,7 @@
         <span class="n">state</span><span class="p">:</span> <span class="n">RWState</span><span class="p">,</span>
         <span class="n">logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
         <span class="n">proposal_distribution</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
-        <span class="n">proposal_logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">proposal_logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">RWState</span><span class="p">,</span> <span class="n">RWInfo</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Parameters</span>
@@ -784,9 +788,13 @@
 <span class="sd">            A function that, given a PRNGKey, is able to produce a sample in the same</span>
 <span class="sd">            domain of the target distribution.</span>
 <span class="sd">        proposal_logdensity_fn:</span>
-<span class="sd">            For non-symmetric proposals, a function that returns the log-density</span>
-<span class="sd">            to obtain a given proposal knowing the current state. If it is not</span>
-<span class="sd">            provided we assume the proposal is symmetric.</span>
+<span class="sd">            Log-density of the proposal distribution, called as</span>
+<span class="sd">            ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.</span>
+<span class="sd">            As the proposal is independent of the current state, it is the</span>
+<span class="sd">            log-density of ``proposal_distribution`` at ``to_state.position``.</span>
+<span class="sd">            This argument is required. For a uniform proposal that covers the</span>
+<span class="sd">            support of the target, ``lambda from_state, to_state: 0.0`` can be</span>
+<span class="sd">            passed.</span>
 <span class="sd">        """</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">proposal_generator</span><span class="p">(</span><span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span><span class="p">,</span> <span class="n">position</span><span class="p">:</span> <span class="n">ArrayTree</span><span class="p">):</span>
@@ -806,7 +814,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">irmh_as_top_level_api</span><span class="p">(</span>
     <span class="n">logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
     <span class="n">proposal_distribution</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
-    <span class="n">proposal_logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">proposal_logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SamplingAlgorithm</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Implements the (basic) user interface for the independent RMH.</span>
 
@@ -817,7 +825,13 @@
 
 <span class="sd">    .. code::</span>
 
-<span class="sd">        rmh = blackjax.irmh(logdensity_fn, proposal_distribution)</span>
+<span class="sd">        def proposal_distribution(rng_key):</span>
+<span class="sd">            return 2.0 * jax.random.normal(rng_key, (dim,))</span>
+
+<span class="sd">        def proposal_logdensity_fn(from_state, to_state):</span>
+<span class="sd">            return jax.scipy.stats.norm.logpdf(to_state.position, scale=2.0).sum()</span>
+
+<span class="sd">        rmh = blackjax.irmh(logdensity_fn, proposal_distribution, proposal_logdensity_fn)</span>
 <span class="sd">        state = rmh.init(position)</span>
 <span class="sd">        new_state, info = rmh.step(rng_key, state)</span>
 
@@ -836,9 +850,12 @@
 <span class="sd">        A Callable that takes a random number generator and produces a new proposal. The</span>
 <span class="sd">        proposal is independent of the sampler's current state.</span>
 <span class="sd">    proposal_logdensity_fn:</span>
-<span class="sd">        For non-symmetric proposals, a function that returns the log-density</span>
-<span class="sd">        to obtain a given proposal knowing the current state. If it is not</span>
-<span class="sd">        provided we assume the proposal is symmetric.</span>
+<span class="sd">        Log-density of the proposal distribution, called as</span>
+<span class="sd">        ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.</span>
+<span class="sd">        As the proposal is independent of the current state, it is the log-density</span>
+<span class="sd">        of ``proposal_distribution`` at ``to_state.position``. This argument is</span>
+<span class="sd">        required.</span>
+
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    A ``SamplingAlgorithm``.</span>
@@ -887,9 +904,10 @@
 <span class="sd">        transition_generator:</span>
 <span class="sd">            A function that generates a candidate transition for the markov chain.</span>
 <span class="sd">        proposal_logdensity_fn:</span>
-<span class="sd">            For non-symmetric proposals, a function that returns the log-density</span>
-<span class="sd">            to obtain a given proposal knowing the current state. If it is not</span>
-<span class="sd">            provided we assume the proposal is symmetric.</span>
+<span class="sd">            For non-symmetric proposals, the log-density of proposing</span>
+<span class="sd">            ``to_state`` from ``from_state``, called as</span>
+<span class="sd">            ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.</span>
+<span class="sd">            If it is not provided we assume the proposal is symmetric.</span>
 <span class="sd">        state:</span>
 <span class="sd">            The current state of the chain.</span>
 
@@ -920,7 +938,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">rmh_as_top_level_api</span><span class="p">(</span>
     <span class="n">logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
     <span class="n">proposal_generator</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">PRNGKey</span><span class="p">,</span> <span class="n">ArrayLikeTree</span><span class="p">],</span> <span class="n">ArrayTree</span><span class="p">],</span>
-    <span class="n">proposal_logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">ArrayLikeTree</span><span class="p">],</span> <span class="n">ArrayTree</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">proposal_logdensity_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">RWState</span><span class="p">,</span> <span class="n">RWState</span><span class="p">],</span> <span class="n">Numeric</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SamplingAlgorithm</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Implements the user interface for the RMH.</span>
 
@@ -949,9 +967,11 @@
 <span class="sd">    proposal_generator</span>
 <span class="sd">        A Callable that takes a random number generator and the current state and produces a new proposal.</span>
 <span class="sd">    proposal_logdensity_fn</span>
-<span class="sd">        The logdensity function associated to the proposal_generator. If the generator is non-symmetric,</span>
-<span class="sd">         P(x_t|x_t-1) is not equal to P(x_t-1|x_t), then this parameter must be not None in order to apply</span>
-<span class="sd">         the Metropolis-Hastings correction for detailed balance.</span>
+<span class="sd">        The logdensity function associated to the proposal_generator, called as</span>
+<span class="sd">        ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``: the log-density of proposing</span>
+<span class="sd">        ``to_state.position`` from ``from_state.position``. If the generator is non-symmetric,</span>
+<span class="sd">        P(x_t|x_t-1) is not equal to P(x_t-1|x_t), then this parameter must be not None in order to apply</span>
+<span class="sd">        the Metropolis-Hastings correction for detailed balance.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>

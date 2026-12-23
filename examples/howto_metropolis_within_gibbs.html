@@ -57,7 +57,7 @@
     <link rel="prev" title="Use a logdensity function that is not compatible with JAX’s primitives" href="howto_other_frameworks.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gb14dc0d20" />
+  <meta name="docsearch:version" content="0.1.dev1+g8dbc29aa7" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -641,9 +641,12 @@ $$</p>
 <h3>Sampler Parameters<a class="headerlink" href="#sampler-parameters" title="Link to this heading">#</a></h3>
 <div class="cell docutils container">
 <div class="cell_input docutils container">
-<div class="highlight-ipython3 notranslate"><div class="highlight"><pre><span></span><span class="n">parameters</span> <span class="o">=</span> <span class="p">{</span>
+<div class="highlight-ipython3 notranslate"><div class="highlight"><pre><span></span><span class="c1"># `normal` generates a move, whereas the RMH kernel expects the proposed position.</span>
+<span class="n">random_step</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">mcmc</span><span class="o">.</span><span class="n">random_walk</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mf">.2</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">eye</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>
+
+<span class="n">parameters</span> <span class="o">=</span> <span class="p">{</span>
     <span class="s2">"x"</span><span class="p">:</span> <span class="p">{</span>
-        <span class="s2">"transition_generator"</span><span class="p">:</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">mcmc</span><span class="o">.</span><span class="n">random_walk</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mf">.2</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">eye</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>
+        <span class="s2">"transition_generator"</span><span class="p">:</span> <span class="k">lambda</span> <span class="n">rng_key</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">random_step</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span>
     <span class="p">},</span>
     <span class="s2">"y"</span><span class="p">:</span> <span class="p">{</span>
         <span class="s2">"inverse_mass_matrix"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.</span><span class="p">,</span> <span class="mf">1.</span><span class="p">]),</span>
@@ -710,8 +713,8 @@ $$</p>
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 1.15 s, sys: 42.1 ms, total: 1.2 s
-Wall time: 582 ms
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 849 ms, sys: 30.3 ms, total: 879 ms
+Wall time: 430 ms
 </pre></div>
 </div>
 </div>

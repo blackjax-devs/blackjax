@@ -141,7 +141,8 @@ Module Contents
    :param inverse_mass_matrix: The inverse mass matrix to use for pre-conditioning (see Appendix G of :cite:p:`Livingstone2022Barker`).
                                May also be a metric or a callable returning the mass matrix at the current
                                position. The Gaussian base proposal has covariance ``step_size**2`` times
-                               the mass matrix.
+                               the inverse mass matrix, which should therefore approximate the covariance
+                               of the target, as for HMC.
 
    :rtype: A ``SamplingAlgorithm``.
 

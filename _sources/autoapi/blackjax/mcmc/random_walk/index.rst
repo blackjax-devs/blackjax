@@ -86,8 +86,12 @@ Module Contents
 
    Normal Random Walk proposal.
 
-   Propose a new position such that its distance to the current position is
-   normally distributed. Suitable for continuous variables.
+   Propose a normally distributed move, to be added to the current position.
+   Suitable for continuous variables.
+
+   The move is what ``additive_step_random_walk`` expects. ``rmh`` expects a
+   proposed position instead, i.e. ``lambda key, x: x + normal(sigma)(key, x)``
+   for an array ``x``.
 
    :param sigma: Vector or matrix that contains the standard deviation of the centered
                  normal distribution from which we draw the move proposals.
@@ -206,7 +210,7 @@ Module Contents
              * *information about the transition.*
 
 
-.. py:function:: irmh_as_top_level_api(logdensity_fn: collections.abc.Callable, proposal_distribution: collections.abc.Callable, proposal_logdensity_fn: collections.abc.Callable | None = None) -> blackjax.base.SamplingAlgorithm
+.. py:function:: irmh_as_top_level_api(logdensity_fn: collections.abc.Callable, proposal_distribution: collections.abc.Callable, proposal_logdensity_fn: collections.abc.Callable) -> blackjax.base.SamplingAlgorithm
 
    Implements the (basic) user interface for the independent RMH.
 
@@ -216,7 +220,13 @@ Module Contents
 
    .. code::
 
-       rmh = blackjax.irmh(logdensity_fn, proposal_distribution)
+       def proposal_distribution(rng_key):
+           return 2.0 * jax.random.normal(rng_key, (dim,))
+
+       def proposal_logdensity_fn(from_state, to_state):
+           return jax.scipy.stats.norm.logpdf(to_state.position, scale=2.0).sum()
+
+       rmh = blackjax.irmh(logdensity_fn, proposal_distribution, proposal_logdensity_fn)
        state = rmh.init(position)
        new_state, info = rmh.step(rng_key, state)
 
@@ -230,9 +240,11 @@ Module Contents
    :param logdensity_fn: The log density probability density function from which we wish to sample.
    :param proposal_distribution: A Callable that takes a random number generator and produces a new proposal. The
                                  proposal is independent of the sampler's current state.
-   :param proposal_logdensity_fn: For non-symmetric proposals, a function that returns the log-density
-                                  to obtain a given proposal knowing the current state. If it is not
-                                  provided we assume the proposal is symmetric.
+   :param proposal_logdensity_fn: Log-density of the proposal distribution, called as
+                                  ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.
+                                  As the proposal is independent of the current state, it is the log-density
+                                  of ``proposal_distribution`` at ``to_state.position``. This argument is
+                                  required.
 
    :rtype: A ``SamplingAlgorithm``.
 
@@ -246,7 +258,7 @@ Module Contents
              * *information about the transition.*
 
 
-.. py:function:: rmh_as_top_level_api(logdensity_fn: collections.abc.Callable, proposal_generator: collections.abc.Callable[[blackjax.types.PRNGKey, blackjax.types.ArrayLikeTree], blackjax.types.ArrayTree], proposal_logdensity_fn: collections.abc.Callable[[blackjax.types.ArrayLikeTree], blackjax.types.ArrayTree] | None = None) -> blackjax.base.SamplingAlgorithm
+.. py:function:: rmh_as_top_level_api(logdensity_fn: collections.abc.Callable, proposal_generator: collections.abc.Callable[[blackjax.types.PRNGKey, blackjax.types.ArrayLikeTree], blackjax.types.ArrayTree], proposal_logdensity_fn: collections.abc.Callable[[RWState, RWState], blackjax.types.Numeric] | None = None) -> blackjax.base.SamplingAlgorithm
 
    Implements the user interface for the RMH.
 
@@ -269,10 +281,11 @@ Module Contents
 
    :param logdensity_fn: The log density probability density function from which we wish to sample.
    :param proposal_generator: A Callable that takes a random number generator and the current state and produces a new proposal.
-   :param proposal_logdensity_fn:
-                                  The logdensity function associated to the proposal_generator. If the generator is non-symmetric,
-                                   P(x_t|x_t-1) is not equal to P(x_t-1|x_t), then this parameter must be not None in order to apply
-                                   the Metropolis-Hastings correction for detailed balance.
+   :param proposal_logdensity_fn: The logdensity function associated to the proposal_generator, called as
+                                  ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``: the log-density of proposing
+                                  ``to_state.position`` from ``from_state.position``. If the generator is non-symmetric,
+                                  P(x_t|x_t-1) is not equal to P(x_t-1|x_t), then this parameter must be not None in order to apply
+                                  the Metropolis-Hastings correction for detailed balance.
 
    :rtype: A ``SamplingAlgorithm``.
 
