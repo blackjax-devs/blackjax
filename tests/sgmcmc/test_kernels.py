@@ -321,6 +321,24 @@ class SGNHTKernelTest(BlackJAXTest):
         new_state = algo.step(self.next_key(), state, MINIBATCH, self.step_size)
         self.assertIsInstance(new_state, sgnht.SGNHTState)
 
+    def test_top_level_api_init_xi(self):
+        """An explicit init_xi is used as is; alpha is only the default."""
+        position = jnp.zeros(4)
+        algo = sgnht.as_top_level_api(_make_grad_estimator(), alpha=self.alpha)
+
+        state = algo.init(position, self.next_key())
+        np.testing.assert_allclose(state.xi, self.alpha)
+
+        # A zero thermostat is a valid choice, not a request for the default.
+        state = algo.init(position, self.next_key(), 0.0)
+        np.testing.assert_allclose(state.xi, 0.0)
+
+        # init_xi can be an array, e.g. one thermostat per chain under vmap.
+        keys = jax.random.split(self.next_key(), 3)
+        init_xi = jnp.array([0.0, 0.5, 2.0])
+        states = jax.vmap(algo.init, in_axes=(None, 0, 0))(position, keys, init_xi)
+        np.testing.assert_allclose(states.xi, init_xi)
+
     def test_jit_compatible(self):
         """Kernel is JIT-compilable."""
         position = jnp.ones(3)

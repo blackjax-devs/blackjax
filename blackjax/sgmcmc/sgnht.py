@@ -135,7 +135,7 @@ def as_top_level_api(
         rng_key: PRNGKey,
         init_xi: None | float = None,
     ):
-        return init(position, rng_key, init_xi or alpha)
+        return init(position, rng_key, alpha if init_xi is None else init_xi)
 
     def step_fn(
         rng_key: PRNGKey,
