@@ -1,4 +1,4 @@
-"""Test MCMC diagnostics."""
+"""Test MCMC and variational inference diagnostics."""
 
 import functools
 import itertools
@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from absl.testing import absltest, parameterized
-from scipy.stats import norm, rankdata
+from scipy.stats import ks_2samp, kstwobign, norm, rankdata
 
 import blackjax
 import blackjax.diagnostics as diagnostics
@@ -1394,6 +1394,96 @@ class DivergenceConcentrationTest(chex.TestCase):
             jnp.array([5]), self._N_DRAWS
         )
         assert bool(report.warn) is False
+
+
+class VSBCTest(chex.TestCase):
+    def test_gaussian_cdf_and_reflected_ks(self):
+
+        def prior(key):
+            return {"beta": jax.random.normal(key, (2,)), "log_scale": jnp.array(0.0)}
+
+        def simulate(key, truth):
+            return truth["beta"] + jax.random.normal(key, (2,))
+
+        def fit(key, data):
+            return {
+                "beta": data
+                + jnp.array([0.75, -0.75])
+                + jax.random.normal(key, (32, 2)),
+                "log_scale": jnp.array([-1.0, 0.0, 1.0]),
+            }
+
+        key = jax.random.key(42)
+        run = jax.jit(lambda k: diagnostics.vsbc(k, prior, simulate, fit, 48))
+        result = run(key)
+        chex.assert_trees_all_equal(result, run(key))
+        expected = []
+        for subkey in jax.random.split(key, 48):
+            a, b, c = jax.random.split(subkey, 3)
+            truth = prior(a)
+            draws = np.asarray(fit(c, simulate(b, truth))["beta"])
+            expected.append(
+                norm.cdf(truth["beta"], draws.mean(0), draws.std(0, ddof=1))
+            )
+        beta = result["beta"]
+        np.testing.assert_allclose(beta.probabilities, expected, atol=3e-7)
+        for i, u in enumerate(np.array(expected).T):
+            ref = ks_2samp(u, 1 - u, method="exact")
+            np.testing.assert_allclose(beta.statistic[i], ref.statistic, rtol=1e-6)
+            np.testing.assert_allclose(beta.nominal_pvalue[i], ref.pvalue, rtol=1e-5)
+        scale = result["log_scale"]
+        np.testing.assert_array_equal(scale.probabilities, np.full(48, 0.5))
+        assert scale.statistic == 0
+        assert scale.nominal_pvalue == 1
+
+    def test_exact_ks_with_ties(self):
+        # Four tied values and their reflections. Only two of 70 labelings separate them.
+        d, p = diagnostics._vsbc_ks(-jnp.ones(4))
+        assert d == 1
+        np.testing.assert_allclose(p, 2 / 70, rtol=1e-6)
+
+    def test_asymptotic_ks(self):
+
+        z = jnp.where(jnp.arange(1000) < 525, -1.0, 1.0)
+        d, p = jax.jit(diagnostics._vsbc_ks)(z)
+        np.testing.assert_allclose(d, 0.05, atol=1e-7)
+        np.testing.assert_allclose(p, kstwobign.sf(np.sqrt(500) * 0.05), rtol=1e-5)
+
+    def test_symmetric_but_too_narrow_fit_is_not_flagged(self):
+        """Truths far in both tails are symmetric, although ndtr rounds to 1 on one side."""
+        magnitude = jnp.linspace(6.0, 12.0, 100)
+        draws = jnp.array([-1.0, 1.0]) / jnp.sqrt(2.0)  # mean 0, sd 1
+
+        def prior(key):
+            index = jax.random.randint(key, (), 0, 100)
+            return magnitude[index] * jax.random.rademacher(key, (), jnp.float32)
+
+        result = diagnostics.vsbc(
+            jax.random.key(0), prior, lambda k, t: t, lambda k, y: draws, 400
+        )
+        z = np.array(
+            [
+                prior(jax.random.split(k, 3)[0])
+                for k in jax.random.split(jax.random.key(0), 400)
+            ]
+        )
+        reference = ks_2samp(z, -z, method="asymp").statistic
+        np.testing.assert_allclose(result.statistic, reference, atol=1e-6)
+
+    def test_invalid_fits_are_not_silently_discarded(self):
+        def run(n, draws):
+            return diagnostics.vsbc(
+                jax.random.key(0), lambda k: 0.0, lambda k, t: t, lambda k, y: draws, n
+            )
+
+        with pytest.raises(ValueError, match="replications"):
+            run(1, jnp.ones(2))
+        with pytest.raises(ValueError, match="draws"):
+            run(2, jnp.ones(1))
+        for draws in (jnp.ones(2), jnp.array([0.0, jnp.nan])):
+            result = run(2, draws)
+            assert jnp.isnan(result.statistic)
+            assert jnp.isnan(result.nominal_pvalue)
 
 
 if __name__ == "__main__":

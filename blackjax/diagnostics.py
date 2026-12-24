@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""MCMC diagnostics."""
+"""MCMC and variational inference diagnostics."""
 
 from collections.abc import Callable
 from typing import NamedTuple, TypeAlias
@@ -22,7 +22,7 @@ import numpy as np
 from jax.flatten_util import ravel_pytree
 from scipy.fftpack import next_fast_len
 
-from blackjax.types import Array, ArrayLike, ArrayLikeTree
+from blackjax.types import Array, ArrayLike, ArrayLikeTree, ArrayTree, PRNGKey
 
 #: A real multi-dimensional array -- unlike ArrayLike, excludes the bare
 #: Python/numpy scalar branches, since every diagnostic in this module calls
@@ -39,6 +39,8 @@ __all__ = [
     "ess_tail",
     "pareto_khat",
     "psis_weights",
+    "VSBCResult",
+    "vsbc",
     "DivergenceConcentrationReport",
     "divergence_concentration",
     "divergence_concentration_from_counts",
@@ -1375,3 +1377,131 @@ def kernelized_stein_discrepancy(
         return total / n**2
     diagonal = jax.vmap(stein_kernel)(flat, flat, scores, scores).sum()
     return (total - diagonal) / (n * (n - 1))
+
+
+class VSBCResult(NamedTuple):
+    """Marginal calibration probabilities, two-sided KS distance and nominal p-value."""
+
+    probabilities: Array
+    statistic: Array
+    nominal_pvalue: Array
+
+
+def _vsbc_ks(z: Array) -> tuple[Array, Array]:
+    """Compare one marginal with its reflection using R's two-sample KS convention.
+
+    ``z`` holds the z-scores of the truths. Comparing ``z`` with ``-z`` gives the same
+    statistic as comparing ``ndtr(z)`` with ``1 - ndtr(z)``, but ``ndtr`` rounds to 1
+    for z above about 5.5 in float32, which breaks the symmetry of the two tails.
+    """
+    n = z.shape[0]
+    pooled = jnp.concatenate((z, -z))
+    order = jnp.argsort(pooled)
+    values = pooled[order]
+    # Evaluate the empirical CDF difference only after each complete tie group.
+    ends = jnp.append(values[:-1] != values[1:], True)
+    gap = jnp.cumsum(jnp.where(order < n, 1, -1))
+    h = jnp.max(jnp.where(ends, jnp.abs(gap), 0))
+    d = h.astype(z.dtype) / n
+
+    if n * n < 10000:
+        # Exact two-sample permutation tail. At pooled prefix k with i labels
+        # from sample one, the last label is from sample one with probability i/k.
+        # Track the chance of having reached gap h, avoiding 1 - CDF cancellation.
+        i = jnp.arange(n + 1)
+
+        def advance(k, prev):
+            weight = i.astype(z.dtype) / k
+            prob = weight * jnp.roll(prev, 1) + (1 - weight) * prev
+            hit = ends[k - 1] & (jnp.abs(2 * i - k) >= h)
+            return jnp.where(hit, 1, prob)
+
+        p = jax.lax.fori_loop(1, 2 * n + 1, advance, jnp.zeros(n + 1, z.dtype))[n]
+    else:
+        # Kolmogorov survival series at sqrt(n/2) * d. Below 0.16 the
+        # tail rounds to 1 in float64. Else 30 terms give error < 1e-20.
+        x = jnp.sqrt(n / 2.0) * d
+        j = jnp.arange(1, 31, dtype=z.dtype)
+        terms = jnp.exp(-2 * (j * x) ** 2)
+        p = jnp.where(x < 0.16, 1, 2 * jnp.sum(terms[::2] - terms[1::2]))
+
+    valid = jnp.all(jnp.isfinite(z))
+    return jnp.where(valid, d, jnp.nan), jnp.where(valid, jnp.clip(p, 0, 1), jnp.nan)
+
+
+def vsbc(
+    rng_key: PRNGKey,
+    sample_prior: Callable,
+    simulate_data: Callable,
+    fit_and_sample: Callable,
+    num_replications: int,
+) -> ArrayTree:
+    """Variational simulation-based calibration (VSBC) of Gaussian approximations.
+
+    Checks whether the marginal means of a variational approximation are biased on
+    average over datasets simulated from the model :cite:p:`yao2018yes`.
+
+    Parameters
+    ----------
+    rng_key
+        Key split between the replications.
+    sample_prior
+        Function ``key -> truth`` that draws the parameters, a PyTree, from the prior.
+    simulate_data
+        Function ``(key, truth) -> data`` that simulates a dataset.
+    fit_and_sample
+        Function ``(key, data) -> draws`` that fits a Gaussian approximation to
+        ``data`` and samples from it. ``draws`` has the structure of ``truth`` with an
+        extra leading axis of at least two draws, in the same coordinates (e.g. the
+        log for scale parameters).
+    num_replications
+        Number of simulated datasets, at least 2.
+
+    Returns
+    -------
+    The ``truth`` PyTree with each leaf replaced by a ``VSBCResult``.
+    ``probabilities`` has a leading replication axis; ``statistic`` and
+    ``nominal_pvalue`` have the shape of the leaf. They are NaN for a marginal where
+    any fit is not finite or has zero standard deviation.
+
+    Notes
+    -----
+    As in the authors' R code, each probability is the Gaussian CDF at the truth,
+    using the mean and standard deviation of the draws. ``statistic`` is the
+    two-sample Kolmogorov-Smirnov distance between the probabilities and their
+    reflections about 0.5, so it measures asymmetry.
+
+    ``nominal_pvalue`` treats the two samples as independent, which they are not. It
+    is too small: without any bias it falls below 0.05 in about 10% of the cases.
+
+    Symmetry does not establish that the approximation has the right width, or that
+    it is accurate on one given dataset.
+
+    To use with ``jax.jit``, close over the callbacks and ``num_replications``, or
+    mark them static.
+    """
+    if num_replications < 2:
+        raise ValueError("VSBC requires at least two replications.")
+
+    def z_score(truth, draws):
+        draws = jnp.asarray(draws)
+        if draws.shape[1:] != jnp.shape(truth) or not draws.ndim or draws.shape[0] < 2:
+            raise ValueError("Expected at least two draws matching the truth shape.")
+        mean = jnp.mean(draws, axis=0)
+        sd = jnp.std(draws, axis=0, ddof=1)
+        valid = jnp.isfinite(truth) & jnp.isfinite(mean) & jnp.isfinite(sd) & (sd > 0)
+        return jnp.where(valid, (truth - mean) / sd, jnp.nan)
+
+    def replicate(key):
+        prior_key, data_key, fit_key = jax.random.split(key, 3)
+        truth = sample_prior(prior_key)
+        data = simulate_data(data_key, truth)
+        return jax.tree.map(z_score, truth, fit_and_sample(fit_key, data))
+
+    def summarize(z):
+        d, p = jax.vmap(_vsbc_ks, in_axes=1)(z.reshape(num_replications, -1))
+        probabilities = jax.scipy.special.ndtr(z)
+        return VSBCResult(probabilities, d.reshape(z.shape[1:]), p.reshape(z.shape[1:]))
+
+    z_scores = jax.lax.map(replicate, jax.random.split(rng_key, num_replications))
+    return jax.tree.map(summarize, z_scores)
