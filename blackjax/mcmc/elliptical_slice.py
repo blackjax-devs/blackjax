@@ -200,9 +200,10 @@ def elliptical_proposal(
         # step 1: sample momentum
         momentum = momentum_generator(key_momentum, position)
         # step 2: get slice (y)
-        logy = logdensity + jnp.log(jax.random.uniform(key_uniform))
+        dtype = jnp.result_type(logdensity)
+        logy = logdensity + jnp.log(jax.random.uniform(key_uniform, dtype=dtype))
         # step 3: get theta (ellipsis move), set inital interval
-        theta = 2 * jnp.pi * jax.random.uniform(key_theta)
+        theta = 2 * jnp.pi * jax.random.uniform(key_theta, dtype=dtype)
         theta_min = theta - 2 * jnp.pi
         theta_max = theta
         # step 4: proposal
@@ -225,7 +226,9 @@ def elliptical_proposal(
             """
             _, subiter, theta, theta_min, theta_max, *_ = vals
             thetak = jax.random.fold_in(key_slice, subiter)
-            theta = jax.random.uniform(thetak, minval=theta_min, maxval=theta_max)
+            theta = jax.random.uniform(
+                thetak, dtype=dtype, minval=theta_min, maxval=theta_max
+            )
             p, m = ellipsis(position, momentum, theta, mean_tree)
             logdensity = logdensity_fn(p)
             theta_min = jnp.where(theta < 0, theta, theta_min)

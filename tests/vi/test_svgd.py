@@ -1,3 +1,4 @@
+import collections
 import functools
 
 import jax
@@ -78,6 +79,48 @@ class SVGDUnitTest(BlackJAXTest):
         updated = median_heuristic(params, particles)
         assert float(updated["length_scale"]) != 1.0
 
+    def test_median_heuristic_preserves_input_and_extra_parameters(self):
+        """median_heuristic returns a new dict and preserves extra parameters."""
+        particles = jnp.array([[0.0], [5.0], [10.0]])
+        params = {"length_scale": 1.0, "extra": 2.0}
+        updated = median_heuristic(params, particles)
+
+        self.assertIsNot(updated, params)
+        self.assertEqual(params, {"length_scale": 1.0, "extra": 2.0})
+        self.assertEqual(updated["extra"], 2.0)
+        assert float(updated["length_scale"]) != 1.0
+
+    def test_median_heuristic_single_particle_preserves_length_scale(self):
+        """median_heuristic preserves length_scale when given a single particle."""
+        particles = jnp.array([[2.0, -1.0]])
+        params = {"length_scale": 2.5}
+        updated = median_heuristic(params, particles)
+        np.testing.assert_allclose(updated["length_scale"], 2.5)
+
+    def test_median_heuristic_coincident_particles_avoids_zero_length_scale(self):
+        """median_heuristic falls back to a positive length_scale when median distance is 0."""
+        particles = jnp.ones((5, 2))
+        updated = median_heuristic({"length_scale": 2.5}, particles)
+        np.testing.assert_allclose(updated["length_scale"], 2.5)
+
+        updated_nonpositive = median_heuristic({"length_scale": 0.0}, particles)
+        np.testing.assert_allclose(updated_nonpositive["length_scale"], 1.0)
+
+    def test_svgd_steps_stay_finite_for_single_and_coincident_particles(self):
+        """Multi-step SVGD stays finite for single-particle and coincident initializations."""
+        svgd = blackjax.svgd(lambda x: -x, self.optimizer)
+
+        for particles in (jnp.array([[2.0, -1.0]]), jnp.ones((5, 2))):
+            state = svgd.init(particles)
+
+            def scan_step(carry, _):
+                return svgd.step(carry), None
+
+            final_state, _ = jax.lax.scan(scan_step, state, None, length=3)
+            assert jnp.all(jnp.isfinite(final_state.particles))
+            assert jnp.isfinite(final_state.kernel_parameters["length_scale"])
+            assert float(final_state.kernel_parameters["length_scale"]) > 0.0
+
     # ---- init / SVGDState ----
 
     def test_init_returns_svgd_state(self):
@@ -116,6 +159,53 @@ class SVGDUnitTest(BlackJAXTest):
         kernel_fn = build_kernel(self.optimizer)
         new_state = kernel_fn(state, grad_logdensity, rbf_kernel)
         assert not jnp.allclose(new_state.particles, particles)
+
+    def test_step_does_not_mutate_caller_kernel_parameters(self):
+        """An SVGD step does not mutate caller-owned kernel parameters."""
+        particles = jnp.array([[0.0], [5.0], [10.0]])
+        params = {"length_scale": 1.0}
+        svgd = blackjax.svgd(lambda x: -x, self.optimizer)
+        state = svgd.init(particles, params)
+
+        svgd.step(state)
+
+        self.assertEqual(params["length_scale"], 1.0)
+
+    def test_step_does_not_mutate_previous_state_kernel_parameters(self):
+        """An SVGD step leaves the previous state's kernel parameters unchanged."""
+        particles = jnp.array([[0.0], [5.0], [10.0]])
+        svgd = blackjax.svgd(lambda x: -x, self.optimizer)
+        state = svgd.init(particles, {"length_scale": 1.0})
+
+        new_state = svgd.step(state)
+
+        self.assertEqual(state.kernel_parameters["length_scale"], 1.0)
+        assert new_state.kernel_parameters["length_scale"] != 1.0
+
+    def test_step_in_scan_preserves_ordered_kernel_parameters(self):
+        """An SVGD step preserves OrderedDict carry structure under lax.scan."""
+        particles = jnp.array([[0.0], [5.0], [10.0]])
+        params = collections.OrderedDict(length_scale=1.0)
+        svgd = blackjax.svgd(lambda x: -x, self.optimizer)
+        state = svgd.init(particles, params)
+
+        def scan_step(carry, _):
+            return svgd.step(carry), None
+
+        final_state, _ = jax.lax.scan(scan_step, state, None, length=2)
+
+        self.assertIsInstance(final_state.kernel_parameters, collections.OrderedDict)
+
+    def test_independent_init_uses_default_length_scale_after_step(self):
+        """A prior eager step does not change the default for a later init."""
+        particles = jnp.array([[0.0], [5.0], [10.0]])
+        svgd = blackjax.svgd(lambda x: -x, self.optimizer)
+        state = svgd.init(particles)
+
+        svgd.step(state)
+        independent_state = svgd.init(particles)
+
+        self.assertEqual(independent_state.kernel_parameters["length_scale"], 1.0)
 
     # ---- update_median_heuristic ----
 

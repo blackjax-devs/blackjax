@@ -25,7 +25,10 @@ from blackjax.smc.tuning.from_particles import (
     particles_stds,
 )
 from tests.fixtures import BlackJAXTest
-from tests.mcmc.test_sampling import irmh_proposal_distribution
+from tests.mcmc.test_sampling import (
+    irmh_proposal_distribution,
+    irmh_proposal_logdensity,
+)
 from tests.smc import SMCLinearRegressionTestCase
 
 
@@ -118,6 +121,7 @@ class SMCParameterTuningTest(BlackJAXTest):
                 state,
                 logdensity,
                 functools.partial(irmh_proposal_distribution, mean=mean),
+                functools.partial(irmh_proposal_logdensity, mean=mean),
             )
 
         kernel = inner_kernel_tuning(

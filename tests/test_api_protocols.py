@@ -26,161 +26,29 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-import blackjax
-from blackjax.base import SamplingAlgorithm
-from tests.fixtures import std_normal_logdensity
+from blackjax.base import InitFn, SamplingAlgorithm
+from tests.fixtures import MCMC_ALGORITHMS, MCMC_NEEDS_RNG_KEY, make_mcmc_algorithm
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-_DIM = 2
-_POSITION = jnp.ones(_DIM)
+_POSITION = jnp.ones(2)
 
 
-def _make_algorithm(name):
-    """Instantiate a top-level ``SamplingAlgorithm`` for each public sampler."""
-    cov = jnp.eye(_DIM)
-    inv_mass = jnp.ones(_DIM)
+def test_init_protocol_default_matches_hmc_init():
+    protocol_default = inspect.signature(InitFn.__call__).parameters["rng_key"].default
+    hmc_default = (
+        inspect.signature(make_mcmc_algorithm("hmc").init).parameters["rng_key"].default
+    )
 
-    factories = {
-        # --- MCMC ---
-        "hmc": lambda: blackjax.hmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-            num_integration_steps=10,
-        ),
-        "nuts": lambda: blackjax.nuts(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-        ),
-        "mala": lambda: blackjax.mala(std_normal_logdensity, step_size=0.1),
-        "mclmc": lambda: blackjax.mclmc(
-            std_normal_logdensity,
-            L=1.0,
-            step_size=0.1,
-        ),
-        "adjusted_mclmc": lambda: blackjax.adjusted_mclmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-            num_integration_steps=10,
-        ),
-        "adjusted_mclmc_dynamic": lambda: blackjax.adjusted_mclmc_dynamic(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-        ),
-        "barker": lambda: blackjax.barker(std_normal_logdensity, step_size=0.1),
-        "dhmc": lambda: blackjax.dhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-        ),
-        "mhmc": lambda: blackjax.mhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-            num_integration_steps=10,
-        ),
-        "dmhmc": lambda: blackjax.dmhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=inv_mass,
-        ),
-        "rmhmc": lambda: blackjax.rmhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            mass_matrix=cov,
-            num_integration_steps=10,
-        ),
-        "ghmc": lambda: blackjax.ghmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            momentum_inverse_scale=inv_mass,
-            alpha=0.5,
-            delta=0.5,
-        ),
-        "elliptical_slice": lambda: blackjax.elliptical_slice(
-            std_normal_logdensity,
-            mean=jnp.zeros(_DIM),
-            cov=cov,
-        ),
-        "additive_step_random_walk": lambda: (
-            blackjax.additive_step_random_walk.normal_random_walk(
-                std_normal_logdensity,
-                sigma=0.1 * cov,
-            )
-        ),
-        "rmh": lambda: blackjax.rmh(
-            std_normal_logdensity,
-            proposal_generator=lambda key, x: x + 0.1 * jax.random.normal(key, x.shape),
-        ),
-        "irmh": lambda: blackjax.irmh(
-            std_normal_logdensity,
-            proposal_distribution=lambda key: jax.random.normal(key, (_DIM,)),
-        ),
-        "slice_sampling": lambda: blackjax.slice_sampling(
-            std_normal_logdensity,
-        ),
-        "coordinate_slice": lambda: blackjax.coordinate_slice(
-            std_normal_logdensity,
-            max_expansions=5,
-        ),
-        "gist_step_size": lambda: blackjax.gist_step_size(
-            std_normal_logdensity,
-            inverse_mass_matrix=inv_mass,
-            initial_step_size=0.1,
-        ),
-        "gist_trajectory_length": lambda: blackjax.gist_trajectory_length(
-            std_normal_logdensity,
-            inverse_mass_matrix=inv_mass,
-            step_size=0.1,
-        ),
-    }
-
-    if name not in factories:
-        return None
-    return factories[name]()
+    assert protocol_default is hmc_default is None
 
 
-# Algorithms whose init requires rng_key (not None)
-_NEEDS_RNG_KEY = {"mclmc", "ghmc", "adjusted_mclmc_dynamic", "dhmc", "dmhmc"}
-
-# All MCMC algorithms we test
-_MCMC_ALGORITHMS = [
-    "hmc",
-    "nuts",
-    "mala",
-    "mclmc",
-    "adjusted_mclmc",
-    "adjusted_mclmc_dynamic",
-    "barker",
-    "dhmc",
-    "mhmc",
-    "dmhmc",
-    "rmhmc",
-    "ghmc",
-    "elliptical_slice",
-    "additive_step_random_walk",
-    "rmh",
-    "irmh",
-    "slice_sampling",
-    "coordinate_slice",
-    "gist_step_size",
-    "gist_trajectory_length",
-]
-
-
-@pytest.mark.parametrize("name", _MCMC_ALGORITHMS)
+@pytest.mark.parametrize("name", MCMC_ALGORITHMS)
 class TestSamplingAlgorithmProtocol:
     """Verify that each MCMC algorithm's top-level API produces a valid
     SamplingAlgorithm and conforms to InitFn / UpdateFn protocols."""
 
     def test_returns_sampling_algorithm(self, name):
         """The factory should return a SamplingAlgorithm NamedTuple."""
-        alg = _make_algorithm(name)
+        alg = make_mcmc_algorithm(name)
         if alg is None:
             pytest.skip(f"{name} not covered by generic factory")
         assert isinstance(alg, SamplingAlgorithm), (
@@ -189,12 +57,12 @@ class TestSamplingAlgorithmProtocol:
 
     def test_init_step_roundtrip(self, name):
         """init -> step should execute without error and return (state, info)."""
-        alg = _make_algorithm(name)
+        alg = make_mcmc_algorithm(name)
         if alg is None:
             pytest.skip(f"{name} not covered by generic factory")
 
         init_key, step_key = jax.random.split(jax.random.key(0))
-        if name in _NEEDS_RNG_KEY:
+        if name in MCMC_NEEDS_RNG_KEY:
             state = alg.init(_POSITION, init_key)
         else:
             state = alg.init(_POSITION)
@@ -205,7 +73,7 @@ class TestSamplingAlgorithmProtocol:
 
     def test_init_fn_first_param_is_position(self, name):
         """The init function's first parameter should be named 'position'."""
-        alg = _make_algorithm(name)
+        alg = make_mcmc_algorithm(name)
         if alg is None:
             pytest.skip(f"{name} not covered by generic factory")
 
@@ -218,7 +86,7 @@ class TestSamplingAlgorithmProtocol:
 
     def test_step_fn_first_two_params(self, name):
         """The step function should accept (rng_key, state) as first two params."""
-        alg = _make_algorithm(name)
+        alg = make_mcmc_algorithm(name)
         if alg is None:
             pytest.skip(f"{name} not covered by generic factory")
 

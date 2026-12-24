@@ -44,6 +44,11 @@ def irmh_proposal_distribution(rng_key, mean):
     return mean + jax.random.normal(rng_key) * 25.0
 
 
+def irmh_proposal_logdensity(from_state, to_state, mean):
+    del from_state
+    return stats.norm.logpdf(to_state.position, loc=mean, scale=25.0)
+
+
 def rmh_proposal_distribution(rng_key, position):
     return position + jax.random.normal(rng_key) * 25.0
 
@@ -1126,6 +1131,9 @@ class UnivariateNormalTest(chex.TestCase):
             self.normal_logprob,
             proposal_distribution=functools.partial(
                 irmh_proposal_distribution, mean=1.0
+            ),
+            proposal_logdensity_fn=functools.partial(
+                irmh_proposal_logdensity, mean=1.0
             ),
         )
         initial_state = inference_algorithm.init(jnp.array(1.0))

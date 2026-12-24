@@ -16,6 +16,7 @@
 from collections.abc import Callable
 
 import jax
+import jax.numpy as jnp
 
 import blackjax.sgmcmc.diffusions as diffusions
 from blackjax.base import SamplingAlgorithm
@@ -50,7 +51,10 @@ def build_kernel(alpha: float = 0.01, beta: float = 0) -> Callable:
             )
             return ((position, momentum), position)
 
-        momentum = generate_gaussian_noise(rng_key, position)
+        # At temperature T the dynamics leaves N(0, T) invariant for the momentum.
+        momentum = generate_gaussian_noise(
+            rng_key, position, sigma=jnp.sqrt(temperature)
+        )
         keys = jax.random.split(rng_key, num_integration_steps)
         (position, momentum), _ = jax.lax.scan(body_fn, (position, momentum), keys)
 

@@ -29,6 +29,7 @@ We can also generate a relativistic dynamic :cite:p:`lu2017relativistic`.
 
 """
 
+import math
 from collections.abc import Callable
 from typing import NamedTuple, Protocol, TypeAlias
 
@@ -706,7 +707,7 @@ def _format_covariance(cov: Array, is_inv):
         if is_inv:
             inv_cov_sqrt, cov_sqrt = cov_sqrt, inv_cov_sqrt
     elif ndim == 2:
-        identity = jnp.identity(cov.shape[0])
+        identity = jnp.identity(cov.shape[0], dtype=cov.dtype)
         if is_inv:
             inv_cov_sqrt = jscipy.linalg.cholesky(cov, lower=True)
             cov_sqrt = jscipy.linalg.solve_triangular(
@@ -731,5 +732,7 @@ def _format_covariance(cov: Array, is_inv):
 def _energy(x, mean, cov_sqrt, inv_cov_sqrt, diag):
     d = x.shape[0]
     z = linear_map(inv_cov_sqrt, x - mean)
-    const = jnp.sum(jnp.log(diag(cov_sqrt))) + d / 2 * jnp.log(2 * jnp.pi)
+    # A Python float here: ``jnp.log`` of one is float64 under x64 and would
+    # widen a float32 energy.
+    const = jnp.sum(jnp.log(diag(cov_sqrt))) + d / 2 * math.log(2 * math.pi)
     return 0.5 * jnp.sum(z**2) + const

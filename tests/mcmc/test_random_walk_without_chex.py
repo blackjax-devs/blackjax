@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 from absl.testing import absltest
 
+import blackjax
 from blackjax.mcmc.random_walk import (
     RWState,
     build_additive_step,
@@ -71,6 +72,7 @@ class IRMHTest(unittest.TestCase):
                 RWState(position=previous_position, logdensity=1.0),
                 self.logdensity_accepts,
                 self.proposal_distribution,
+                lambda from_state, to_state: 0.0,
             )
             np.testing.assert_allclose(new_state.position, jnp.array([10.0]))
             np.testing.assert_allclose(state_info.acceptance_rate, 0.367879, rtol=1e-5)
@@ -85,8 +87,8 @@ class IRMHTest(unittest.TestCase):
         rng_key = jax.random.key(0)
         initial_position = jnp.array([50.0])
 
-        def test_proposal_logdensity(new_state, prev_state):
-            return 0.1 if all(new_state.position - 10 < 1e-10) else 0.5
+        def test_proposal_logdensity(from_state, to_state):
+            return 0.1 if all(from_state.position - 10 < 1e-10) else 0.5
 
         step = build_irmh()
 
@@ -100,6 +102,37 @@ class IRMHTest(unittest.TestCase):
             )
 
             np.testing.assert_allclose(state_info.acceptance_rate, 0.246597)
+
+    def test_proposal_logdensity_is_evaluated_at_to_state(self):
+        """With q evaluated at ``to_state`` the acceptance ratio is
+        pi(y) q(x) / (pi(x) q(y)), for pi = N(0, 1) and q = N(0, 4)."""
+        logdensity_fn = lambda x: -0.5 * jnp.sum(x**2)
+        proposal_distribution = lambda key: 2.0 * jax.random.normal(key, (1,))
+        algorithm = blackjax.irmh(
+            logdensity_fn,
+            proposal_distribution,
+            lambda from_state, to_state: -0.125 * jnp.sum(to_state.position**2),
+        )
+        for seed in range(5):
+            key = jax.random.key(seed)
+            x = 0.1
+            y = float(proposal_distribution(jax.random.split(key)[0])[0])
+            _, info = algorithm.step(key, algorithm.init(jnp.array([x])))
+            expected = min(1.0, np.exp((0.5 - 0.125) * (x**2 - y**2)))
+            np.testing.assert_allclose(info.acceptance_rate, expected, rtol=1e-5)
+
+    def test_proposal_logdensity_is_required(self):
+        """``irmh`` and its kernel raise a ``TypeError`` without
+        ``proposal_logdensity_fn``. Leaving it out used to accept moves as if the
+        proposal were symmetric, which targets pi * q instead of pi."""
+        logdensity_fn = lambda x: -0.5 * jnp.sum(x**2)
+        proposal_distribution = lambda key: jax.random.normal(key, (1,))
+        missing = "missing 1 required positional argument: 'proposal_logdensity_fn'"
+        with self.assertRaisesRegex(TypeError, missing):
+            blackjax.irmh(logdensity_fn, proposal_distribution)
+        state = blackjax.irmh.init(jnp.zeros(1), logdensity_fn)
+        with self.assertRaisesRegex(TypeError, missing):
+            build_irmh()(jax.random.key(0), state, logdensity_fn, proposal_distribution)
 
 
 class RMHProposalTest(unittest.TestCase):
@@ -159,8 +192,8 @@ class RMHTransitionEnergyTest(unittest.TestCase):
         one_state = RWState(None, 50.0)
         another_state = RWState(None, 30.0)
 
-        def proposal_logdensity(new_state, prev_state):
-            return 100 if new_state == one_state else 200
+        def proposal_logdensity(from_state, to_state):
+            return 100 if from_state == one_state else 200
 
         energy = build_rmh_transition_energy(None)
         np.testing.assert_allclose(energy(one_state, another_state), -30.0)

@@ -185,6 +185,41 @@ class SGHMCKernelTest(BlackJAXTest):
         )
         chex.assert_trees_all_equal_shapes(position, new_position)
 
+    def test_zero_grad_temp0_position_unchanged(self):
+        """With zero gradient and temperature=0 the position does not move."""
+        position = jnp.array([1.0, -2.0, 0.5])
+        new_position = sghmc.build_kernel()(
+            self.next_key(),
+            position,
+            _make_zero_grad_estimator(),
+            MINIBATCH,
+            self.step_size,
+            5,
+            temperature=0.0,
+        )
+        np.testing.assert_allclose(new_position, position, atol=1e-6)
+
+    def test_momentum_refresh_scales_with_temperature(self):
+        """One step moves by step_size * momentum, with momentum ~ N(0, temperature)."""
+        position = jnp.zeros(3)
+
+        def momentum(temperature):
+            new_position = sghmc.build_kernel()(
+                jax.random.key(0),
+                position,
+                _make_zero_grad_estimator(),
+                MINIBATCH,
+                0.1,
+                1,
+                temperature,
+            )
+            return new_position / 0.1
+
+        for temperature in (0.25, 4.0):
+            np.testing.assert_allclose(
+                momentum(temperature), temperature**0.5 * momentum(1.0), rtol=1e-5
+            )
+
     def test_zero_grad_temp0_deterministic(self):
         """With zero gradient and temperature=0, two calls give identical result."""
         position = jnp.array([1.0, 2.0])
@@ -286,6 +321,24 @@ class SGNHTKernelTest(BlackJAXTest):
         new_state = algo.step(self.next_key(), state, MINIBATCH, self.step_size)
         self.assertIsInstance(new_state, sgnht.SGNHTState)
 
+    def test_top_level_api_init_xi(self):
+        """An explicit init_xi is used as is; alpha is only the default."""
+        position = jnp.zeros(4)
+        algo = sgnht.as_top_level_api(_make_grad_estimator(), alpha=self.alpha)
+
+        state = algo.init(position, self.next_key())
+        np.testing.assert_allclose(state.xi, self.alpha)
+
+        # A zero thermostat is a valid choice, not a request for the default.
+        state = algo.init(position, self.next_key(), 0.0)
+        np.testing.assert_allclose(state.xi, 0.0)
+
+        # init_xi can be an array, e.g. one thermostat per chain under vmap.
+        keys = jax.random.split(self.next_key(), 3)
+        init_xi = jnp.array([0.0, 0.5, 2.0])
+        states = jax.vmap(algo.init, in_axes=(None, 0, 0))(position, keys, init_xi)
+        np.testing.assert_allclose(states.xi, init_xi)
+
     def test_jit_compatible(self):
         """Kernel is JIT-compilable."""
         position = jnp.ones(3)
@@ -357,6 +410,113 @@ class CSGLDKernelTest(BlackJAXTest):
         )
         # energy_pdf should still be approximately non-negative
         assert jnp.all(new_state.energy_pdf >= 0)
+
+    def test_zero_energy_pdf_entries_stay_finite(self):
+        """Underflowed zero entries in energy_pdf must not produce inf/NaN."""
+        position = jnp.array([2.0])
+        grad_estimator = lambda position, minibatch: -position
+        key = self.next_key()
+        kernel = csgld.build_kernel(4, self.energy_gap)
+
+        # Adjacent bin underflowed to zero with zeta=1
+        energy_pdf = jnp.array([0.0, 0.0, 0.0, 1.0], dtype=jnp.float32)
+        new_state = kernel(
+            key,
+            csgld.ContourSGLDState(position, energy_pdf, 3),
+            self._make_logdensity_estimator(),
+            grad_estimator,
+            MINIBATCH,
+            0.01,
+            step_size_stoch=1e-2,
+            zeta=1.0,
+        )
+        self.assertTrue(bool(jnp.all(jnp.isfinite(new_state.position))))
+        self.assertTrue(bool(jnp.all(jnp.isfinite(new_state.energy_pdf))))
+        self.assertTrue(bool(jnp.all(new_state.energy_pdf > 0)))
+
+        # Both bins zero with zeta=0 must still match SGLD exactly
+        expected = sgld.build_kernel()(key, position, grad_estimator, MINIBATCH, 0.01)
+        zero_both_pdf = jnp.array([0.0, 0.0, 0.0, 0.0], dtype=jnp.float32)
+        new_state_z0 = kernel(
+            key,
+            csgld.ContourSGLDState(position, zero_both_pdf, 3),
+            self._make_logdensity_estimator(),
+            grad_estimator,
+            MINIBATCH,
+            0.01,
+            step_size_stoch=1e-2,
+            zeta=0.0,
+        )
+        np.testing.assert_allclose(new_state_z0.position, expected, rtol=1e-6)
+
+    def test_empty_bin_recovers_when_visited(self):
+        """A bin that underflowed to zero grows again while the chain is in it."""
+        kernel = csgld.build_kernel(4, energy_gap=1.0)
+        # A zero gradient and a negligible step keep the chain in bin 2.
+        position = jnp.array([1.8])
+        state = csgld.ContourSGLDState(position, jnp.array([0.0, 1.0, 0.0, 0.0]), 2)
+
+        def step(state, key):
+            state = kernel(
+                key,
+                state,
+                lambda x, _: -0.5 * jnp.sum(x**2),
+                lambda x, _: jnp.zeros_like(x),
+                MINIBATCH,
+                1e-12,
+                step_size_stoch=0.5,
+            )
+            return state, state.energy_idx
+
+        keys = jax.random.split(self.next_key(), 2000)
+        state, visited = jax.lax.scan(step, state, keys)
+        np.testing.assert_array_equal(visited, 2)
+        self.assertGreater(float(state.energy_pdf[2]), 0.9)
+
+    def test_rarely_visited_bin_underflow_stays_finite(self):
+        """Long chain where rarely visited bins decay past float32 underflow stays finite."""
+        logdensity = lambda x, _: -0.5 * jnp.sum(x**2)
+        gradient = lambda x, _: -x
+        kernel = csgld.build_kernel(num_partitions=50, energy_gap=0.25)
+
+        for zeta in (1.0, 0.0):
+            state = csgld.init(jnp.zeros(1, dtype=jnp.float32), 50)
+            keys = jax.random.split(jax.random.key(3), 5000)
+
+            def step(carry, key):
+                carry = kernel(
+                    key,
+                    carry,
+                    logdensity,
+                    gradient,
+                    0.0,
+                    1e-2,
+                    step_size_stoch=0.5,
+                    zeta=zeta,
+                )
+                return carry, carry.position[0]
+
+            final_state, xs = jax.lax.scan(step, state, keys)
+            self.assertTrue(bool(jnp.all(jnp.isfinite(xs))))
+            self.assertTrue(bool(jnp.all(final_state.energy_pdf > 0)))
+
+    def test_lowest_bin_reduces_to_sgld(self):
+        """In bin 1 the gradient multiplier is 1, whatever ``energy_pdf[0]``."""
+        position = jnp.array([2.0])
+        grad_estimator = lambda position, minibatch: -position
+        key = self.next_key()
+        expected = sgld.build_kernel()(key, position, grad_estimator, MINIBATCH, 0.01)
+        for first_entry in (0.4, 1e-20, 0.0):
+            energy_pdf = jnp.array([first_entry, 0.3, 0.2, 0.1])
+            new_state = csgld.build_kernel(4, self.energy_gap)(
+                key,
+                csgld.ContourSGLDState(position, energy_pdf, 1),
+                self._make_logdensity_estimator(),
+                grad_estimator,
+                MINIBATCH,
+                0.01,
+            )
+            np.testing.assert_allclose(new_state.position, expected, rtol=1e-6)
 
     def test_zeta_zero_reduces_to_sgld(self):
         """With zeta=0, CSGLD reduces to standard SGLD (same gradient multiplier)."""

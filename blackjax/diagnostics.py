@@ -720,9 +720,14 @@ def pareto_khat(x: ArrayLike, tail: str = "both", tail_frac: float = 0.10) -> Ar
     in the internal :func:`_gpdfit`.  The upper tail is modelled directly;
     the lower tail is reflected and modelled as an upper tail.
     """
+    if tail not in ("upper", "lower", "both"):
+        raise ValueError(f"tail must be 'upper', 'lower', or 'both', got {tail!r}.")
+
     x_flat = jnp.asarray(x).ravel()
     n = x_flat.shape[0]
     tail_size = max(int(tail_frac * n), 5)
+    if n <= tail_size:
+        return jnp.asarray(jnp.inf)
 
     x_sorted = jnp.sort(x_flat)  # ascending
 
@@ -766,8 +771,14 @@ def _gpdfit(exceedances: Array) -> tuple[Array, Array]:
     safe_exc = jnp.where(is_degenerate, jnp.ones_like(exceedances), exceedances)
 
     # Grid of candidate rate parameters b.
+    # If >= 25% of tail exceedances are zero (e.g. ties at the threshold or
+    # underflowed tail ratios), fall back to the smallest positive exceedance
+    # so the prior scale does not divide by zero.
+    q25 = safe_exc[int(n / 4 + 0.5) - 1]
+    min_pos = jnp.min(jnp.where(safe_exc >= tiny, safe_exc, safe_exc[-1]))
+    scale_exc = jnp.where(q25 >= tiny, q25, min_pos)
     b = 1.0 - jnp.sqrt(m_est / (jnp.arange(1, m_est + 1) - 0.5))
-    b = b / (prior_bs * safe_exc[int(n / 4 + 0.5) - 1])
+    b = b / (prior_bs * scale_exc)
     b = b + 1.0 / safe_exc[-1]
 
     # k estimate for each b (mean log1p).
@@ -775,7 +786,7 @@ def _gpdfit(exceedances: Array) -> tuple[Array, Array]:
 
     # Profile log-likelihood weights.
     len_scale = n * (jnp.log(-b / k_ary) - k_ary - 1.0)
-    w = jnp.exp(len_scale - jax.nn.logsumexp(len_scale))
+    w = jax.nn.softmax(len_scale)
 
     # Posterior mean of b, then derive k and sigma.
     b_post = jnp.sum(b * w)

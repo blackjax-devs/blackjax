@@ -280,8 +280,10 @@ def iterative_nuts_proposal(
             initial_state, max_num_expansions
         )
         initial_energy = _compute_energy(initial_state)  # H0 of the HMC step
+        # The weight takes the energy's dtype: a Python ``0.0`` is float64 under
+        # x64 and breaks the ``cond`` in ``expand_once`` for a float32 chain.
         initial_proposal = proposal.Proposal(
-            initial_state, initial_energy, 0.0, -np.inf
+            initial_state, initial_energy, jnp.zeros_like(initial_energy), -np.inf
         )
         initial_trajectory = trajectory.Trajectory(
             initial_state,
