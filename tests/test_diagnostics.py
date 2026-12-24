@@ -129,6 +129,88 @@ class DiagnosticsTest(chex.TestCase):
         np.testing.assert_allclose(ess_val, num_chains * self.num_samples, rtol=10)
 
     @chex.all_variants(with_pmap=False)
+    @parameterized.parameters(
+        # (num_superchains, num_chains, num_samples, event_shape)
+        (4, 8, 100, ()),
+        (4, 8, 100, (3,)),
+        (8, 4, 50, (5,)),
+        (4, 1, 200, ()),  # M=1: reduces to classical Rhat
+    )
+    def test_nested_rhat_converged(
+        self, num_superchains, num_chains, num_samples, event_shape
+    ):
+        """Nested Rhat should be close to 1 for IID samples from the target."""
+        rng_key = jax.random.key(self.test_seed)
+        sample_shape = (num_superchains, num_chains, num_samples) + event_shape
+        mc_samples = jax.random.normal(rng_key, shape=sample_shape)
+
+        nested_rhat_fn = self.variant(diagnostics.nested_rhat)
+        nrhat_val = nested_rhat_fn(mc_samples)
+        np.testing.assert_array_equal(nrhat_val.shape, event_shape)
+        np.testing.assert_allclose(nrhat_val, 1.0, rtol=0.05)
+
+    @chex.all_variants(with_pmap=False)
+    def test_nested_rhat_detects_nonconvergence(self):
+        """Nested Rhat >> 1 when superchains have different means (bias)."""
+        rng_key = jax.random.key(self.test_seed)
+        K, M, N = 4, 8, 100
+        # Each superchain draws from a distribution with a different mean,
+        # simulating chains that haven't converged from their initial points.
+        means = jnp.array([0.0, 5.0, -5.0, 10.0]).reshape(K, 1, 1)
+        samples = means + jax.random.normal(rng_key, shape=(K, M, N))
+
+        nested_rhat_fn = self.variant(diagnostics.nested_rhat)
+        nrhat_val = nested_rhat_fn(samples)
+        # Should be well above 1 since superchains haven't converged
+        self.assertGreater(float(nrhat_val), 2.0)
+
+    @chex.all_variants(with_pmap=False)
+    def test_nested_rhat_m1_matches_classical(self):
+        """With one chain per superchain, nested Rhat is close to classical Rhat."""
+        rng_key = jax.random.key(self.test_seed)
+        K, N = 10, 500
+        # IID samples: both should be close to 1
+        samples_nested = jax.random.normal(rng_key, shape=(K, 1, N))
+        samples_classical = samples_nested.squeeze(axis=1)  # (K, N)
+
+        nested_rhat_fn = self.variant(diagnostics.nested_rhat)
+        classical_rhat_fn = self.variant(diagnostics.potential_scale_reduction)
+
+        nrhat_val = nested_rhat_fn(samples_nested)
+        rhat_val = classical_rhat_fn(samples_classical)
+        np.testing.assert_allclose(nrhat_val, rhat_val, rtol=0.01)
+
+    @parameterized.parameters((5, 40), (5, 1), (1, 40))
+    def test_nested_rhat_matches_definition(self, num_chains, num_samples):
+        """Agrees with equations 6-8 written in NumPy, whatever the axis order."""
+        rng = np.random.default_rng(0)
+        draws = rng.normal(size=(6, num_chains, num_samples, 3))
+        draws += 0.5 * rng.normal(size=(6, 1, 1, 3))
+
+        between = draws.mean(axis=(1, 2)).var(axis=0, ddof=1)
+        within = np.zeros((6, 3))
+        if num_chains > 1:
+            within += draws.mean(axis=2).var(axis=1, ddof=1)
+        if num_samples > 1:
+            within += draws.var(axis=2, ddof=1).mean(axis=1)
+        expected = np.sqrt(1 + between / within.mean(axis=0))
+
+        actual = diagnostics.nested_rhat(jnp.asarray(draws))
+        np.testing.assert_allclose(actual, expected, rtol=1e-5)
+        moved = jnp.asarray(np.moveaxis(draws, 3, 0))
+        actual = diagnostics.nested_rhat(moved, -3, -2, -1)
+        np.testing.assert_allclose(actual, expected, rtol=1e-5)
+
+    @chex.all_variants(with_pmap=False)
+    def test_nested_rhat_requires_multiple_superchains(self):
+        """Nested Rhat should raise when K < 2."""
+        rng_key = jax.random.key(self.test_seed)
+        samples = jax.random.normal(rng_key, shape=(1, 4, 100))
+        nested_rhat_fn = self.variant(diagnostics.nested_rhat)
+        with self.assertRaises(AssertionError):
+            nested_rhat_fn(samples)
+
+    @chex.all_variants(with_pmap=False)
     @parameterized.parameters(1, 2)
     def test_ess_returns_zero_for_numerically_degenerate_chains(self, num_chains):
         num_samples = 2000

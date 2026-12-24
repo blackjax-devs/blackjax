@@ -15,7 +15,7 @@ from .adaptation.staged_adaptation import staged_adaptation
 from .adaptation.window_adaptation import window_adaptation
 from .base import SamplingAlgorithm, VIAlgorithm
 from .diagnostics import effective_sample_size as ess
-from .diagnostics import ess_bulk, ess_tail, pareto_khat, rhat
+from .diagnostics import ess_bulk, ess_tail, nested_rhat, pareto_khat, rhat
 from .mcmc import adjusted_mclmc as _adjusted_mclmc
 from .mcmc import adjusted_mclmc_dynamic as _adjusted_mclmc_dynamic
 from .mcmc import barker as _barker
@@ -315,6 +315,7 @@ __all__ = [
     "ess",  # diagnostics
     "ess_bulk",
     "ess_tail",
+    "nested_rhat",
     "pareto_khat",
     "rhat",
     "SamplingAlgorithm",  # base
