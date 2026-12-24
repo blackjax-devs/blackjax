@@ -206,8 +206,9 @@ def approximate(
     else:
         elbo, beta, gamma = jax.vmap(path_finder_body_fn)((path_indices, rng_keys))
 
+    # The path holds the starting point followed by `iter_num` iterates.
     elbo = jnp.where(
-        (jnp.arange(path_size) < (status.iter_num)) & jnp.isfinite(elbo),
+        (jnp.arange(path_size) <= status.iter_num) & jnp.isfinite(elbo),
         elbo,
         -jnp.inf,
     )
