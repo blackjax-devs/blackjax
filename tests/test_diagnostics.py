@@ -1355,17 +1355,38 @@ class VSBCTest(chex.TestCase):
         assert scale.nominal_pvalue == 1
 
     def test_exact_ks_with_ties(self):
-        # Four zeroes and four ones. Only two of 70 labelings separate them.
-        d, p = diagnostics._vsbc_ks(jnp.zeros(4))
+        # Four tied values and their reflections. Only two of 70 labelings separate them.
+        d, p = diagnostics._vsbc_ks(-jnp.ones(4))
         assert d == 1
         np.testing.assert_allclose(p, 2 / 70, rtol=1e-6)
 
     def test_asymptotic_ks(self):
 
-        u = jnp.where(jnp.arange(1000) < 525, 0.25, 0.75)
-        d, p = jax.jit(diagnostics._vsbc_ks)(u)
+        z = jnp.where(jnp.arange(1000) < 525, -1.0, 1.0)
+        d, p = jax.jit(diagnostics._vsbc_ks)(z)
         np.testing.assert_allclose(d, 0.05, atol=1e-7)
         np.testing.assert_allclose(p, kstwobign.sf(np.sqrt(500) * 0.05), rtol=1e-5)
+
+    def test_symmetric_but_too_narrow_fit_is_not_flagged(self):
+        """Truths far in both tails are symmetric, although ndtr rounds to 1 on one side."""
+        magnitude = jnp.linspace(6.0, 12.0, 100)
+        draws = jnp.array([-1.0, 1.0]) / jnp.sqrt(2.0)  # mean 0, sd 1
+
+        def prior(key):
+            index = jax.random.randint(key, (), 0, 100)
+            return magnitude[index] * jax.random.rademacher(key, (), jnp.float32)
+
+        result = diagnostics.vsbc(
+            jax.random.key(0), prior, lambda k, t: t, lambda k, y: draws, 400
+        )
+        z = np.array(
+            [
+                prior(jax.random.split(k, 3)[0])
+                for k in jax.random.split(jax.random.key(0), 400)
+            ]
+        )
+        reference = ks_2samp(z, -z, method="asymp").statistic
+        np.testing.assert_allclose(result.statistic, reference, atol=1e-6)
 
     def test_invalid_fits_are_not_silently_discarded(self):
         def run(n, draws):
