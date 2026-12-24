@@ -90,6 +90,37 @@ class SVGDUnitTest(BlackJAXTest):
         self.assertEqual(updated["extra"], 2.0)
         assert float(updated["length_scale"]) != 1.0
 
+    def test_median_heuristic_single_particle_preserves_length_scale(self):
+        """median_heuristic preserves length_scale when given a single particle."""
+        particles = jnp.array([[2.0, -1.0]])
+        params = {"length_scale": 2.5}
+        updated = median_heuristic(params, particles)
+        np.testing.assert_allclose(updated["length_scale"], 2.5)
+
+    def test_median_heuristic_coincident_particles_avoids_zero_length_scale(self):
+        """median_heuristic falls back to a positive length_scale when median distance is 0."""
+        particles = jnp.ones((5, 2))
+        updated = median_heuristic({"length_scale": 2.5}, particles)
+        np.testing.assert_allclose(updated["length_scale"], 2.5)
+
+        updated_nonpositive = median_heuristic({"length_scale": 0.0}, particles)
+        np.testing.assert_allclose(updated_nonpositive["length_scale"], 1.0)
+
+    def test_svgd_steps_stay_finite_for_single_and_coincident_particles(self):
+        """Multi-step SVGD stays finite for single-particle and coincident initializations."""
+        svgd = blackjax.svgd(lambda x: -x, self.optimizer)
+
+        for particles in (jnp.array([[2.0, -1.0]]), jnp.ones((5, 2))):
+            state = svgd.init(particles)
+
+            def scan_step(carry, _):
+                return svgd.step(carry), None
+
+            final_state, _ = jax.lax.scan(scan_step, state, None, length=3)
+            assert jnp.all(jnp.isfinite(final_state.particles))
+            assert jnp.isfinite(final_state.kernel_parameters["length_scale"])
+            assert float(final_state.kernel_parameters["length_scale"]) > 0.0
+
     # ---- init / SVGDState ----
 
     def test_init_returns_svgd_state(self):
