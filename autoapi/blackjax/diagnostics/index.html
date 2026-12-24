@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.adaptation.window_adaptation" href="../adaptation/window_adaptation/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8c121ab8c" />
+  <meta name="docsearch:version" content="0.1.dev1+g049e473a6" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -477,6 +477,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#functions">Functions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#module-contents">Module Contents</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.potential_scale_reduction"><code class="docutils literal notranslate"><span class="pre">potential_scale_reduction()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.nested_rhat"><code class="docutils literal notranslate"><span class="pre">nested_rhat()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.rhat"><code class="docutils literal notranslate"><span class="pre">rhat()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.effective_sample_size"><code class="docutils literal notranslate"><span class="pre">effective_sample_size()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.ess_bulk"><code class="docutils literal notranslate"><span class="pre">ess_bulk()</span></code></a></li>
@@ -494,16 +495,16 @@
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.rate_threshold"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rate_threshold</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.multinomial_p_value"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.multinomial_p_value</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id0"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.warn</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id5"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.flagged</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id6"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_flagged</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id7"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rates</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id6"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.flagged</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id7"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_flagged</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id8"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rates</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.early_rate"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.early_rate</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.late_rate"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.late_rate</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id8"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.median_other_rate</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id9"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.total_divergences</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id10"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_chains</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id11"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rate_threshold</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id12"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.multinomial_p_value</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id9"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.median_other_rate</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id10"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.total_divergences</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id11"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_chains</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id12"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rate_threshold</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id13"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.multinomial_p_value</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.divergence_concentration"><code class="docutils literal notranslate"><span class="pre">divergence_concentration()</span></code></a></li>
@@ -511,6 +512,13 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.format_divergence_warning"><code class="docutils literal notranslate"><span class="pre">format_divergence_warning()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.imq_kernel"><code class="docutils literal notranslate"><span class="pre">imq_kernel()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.kernelized_stein_discrepancy"><code class="docutils literal notranslate"><span class="pre">kernelized_stein_discrepancy()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult"><code class="docutils literal notranslate"><span class="pre">VSBCResult</span></code></a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult.probabilities"><code class="docutils literal notranslate"><span class="pre">VSBCResult.probabilities</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult.statistic"><code class="docutils literal notranslate"><span class="pre">VSBCResult.statistic</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult.nominal_pvalue"><code class="docutils literal notranslate"><span class="pre">VSBCResult.nominal_pvalue</span></code></a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.vsbc"><code class="docutils literal notranslate"><span class="pre">vsbc()</span></code></a></li>
 </ul>
 </li>
 </ul>
@@ -526,13 +534,16 @@
                   
   <section id="module-blackjax.diagnostics">
 <span id="blackjax-diagnostics"></span><h1>blackjax.diagnostics<a class="headerlink" href="#module-blackjax.diagnostics" title="Link to this heading">#</a></h1>
-<p>MCMC diagnostics.</p>
+<p>MCMC and variational inference diagnostics.</p>
 <section id="classes">
 <h2>Classes<a class="headerlink" href="#classes" title="Link to this heading">#</a></h2>
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
 <tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.DivergenceConcentrationReport" title="blackjax.diagnostics.DivergenceConcentrationReport"><code class="xref py py-obj docutils literal notranslate"><span class="pre">DivergenceConcentrationReport</span></code></a></p></td>
 <td><p>Per-run divergence-concentration diagnostic report.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.VSBCResult" title="blackjax.diagnostics.VSBCResult"><code class="xref py py-obj docutils literal notranslate"><span class="pre">VSBCResult</span></code></a></p></td>
+<td><p>Marginal calibration probabilities, two-sided KS distance and nominal p-value.</p></td>
 </tr>
 </tbody>
 </table>
@@ -545,38 +556,44 @@
 <tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.potential_scale_reduction" title="blackjax.diagnostics.potential_scale_reduction"><code class="xref py py-obj docutils literal notranslate"><span class="pre">potential_scale_reduction</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Gelman and Rubin (1992)'s potential scale reduction for computing multiple MCMC chain convergence.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.rhat" title="blackjax.diagnostics.rhat"><code class="xref py py-obj docutils literal notranslate"><span class="pre">rhat</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.nested_rhat" title="blackjax.diagnostics.nested_rhat"><code class="xref py py-obj docutils literal notranslate"><span class="pre">nested_rhat</span></code></a>(→ blackjax.types.Array)</p></td>
+<td><p>Nested <span class="math notranslate nohighlight">\(\hat{R}\)</span> for assessing MCMC convergence with many short chains.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.rhat" title="blackjax.diagnostics.rhat"><code class="xref py py-obj docutils literal notranslate"><span class="pre">rhat</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Rank-normalized split-R̂ (Vehtari et al. 2021).</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.effective_sample_size" title="blackjax.diagnostics.effective_sample_size"><code class="xref py py-obj docutils literal notranslate"><span class="pre">effective_sample_size</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.effective_sample_size" title="blackjax.diagnostics.effective_sample_size"><code class="xref py py-obj docutils literal notranslate"><span class="pre">effective_sample_size</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Compute estimate of the effective sample size (ess).</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.ess_bulk" title="blackjax.diagnostics.ess_bulk"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ess_bulk</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.ess_bulk" title="blackjax.diagnostics.ess_bulk"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ess_bulk</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Bulk effective sample size (rank-normalized split-chain ESS).</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.ess_tail" title="blackjax.diagnostics.ess_tail"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ess_tail</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.ess_tail" title="blackjax.diagnostics.ess_tail"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ess_tail</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Tail effective sample size.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.pareto_khat" title="blackjax.diagnostics.pareto_khat"><code class="xref py py-obj docutils literal notranslate"><span class="pre">pareto_khat</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.pareto_khat" title="blackjax.diagnostics.pareto_khat"><code class="xref py py-obj docutils literal notranslate"><span class="pre">pareto_khat</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Pareto shape parameter k̂ for tail diagnosis.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.psis_weights" title="blackjax.diagnostics.psis_weights"><code class="xref py py-obj docutils literal notranslate"><span class="pre">psis_weights</span></code></a>(→ tuple[blackjax.types.Array, ...)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.psis_weights" title="blackjax.diagnostics.psis_weights"><code class="xref py py-obj docutils literal notranslate"><span class="pre">psis_weights</span></code></a>(→ tuple[blackjax.types.Array, ...)</p></td>
 <td><p>Pareto Smoothed Importance Sampling (PSIS) log weights.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.divergence_concentration" title="blackjax.diagnostics.divergence_concentration"><code class="xref py py-obj docutils literal notranslate"><span class="pre">divergence_concentration</span></code></a>(→ DivergenceConcentrationReport)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.divergence_concentration" title="blackjax.diagnostics.divergence_concentration"><code class="xref py py-obj docutils literal notranslate"><span class="pre">divergence_concentration</span></code></a>(→ DivergenceConcentrationReport)</p></td>
 <td><p>Flag a run where sampling-phase divergences concentrate on a minority of chains.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.divergence_concentration_from_counts" title="blackjax.diagnostics.divergence_concentration_from_counts"><code class="xref py py-obj docutils literal notranslate"><span class="pre">divergence_concentration_from_counts</span></code></a>(...)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.divergence_concentration_from_counts" title="blackjax.diagnostics.divergence_concentration_from_counts"><code class="xref py py-obj docutils literal notranslate"><span class="pre">divergence_concentration_from_counts</span></code></a>(...)</p></td>
 <td><p>Same as <a class="reference internal" href="#blackjax.diagnostics.divergence_concentration" title="blackjax.diagnostics.divergence_concentration"><code class="xref py py-func docutils literal notranslate"><span class="pre">divergence_concentration()</span></code></a>, from precomputed per-chain counts.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.format_divergence_warning" title="blackjax.diagnostics.format_divergence_warning"><code class="xref py py-obj docutils literal notranslate"><span class="pre">format_divergence_warning</span></code></a>(→ str)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.format_divergence_warning" title="blackjax.diagnostics.format_divergence_warning"><code class="xref py py-obj docutils literal notranslate"><span class="pre">format_divergence_warning</span></code></a>(→ str)</p></td>
 <td><p>Render a <a class="reference internal" href="#blackjax.diagnostics.DivergenceConcentrationReport" title="blackjax.diagnostics.DivergenceConcentrationReport"><code class="xref py py-class docutils literal notranslate"><span class="pre">DivergenceConcentrationReport</span></code></a> as a human-readable message.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.imq_kernel" title="blackjax.diagnostics.imq_kernel"><code class="xref py py-obj docutils literal notranslate"><span class="pre">imq_kernel</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.imq_kernel" title="blackjax.diagnostics.imq_kernel"><code class="xref py py-obj docutils literal notranslate"><span class="pre">imq_kernel</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Inverse multiquadric kernel <code class="docutils literal notranslate"><span class="pre">(c²</span> <span class="pre">+</span> <span class="pre">||x-y||²)**beta</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.kernelized_stein_discrepancy" title="blackjax.diagnostics.kernelized_stein_discrepancy"><code class="xref py py-obj docutils literal notranslate"><span class="pre">kernelized_stein_discrepancy</span></code></a>(→ blackjax.types.Array)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.diagnostics.kernelized_stein_discrepancy" title="blackjax.diagnostics.kernelized_stein_discrepancy"><code class="xref py py-obj docutils literal notranslate"><span class="pre">kernelized_stein_discrepancy</span></code></a>(→ blackjax.types.Array)</p></td>
 <td><p>Estimate squared kernelized Stein discrepancy with a V- or U-statistic.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.diagnostics.vsbc" title="blackjax.diagnostics.vsbc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">vsbc</span></code></a>(→ blackjax.types.ArrayTree)</p></td>
+<td><p>Variational simulation-based calibration (VSBC) of Gaussian approximations.</p></td>
 </tr>
 </tbody>
 </table>
@@ -608,7 +625,56 @@ contains a chain dimension and a sample dimension.</p></li>
 <p>where <span class="math notranslate nohighlight">\(W\)</span> is the within-chain variance and <span class="math notranslate nohighlight">\(\hat{V}\)</span> is the posterior variance
 estimate for the pooled traces. This is the potential scale reduction factor, which
 converges to unity when each of the traces is a sample from the target posterior. Values
-greater than one indicate that one or more chains have not yet converged <span class="bibtex-citation" id="id1">[<a class="reference internal" href="../../../bib.html#id6" title="Potential scale reduction, stan manual. URL: https://mc-stan.org/docs/2_27/reference-manual/notation-for-samples-chains-and-draws.html#potential-scale-reduction.">stac</a>, <a class="reference internal" href="../../../bib.html#id5" title="Andrew Gelman and Donald B Rubin. Inference from iterative simulation using multiple sequences. Statistical science, pages 457–472, 1992.">GR92</a>]</span>.</p>
+greater than one indicate that one or more chains have not yet converged <span class="bibtex-citation" id="id1">[<a class="reference internal" href="../../../bib.html#id8" title="Potential scale reduction, stan manual. URL: https://mc-stan.org/docs/2_27/reference-manual/notation-for-samples-chains-and-draws.html#potential-scale-reduction.">stac</a>, <a class="reference internal" href="../../../bib.html#id6" title="Andrew Gelman and Donald B Rubin. Inference from iterative simulation using multiple sequences. Statistical science, pages 457–472, 1992.">GR92</a>]</span>.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="blackjax.diagnostics.nested_rhat">
+<span class="sig-name descname"><span class="pre">nested_rhat</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">input_array</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">ChainArray</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">superchain_axis</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">chain_axis</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sample_axis</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">2</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">blackjax.types.Array</span></span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#nested_rhat"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.nested_rhat" title="Link to this definition">#</a></dt>
+<dd><p>Nested <span class="math notranslate nohighlight">\(\hat{R}\)</span> for assessing MCMC convergence with many short chains.</p>
+<p>Nested <span class="math notranslate nohighlight">\(\hat{R}\)</span> generalises the potential scale reduction factor to
+a <em>nested</em> design where chains are grouped into <em>superchains</em>.  It monitors
+the nonstationary variance (related to warmup bias) while the persistent
+variance shrinks with the number of chains, making it well-suited for the
+many-short-chains regime common on GPUs.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>input_array</strong> – An array whose axes include a superchain dimension, a chain dimension,
+and a sample dimension.  Any remaining axes are treated as parameter
+dimensions and the diagnostic is computed element-wise over them.</p></li>
+<li><p><strong>superchain_axis</strong> – The axis indexing superchains (K).  Default 0.</p></li>
+<li><p><strong>chain_axis</strong> – The axis indexing chains within a superchain (M).  Default 1.</p></li>
+<li><p><strong>sample_axis</strong> – The axis indexing samples within a chain (N).  Default 2.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Nested <span class="math notranslate nohighlight">\(\hat{R}_\nu\)</span> with the superchain, chain, and sample
+dimensions squeezed out.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Array</p>
+</dd>
+</dl>
+<p class="rubric">Notes</p>
+<p>Following Definition 2.2 in <span class="bibtex-citation" id="id2">[<a class="reference internal" href="../../../bib.html#id7" title="Charles C. Margossian, Matthew D. Hoffman, Pavel Sountsov, Lionel Riou-Durand, Aki Vehtari, and Andrew Gelman. Nested $\widehat R$: assessing the convergence of Markov chain Monte Carlo when running many short chains. Bayesian Analysis, 2025. doi:10.1214/24-BA1453.">MHS+25</a>]</span>, we compute</p>
+<div class="math notranslate nohighlight">
+\[\hat{B}_\nu = \frac{1}{K-1}\sum_{k=1}^{K}
+    \bigl(\bar{f}^{(\cdot\cdot k)} - \bar{f}^{(\cdots)}\bigr)^2,\]</div>
+<div class="math notranslate nohighlight">
+\[\hat{W}_\nu = \frac{1}{K}\sum_{k=1}^{K}
+    \bigl(\hat{B}_k + \hat{W}_k\bigr),\]</div>
+<p>where <span class="math notranslate nohighlight">\(\hat{B}_k\)</span> is the between-chain variance within superchain
+<em>k</em> (0 when <em>M</em> = 1) and <span class="math notranslate nohighlight">\(\hat{W}_k\)</span> is the within-chain variance
+(0 when <em>N</em> = 1).  Then</p>
+<div class="math notranslate nohighlight">
+\[\hat{R}_\nu = \sqrt{1 + \frac{\hat{B}_\nu}{\hat{W}_\nu}}.\]</div>
+<p>When <em>M</em> = 1 this is close to, but not the same as,
+<a class="reference internal" href="#blackjax.diagnostics.potential_scale_reduction" title="blackjax.diagnostics.potential_scale_reduction"><code class="xref py py-func docutils literal notranslate"><span class="pre">potential_scale_reduction()</span></code></a>: the latter has <span class="math notranslate nohighlight">\((N-1)/N\)</span> in place of
+the 1 under the square root.</p>
+<p>The chains of a superchain should start from the same point, and different
+superchains from different points. Otherwise the diagnostic cannot detect that
+the chains still depend on where they started.</p>
 </dd></dl>
 
 <dl class="py function">
@@ -699,9 +765,9 @@ contains a chain dimension and a sample dimension.</p></li>
 <p>where <span class="math notranslate nohighlight">\(M\)</span> is the number of chains, <span class="math notranslate nohighlight">\(N\)</span> the number of draws,
 <span class="math notranslate nohighlight">\(\hat{\rho}_t\)</span> is the estimated _autocorrelation at lag <span class="math notranslate nohighlight">\(t\)</span>, and
 <span class="math notranslate nohighlight">\(K\)</span> is the last integer for which <span class="math notranslate nohighlight">\(\hat{P}_{K} = \hat{\rho}_{2K} +
-\hat{\rho}_{2K+1}\)</span> is still positive <span class="bibtex-citation" id="id2">[<a class="reference internal" href="../../../bib.html#id7" title="Effective sample size, stan manual. URL: https://mc-stan.org/docs/2_27/reference-manual/effective-sample-size-section.html.">staa</a>, <a class="reference internal" href="../../../bib.html#id11" title="Andrew Gelman, John B Carlin, Hal S Stern, and Donald B Rubin. Bayesian data analysis. Chapman and Hall/CRC, 1995.">GCSR95</a>]</span>.</p>
+\hat{\rho}_{2K+1}\)</span> is still positive <span class="bibtex-citation" id="id3">[<a class="reference internal" href="../../../bib.html#id9" title="Effective sample size, stan manual. URL: https://mc-stan.org/docs/2_27/reference-manual/effective-sample-size-section.html.">staa</a>, <a class="reference internal" href="../../../bib.html#id13" title="Andrew Gelman, John B Carlin, Hal S Stern, and Donald B Rubin. Bayesian data analysis. Chapman and Hall/CRC, 1995.">GCSR95</a>]</span>.</p>
 <p>The current implementation is similar to Stan, which uses Geyer’s initial monotone sequence
-criterion <span class="bibtex-citation" id="id3">[<a class="reference internal" href="../../../bib.html#id12" title="Charles J Geyer. Practical markov chain monte carlo. Statistical science, pages 473–483, 1992.">Gey92</a>, <a class="reference internal" href="../../../bib.html#id13" title="Charles J Geyer. Introduction to markov chain monte carlo. Handbook of Markov Chain Monte Carlo, 20116022:45, 2011.">Gey11</a>]</span>.</p>
+criterion <span class="bibtex-citation" id="id4">[<a class="reference internal" href="../../../bib.html#id14" title="Charles J Geyer. Practical markov chain monte carlo. Statistical science, pages 473–483, 1992.">Gey92</a>, <a class="reference internal" href="../../../bib.html#id15" title="Charles J Geyer. Introduction to markov chain monte carlo. Handbook of Markov Chain Monte Carlo, 20116022:45, 2011.">Gey11</a>]</span>.</p>
 </dd></dl>
 
 <dl class="py function">
@@ -827,7 +893,7 @@ the lower tail is reflected and modelled as an upper tail.</p>
 <dt class="sig sig-object py" id="blackjax.diagnostics.psis_weights">
 <span class="sig-name descname"><span class="pre">psis_weights</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">log_ratios</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.Array</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">r_eff</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">1.0</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><span class="pre">blackjax.types.Array</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#psis_weights"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.psis_weights" title="Link to this definition">#</a></dt>
 <dd><p>Pareto Smoothed Importance Sampling (PSIS) log weights.</p>
-<p>Implements the PSIS smoothing step from <span class="bibtex-citation" id="id4">[<a class="reference internal" href="../../../bib.html#id4" title="Aki Vehtari, Andrew Gelman, and Jonah Gabry. Practical bayesian model evaluation using leave-one-out cross-validation and WAIC. Statistics and Computing, 27(5):1413–1432, 2017.">VGG17</a>]</span>:
+<p>Implements the PSIS smoothing step from <span class="bibtex-citation" id="id5">[<a class="reference internal" href="../../../bib.html#id4" title="Aki Vehtari, Andrew Gelman, and Jonah Gabry. Practical bayesian model evaluation using leave-one-out cross-validation and WAIC. Statistics and Computing, 27(5):1413–1432, 2017.">VGG17</a>]</span>:
 the <code class="docutils literal notranslate"><span class="pre">M</span></code> largest importance ratios (in ratio space) are replaced by sorted
 Generalised Pareto quantiles fitted by the empirical Bayes estimator of
 Zhang &amp; Stephens (2009), then all weights are normalised.</p>
@@ -947,18 +1013,18 @@ Context only; never drives <code class="docutils literal notranslate"><span clas
 <dd></dd></dl>
 
 <dl class="py attribute">
-<dt class="sig sig-object py" id="id5">
-<span class="sig-name descname"><span class="pre">flagged</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.flagged"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id5" title="Link to this definition">#</a></dt>
-<dd></dd></dl>
-
-<dl class="py attribute">
 <dt class="sig sig-object py" id="id6">
-<span class="sig-name descname"><span class="pre">num_flagged</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.num_flagged"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id6" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">flagged</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.flagged"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id6" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="id7">
-<span class="sig-name descname"><span class="pre">rates</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.rates"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id7" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">num_flagged</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.num_flagged"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id7" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="id8">
+<span class="sig-name descname"><span class="pre">rates</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.rates"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id8" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -972,28 +1038,28 @@ Context only; never drives <code class="docutils literal notranslate"><span clas
 <dd></dd></dl>
 
 <dl class="py attribute">
-<dt class="sig sig-object py" id="id8">
-<span class="sig-name descname"><span class="pre">median_other_rate</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.median_other_rate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id8" title="Link to this definition">#</a></dt>
-<dd></dd></dl>
-
-<dl class="py attribute">
 <dt class="sig sig-object py" id="id9">
-<span class="sig-name descname"><span class="pre">total_divergences</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.total_divergences"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id9" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">median_other_rate</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.median_other_rate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id9" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="id10">
-<span class="sig-name descname"><span class="pre">num_chains</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.num_chains"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id10" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">total_divergences</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.total_divergences"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id10" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="id11">
-<span class="sig-name descname"><span class="pre">rate_threshold</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.rate_threshold"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id11" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">num_chains</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.num_chains"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id11" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="id12">
-<span class="sig-name descname"><span class="pre">multinomial_p_value</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.multinomial_p_value"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id12" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">rate_threshold</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.rate_threshold"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id12" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="id13">
+<span class="sig-name descname"><span class="pre">multinomial_p_value</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#DivergenceConcentrationReport.multinomial_p_value"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#id13" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -1080,7 +1146,7 @@ traced code.</p>
 <dd><p>Inverse multiquadric kernel <code class="docutils literal notranslate"><span class="pre">(c²</span> <span class="pre">+</span> <span class="pre">||x-y||²)**beta</span></code>.</p>
 <p>Use <code class="docutils literal notranslate"><span class="pre">c</span> <span class="pre">&gt;</span> <span class="pre">0</span></code> and <code class="docutils literal notranslate"><span class="pre">-1</span> <span class="pre">&lt;</span> <span class="pre">beta</span> <span class="pre">&lt;</span> <span class="pre">0</span></code>. Bind non-default parameters with
 <code class="docutils literal notranslate"><span class="pre">functools.partial</span></code>. Convergence guarantees additionally require target
-conditions; see <span class="bibtex-citation" id="id13">[<a class="reference internal" href="../../../bib.html#id57" title="Jackson Gorham and Lester Mackey. Measuring sample quality with kernels. In International Conference on Machine Learning, 1292–1301. 2017. URL: https://proceedings.mlr.press/v70/gorham17a.html.">GM17</a>]</span>.</p>
+conditions; see <span class="bibtex-citation" id="id14">[<a class="reference internal" href="../../../bib.html#id59" title="Jackson Gorham and Lester Mackey. Measuring sample quality with kernels. In International Conference on Machine Learning, 1292–1301. 2017. URL: https://proceedings.mlr.press/v70/gorham17a.html.">GM17</a>]</span>.</p>
 </dd></dl>
 
 <dl class="py function">
@@ -1119,17 +1185,80 @@ least two draws. The U-statistic can be negative, even in exact arithmetic.</p><
 assumed; autocorrelation and an unvisited mode can make the result misleading.
 A positive semidefinite kernel alone does not identify every distribution:
 this requires additional conditions, including integral strict positive
-definiteness <span class="bibtex-citation" id="id14">[<a class="reference internal" href="../../../bib.html#id56" title="Qiang Liu, Jason Lee, and Michael Jordan. A kernelized stein discrepancy for goodness-of-fit tests. In International Conference on Machine Learning, 276–284. 2016. URL: https://proceedings.mlr.press/v48/liub16.html.">LLJ16</a>]</span>. Gaussian RBF kernels do not in
+definiteness <span class="bibtex-citation" id="id15">[<a class="reference internal" href="../../../bib.html#id58" title="Qiang Liu, Jason Lee, and Michael Jordan. A kernelized stein discrepancy for goodness-of-fit tests. In International Conference on Machine Learning, 276–284. 2016. URL: https://proceedings.mlr.press/v48/liub16.html.">LLJ16</a>]</span>. Gaussian RBF kernels do not in
 general detect non-convergence in dimension three or higher. IMQ kernels
 have convergence guarantees for suitable targets, but targets with bounded
 scores, including some heavy-tailed targets, remain a gap
-<span class="bibtex-citation" id="id15">[<a class="reference internal" href="../../../bib.html#id57" title="Jackson Gorham and Lester Mackey. Measuring sample quality with kernels. In International Conference on Machine Learning, 1292–1301. 2017. URL: https://proceedings.mlr.press/v70/gorham17a.html.">GM17</a>]</span>.</p>
-<p>Uses the score/kernel derivative expression in <span class="bibtex-citation" id="id16">[<a class="reference internal" href="../../../bib.html#id56" title="Qiang Liu, Jason Lee, and Michael Jordan. A kernelized stein discrepancy for goodness-of-fit tests. In International Conference on Machine Learning, 276–284. 2016. URL: https://proceedings.mlr.press/v48/liub16.html.">LLJ16</a>]</span>.
+<span class="bibtex-citation" id="id16">[<a class="reference internal" href="../../../bib.html#id59" title="Jackson Gorham and Lester Mackey. Measuring sample quality with kernels. In International Conference on Machine Learning, 1292–1301. 2017. URL: https://proceedings.mlr.press/v70/gorham17a.html.">GM17</a>]</span>.</p>
+<p>Uses the score/kernel derivative expression in <span class="bibtex-citation" id="id17">[<a class="reference internal" href="../../../bib.html#id58" title="Qiang Liu, Jason Lee, and Michael Jordan. A kernelized stein discrepancy for goodness-of-fit tests. In International Conference on Machine Learning, 276–284. 2016. URL: https://proceedings.mlr.press/v48/liub16.html.">LLJ16</a>]</span>.
 Rows are processed sequentially and columns are vectorized. The computation
 has quadratic cost in sample count and mixed Hessians with <code class="docutils literal notranslate"><span class="pre">d²</span></code> entries;
 temporary pairwise storage scales as <code class="docutils literal notranslate"><span class="pre">O(n*d²)</span></code> rather than <code class="docutils literal notranslate"><span class="pre">O(n²*d²)</span></code>.
 The supplied functions must support JAX differentiation and transformations.
 No clipping is applied to either statistic.</p>
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="blackjax.diagnostics.VSBCResult">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">VSBCResult</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#VSBCResult"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.VSBCResult" title="Link to this definition">#</a></dt>
+<dd><p>Marginal calibration probabilities, two-sided KS distance and nominal p-value.</p>
+<dl class="py attribute">
+<dt class="sig sig-object py" id="blackjax.diagnostics.VSBCResult.probabilities">
+<span class="sig-name descname"><span class="pre">probabilities</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#VSBCResult.probabilities"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.VSBCResult.probabilities" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="blackjax.diagnostics.VSBCResult.statistic">
+<span class="sig-name descname"><span class="pre">statistic</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#VSBCResult.statistic"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.VSBCResult.statistic" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="blackjax.diagnostics.VSBCResult.nominal_pvalue">
+<span class="sig-name descname"><span class="pre">nominal_pvalue</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#VSBCResult.nominal_pvalue"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.VSBCResult.nominal_pvalue" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="blackjax.diagnostics.vsbc">
+<span class="sig-name descname"><span class="pre">vsbc</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">rng_key</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.PRNGKey</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sample_prior</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Callable" title="(in Python v3.15)"><span class="pre">collections.abc.Callable</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">simulate_data</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Callable" title="(in Python v3.15)"><span class="pre">collections.abc.Callable</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">fit_and_sample</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Callable" title="(in Python v3.15)"><span class="pre">collections.abc.Callable</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">num_replications</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">blackjax.types.ArrayTree</span></span></span><a class="reference internal" href="../../../_modules/blackjax/diagnostics.html#vsbc"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.diagnostics.vsbc" title="Link to this definition">#</a></dt>
+<dd><p>Variational simulation-based calibration (VSBC) of Gaussian approximations.</p>
+<p>Checks whether the marginal means of a variational approximation are biased on
+average over datasets simulated from the model <span class="bibtex-citation" id="id18">[<a class="reference internal" href="../../../bib.html#id5" title="Yuling Yao, Aki Vehtari, Daniel Simpson, and Andrew Gelman. Yes, but did it work?: evaluating variational inference. In Proceedings of the 35th International Conference on Machine Learning, volume 80 of Proceedings of Machine Learning Research. PMLR, 2018. URL: https://arxiv.org/abs/1802.02538.">YVSG18</a>]</span>.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>rng_key</strong> – Key split between the replications.</p></li>
+<li><p><strong>sample_prior</strong> – Function <code class="docutils literal notranslate"><span class="pre">key</span> <span class="pre">-&gt;</span> <span class="pre">truth</span></code> that draws the parameters, a PyTree, from the prior.</p></li>
+<li><p><strong>simulate_data</strong> – Function <code class="docutils literal notranslate"><span class="pre">(key,</span> <span class="pre">truth)</span> <span class="pre">-&gt;</span> <span class="pre">data</span></code> that simulates a dataset.</p></li>
+<li><p><strong>fit_and_sample</strong> – Function <code class="docutils literal notranslate"><span class="pre">(key,</span> <span class="pre">data)</span> <span class="pre">-&gt;</span> <span class="pre">draws</span></code> that fits a Gaussian approximation to
+<code class="docutils literal notranslate"><span class="pre">data</span></code> and samples from it. <code class="docutils literal notranslate"><span class="pre">draws</span></code> has the structure of <code class="docutils literal notranslate"><span class="pre">truth</span></code> with an
+extra leading axis of at least two draws, in the same coordinates (e.g. the
+log for scale parameters).</p></li>
+<li><p><strong>num_replications</strong> – Number of simulated datasets, at least 2.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><ul class="simple">
+<li><p>The <code class="docutils literal notranslate"><span class="pre">truth</span></code> PyTree with each leaf replaced by a <code class="docutils literal notranslate"><span class="pre">VSBCResult</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">probabilities</span></code> has a leading replication axis; <code class="docutils literal notranslate"><span class="pre">statistic</span></code> and</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">nominal_pvalue</span></code> have the shape of the leaf. They are NaN for a marginal where</p></li>
+<li><p><em>any fit is not finite or has zero standard deviation.</em></p></li>
+</ul>
+</p>
+</dd>
+</dl>
+<p class="rubric">Notes</p>
+<p>As in the authors’ R code, each probability is the Gaussian CDF at the truth,
+using the mean and standard deviation of the draws. <code class="docutils literal notranslate"><span class="pre">statistic</span></code> is the
+two-sample Kolmogorov-Smirnov distance between the probabilities and their
+reflections about 0.5, so it measures asymmetry.</p>
+<p><code class="docutils literal notranslate"><span class="pre">nominal_pvalue</span></code> treats the two samples as independent, which they are not. It
+is too small: without any bias it falls below 0.05 in about 10% of the cases.</p>
+<p>Symmetry does not establish that the approximation has the right width, or that
+it is accurate on one given dataset.</p>
+<p>To use with <code class="docutils literal notranslate"><span class="pre">jax.jit</span></code>, close over the callbacks and <code class="docutils literal notranslate"><span class="pre">num_replications</span></code>, or
+mark them static.</p>
 </dd></dl>
 
 </section>
@@ -1186,6 +1315,7 @@ No clipping is applied to either statistic.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#functions">Functions</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#module-contents">Module Contents</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.potential_scale_reduction"><code class="docutils literal notranslate"><span class="pre">potential_scale_reduction()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.nested_rhat"><code class="docutils literal notranslate"><span class="pre">nested_rhat()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.rhat"><code class="docutils literal notranslate"><span class="pre">rhat()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.effective_sample_size"><code class="docutils literal notranslate"><span class="pre">effective_sample_size()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.ess_bulk"><code class="docutils literal notranslate"><span class="pre">ess_bulk()</span></code></a></li>
@@ -1203,16 +1333,16 @@ No clipping is applied to either statistic.</p>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.rate_threshold"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rate_threshold</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.multinomial_p_value"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.multinomial_p_value</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id0"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.warn</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id5"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.flagged</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id6"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_flagged</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id7"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rates</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id6"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.flagged</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id7"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_flagged</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id8"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rates</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.early_rate"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.early_rate</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.DivergenceConcentrationReport.late_rate"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.late_rate</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id8"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.median_other_rate</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id9"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.total_divergences</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id10"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_chains</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id11"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rate_threshold</span></code></a></li>
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id12"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.multinomial_p_value</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id9"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.median_other_rate</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id10"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.total_divergences</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id11"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.num_chains</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id12"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.rate_threshold</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#id13"><code class="docutils literal notranslate"><span class="pre">DivergenceConcentrationReport.multinomial_p_value</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.divergence_concentration"><code class="docutils literal notranslate"><span class="pre">divergence_concentration()</span></code></a></li>
@@ -1220,6 +1350,13 @@ No clipping is applied to either statistic.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.format_divergence_warning"><code class="docutils literal notranslate"><span class="pre">format_divergence_warning()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.imq_kernel"><code class="docutils literal notranslate"><span class="pre">imq_kernel()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.kernelized_stein_discrepancy"><code class="docutils literal notranslate"><span class="pre">kernelized_stein_discrepancy()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult"><code class="docutils literal notranslate"><span class="pre">VSBCResult</span></code></a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult.probabilities"><code class="docutils literal notranslate"><span class="pre">VSBCResult.probabilities</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult.statistic"><code class="docutils literal notranslate"><span class="pre">VSBCResult.statistic</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.VSBCResult.nominal_pvalue"><code class="docutils literal notranslate"><span class="pre">VSBCResult.nominal_pvalue</span></code></a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.diagnostics.vsbc"><code class="docutils literal notranslate"><span class="pre">vsbc()</span></code></a></li>
 </ul>
 </li>
 </ul>

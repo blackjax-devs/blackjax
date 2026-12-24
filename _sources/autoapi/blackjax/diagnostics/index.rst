@@ -5,7 +5,7 @@ blackjax.diagnostics
 
 .. autoapi-nested-parse::
 
-   MCMC diagnostics.
+   MCMC and variational inference diagnostics.
 
 
 
@@ -15,6 +15,7 @@ Classes
 .. autoapisummary::
 
    blackjax.diagnostics.DivergenceConcentrationReport
+   blackjax.diagnostics.VSBCResult
 
 
 Functions
@@ -23,6 +24,7 @@ Functions
 .. autoapisummary::
 
    blackjax.diagnostics.potential_scale_reduction
+   blackjax.diagnostics.nested_rhat
    blackjax.diagnostics.rhat
    blackjax.diagnostics.effective_sample_size
    blackjax.diagnostics.ess_bulk
@@ -34,6 +36,7 @@ Functions
    blackjax.diagnostics.format_divergence_warning
    blackjax.diagnostics.imq_kernel
    blackjax.diagnostics.kernelized_stein_discrepancy
+   blackjax.diagnostics.vsbc
 
 
 Module Contents
@@ -60,6 +63,58 @@ Module Contents
    estimate for the pooled traces. This is the potential scale reduction factor, which
    converges to unity when each of the traces is a sample from the target posterior. Values
    greater than one indicate that one or more chains have not yet converged :cite:p:`stan_rhat,gelman1992inference`.
+
+
+.. py:function:: nested_rhat(input_array: ChainArray, superchain_axis: int = 0, chain_axis: int = 1, sample_axis: int = 2) -> blackjax.types.Array
+
+   Nested :math:`\hat{R}` for assessing MCMC convergence with many short chains.
+
+   Nested :math:`\hat{R}` generalises the potential scale reduction factor to
+   a *nested* design where chains are grouped into *superchains*.  It monitors
+   the nonstationary variance (related to warmup bias) while the persistent
+   variance shrinks with the number of chains, making it well-suited for the
+   many-short-chains regime common on GPUs.
+
+   :param input_array: An array whose axes include a superchain dimension, a chain dimension,
+                       and a sample dimension.  Any remaining axes are treated as parameter
+                       dimensions and the diagnostic is computed element-wise over them.
+   :param superchain_axis: The axis indexing superchains (K).  Default 0.
+   :param chain_axis: The axis indexing chains within a superchain (M).  Default 1.
+   :param sample_axis: The axis indexing samples within a chain (N).  Default 2.
+
+   :returns: Nested :math:`\hat{R}_\nu` with the superchain, chain, and sample
+             dimensions squeezed out.
+   :rtype: Array
+
+   .. rubric:: Notes
+
+   Following Definition 2.2 in :cite:p:`margossian2025nested`, we compute
+
+   .. math::
+
+       \hat{B}_\nu = \frac{1}{K-1}\sum_{k=1}^{K}
+           \bigl(\bar{f}^{(\cdot\cdot k)} - \bar{f}^{(\cdots)}\bigr)^2,
+
+   .. math::
+
+       \hat{W}_\nu = \frac{1}{K}\sum_{k=1}^{K}
+           \bigl(\hat{B}_k + \hat{W}_k\bigr),
+
+   where :math:`\hat{B}_k` is the between-chain variance within superchain
+   *k* (0 when *M* = 1) and :math:`\hat{W}_k` is the within-chain variance
+   (0 when *N* = 1).  Then
+
+   .. math::
+
+       \hat{R}_\nu = \sqrt{1 + \frac{\hat{B}_\nu}{\hat{W}_\nu}}.
+
+   When *M* = 1 this is close to, but not the same as,
+   :func:`potential_scale_reduction`: the latter has :math:`(N-1)/N` in place of
+   the 1 under the square root.
+
+   The chains of a superchain should start from the same point, and different
+   superchains from different points. Otherwise the diagnostic cannot detect that
+   the chains still depend on where they started.
 
 
 .. py:function:: rhat(input_array: ChainArray, chain_axis: int = 0, sample_axis: int = 1) -> blackjax.types.Array
@@ -499,5 +554,62 @@ Module Contents
    temporary pairwise storage scales as ``O(n*d²)`` rather than ``O(n²*d²)``.
    The supplied functions must support JAX differentiation and transformations.
    No clipping is applied to either statistic.
+
+
+.. py:class:: VSBCResult
+
+
+
+   Marginal calibration probabilities, two-sided KS distance and nominal p-value.
+
+
+   .. py:attribute:: probabilities
+      :type:  blackjax.types.Array
+
+
+   .. py:attribute:: statistic
+      :type:  blackjax.types.Array
+
+
+   .. py:attribute:: nominal_pvalue
+      :type:  blackjax.types.Array
+
+
+.. py:function:: vsbc(rng_key: blackjax.types.PRNGKey, sample_prior: collections.abc.Callable, simulate_data: collections.abc.Callable, fit_and_sample: collections.abc.Callable, num_replications: int) -> blackjax.types.ArrayTree
+
+   Variational simulation-based calibration (VSBC) of Gaussian approximations.
+
+   Checks whether the marginal means of a variational approximation are biased on
+   average over datasets simulated from the model :cite:p:`yao2018yes`.
+
+   :param rng_key: Key split between the replications.
+   :param sample_prior: Function ``key -> truth`` that draws the parameters, a PyTree, from the prior.
+   :param simulate_data: Function ``(key, truth) -> data`` that simulates a dataset.
+   :param fit_and_sample: Function ``(key, data) -> draws`` that fits a Gaussian approximation to
+                          ``data`` and samples from it. ``draws`` has the structure of ``truth`` with an
+                          extra leading axis of at least two draws, in the same coordinates (e.g. the
+                          log for scale parameters).
+   :param num_replications: Number of simulated datasets, at least 2.
+
+   :returns: * The ``truth`` PyTree with each leaf replaced by a ``VSBCResult``.
+             * ``probabilities`` has a leading replication axis; ``statistic`` and
+             * ``nominal_pvalue`` have the shape of the leaf. They are NaN for a marginal where
+             * *any fit is not finite or has zero standard deviation.*
+
+   .. rubric:: Notes
+
+   As in the authors' R code, each probability is the Gaussian CDF at the truth,
+   using the mean and standard deviation of the draws. ``statistic`` is the
+   two-sample Kolmogorov-Smirnov distance between the probabilities and their
+   reflections about 0.5, so it measures asymmetry.
+
+   ``nominal_pvalue`` treats the two samples as independent, which they are not. It
+   is too small: without any bias it falls below 0.05 in about 10% of the cases.
+
+   Symmetry does not establish that the approximation has the right width, or that
+   it is accurate on one given dataset.
+
+   To use with ``jax.jit``, close over the callbacks and ``num_replications``, or
+   mark them static.
 
 

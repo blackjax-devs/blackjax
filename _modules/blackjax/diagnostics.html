@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8c121ab8c" />
+  <meta name="docsearch:version" content="0.1.dev1+g049e473a6" />
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -483,7 +483,7 @@
 <span class="c1"># WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.</span>
 <span class="c1"># See the License for the specific language governing permissions and</span>
 <span class="c1"># limitations under the License.</span>
-<span class="sd">"""MCMC diagnostics."""</span>
+<span class="sd">"""MCMC and variational inference diagnostics."""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">NamedTuple</span><span class="p">,</span> <span class="n">TypeAlias</span>
@@ -494,7 +494,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">jax.flatten_util</span><span class="w"> </span><span class="kn">import</span> <span class="n">ravel_pytree</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.fftpack</span><span class="w"> </span><span class="kn">import</span> <span class="n">next_fast_len</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span><span class="p">,</span> <span class="n">ArrayLike</span><span class="p">,</span> <span class="n">ArrayLikeTree</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span><span class="p">,</span> <span class="n">ArrayLike</span><span class="p">,</span> <span class="n">ArrayLikeTree</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">,</span> <span class="n">PRNGKey</span>
 
 <span class="c1">#: A real multi-dimensional array -- unlike ArrayLike, excludes the bare</span>
 <span class="c1">#: Python/numpy scalar branches, since every diagnostic in this module calls</span>
@@ -504,12 +504,15 @@
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
     <span class="s2">"potential_scale_reduction"</span><span class="p">,</span>
+    <span class="s2">"nested_rhat"</span><span class="p">,</span>
     <span class="s2">"effective_sample_size"</span><span class="p">,</span>
     <span class="s2">"rhat"</span><span class="p">,</span>
     <span class="s2">"ess_bulk"</span><span class="p">,</span>
     <span class="s2">"ess_tail"</span><span class="p">,</span>
     <span class="s2">"pareto_khat"</span><span class="p">,</span>
     <span class="s2">"psis_weights"</span><span class="p">,</span>
+    <span class="s2">"VSBCResult"</span><span class="p">,</span>
+    <span class="s2">"vsbc"</span><span class="p">,</span>
     <span class="s2">"DivergenceConcentrationReport"</span><span class="p">,</span>
     <span class="s2">"divergence_concentration"</span><span class="p">,</span>
     <span class="s2">"divergence_concentration_from_counts"</span><span class="p">,</span>
@@ -572,6 +575,139 @@
         <span class="o">/</span> <span class="p">(</span><span class="n">num_samples</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">rhat_value</span><span class="o">.</span><span class="n">squeeze</span><span class="p">()</span></div>
+
+
+
+<div class="viewcode-block" id="nested_rhat">
+<a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.nested_rhat">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">nested_rhat</span><span class="p">(</span>
+    <span class="n">input_array</span><span class="p">:</span> <span class="n">ChainArray</span><span class="p">,</span>
+    <span class="n">superchain_axis</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
+    <span class="n">chain_axis</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
+    <span class="n">sample_axis</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">2</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
+<span class="w">    </span><span class="sa">r</span><span class="sd">"""Nested :math:`\hat{R}` for assessing MCMC convergence with many short chains.</span>
+
+<span class="sd">    Nested :math:`\hat{R}` generalises the potential scale reduction factor to</span>
+<span class="sd">    a *nested* design where chains are grouped into *superchains*.  It monitors</span>
+<span class="sd">    the nonstationary variance (related to warmup bias) while the persistent</span>
+<span class="sd">    variance shrinks with the number of chains, making it well-suited for the</span>
+<span class="sd">    many-short-chains regime common on GPUs.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    input_array</span>
+<span class="sd">        An array whose axes include a superchain dimension, a chain dimension,</span>
+<span class="sd">        and a sample dimension.  Any remaining axes are treated as parameter</span>
+<span class="sd">        dimensions and the diagnostic is computed element-wise over them.</span>
+<span class="sd">    superchain_axis</span>
+<span class="sd">        The axis indexing superchains (K).  Default 0.</span>
+<span class="sd">    chain_axis</span>
+<span class="sd">        The axis indexing chains within a superchain (M).  Default 1.</span>
+<span class="sd">    sample_axis</span>
+<span class="sd">        The axis indexing samples within a chain (N).  Default 2.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    Array</span>
+<span class="sd">        Nested :math:`\hat{R}_\nu` with the superchain, chain, and sample</span>
+<span class="sd">        dimensions squeezed out.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    Following Definition 2.2 in :cite:p:`margossian2025nested`, we compute</span>
+
+<span class="sd">    .. math::</span>
+
+<span class="sd">        \hat{B}_\nu = \frac{1}{K-1}\sum_{k=1}^{K}</span>
+<span class="sd">            \bigl(\bar{f}^{(\cdot\cdot k)} - \bar{f}^{(\cdots)}\bigr)^2,</span>
+
+<span class="sd">    .. math::</span>
+
+<span class="sd">        \hat{W}_\nu = \frac{1}{K}\sum_{k=1}^{K}</span>
+<span class="sd">            \bigl(\hat{B}_k + \hat{W}_k\bigr),</span>
+
+<span class="sd">    where :math:`\hat{B}_k` is the between-chain variance within superchain</span>
+<span class="sd">    *k* (0 when *M* = 1) and :math:`\hat{W}_k` is the within-chain variance</span>
+<span class="sd">    (0 when *N* = 1).  Then</span>
+
+<span class="sd">    .. math::</span>
+
+<span class="sd">        \hat{R}_\nu = \sqrt{1 + \frac{\hat{B}_\nu}{\hat{W}_\nu}}.</span>
+
+<span class="sd">    When *M* = 1 this is close to, but not the same as,</span>
+<span class="sd">    :func:`potential_scale_reduction`: the latter has :math:`(N-1)/N` in place of</span>
+<span class="sd">    the 1 under the square root.</span>
+
+<span class="sd">    The chains of a superchain should start from the same point, and different</span>
+<span class="sd">    superchains from different points. Otherwise the diagnostic cannot detect that</span>
+<span class="sd">    the chains still depend on where they started.</span>
+<span class="sd">    """</span>
+    <span class="n">K</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="n">superchain_axis</span><span class="p">]</span>
+    <span class="n">M</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="n">chain_axis</span><span class="p">]</span>
+    <span class="n">N</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="n">sample_axis</span><span class="p">]</span>
+
+    <span class="k">assert</span> <span class="n">K</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span> <span class="p">(</span>
+        <span class="s2">"nested_rhat requires at least 2 superchains "</span>
+        <span class="sa">f</span><span class="s2">"(got </span><span class="si">{</span><span class="n">K</span><span class="si">}</span><span class="s2"> along superchain_axis=</span><span class="si">{</span><span class="n">superchain_axis</span><span class="si">}</span><span class="s2">)."</span>
+    <span class="p">)</span>
+    <span class="k">assert</span> <span class="n">M</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="ow">or</span> <span class="n">N</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span> <span class="p">(</span>
+        <span class="s2">"nested_rhat requires either M &gt; 1 (chains per superchain) or "</span>
+        <span class="s2">"N &gt; 1 (samples per chain)."</span>
+    <span class="p">)</span>
+
+    <span class="c1"># --- means at each level ---</span>
+    <span class="c1"># chain mean: average over samples for each chain</span>
+    <span class="c1"># f_bar^(.mk) — shape keeps superchain and chain dims</span>
+    <span class="n">chain_mean</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">input_array</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">sample_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="c1"># superchain mean: average chain means within each superchain</span>
+    <span class="c1"># f_bar^(..k) — shape keeps superchain dim</span>
+    <span class="n">superchain_mean</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">chain_mean</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">chain_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="c1"># grand mean: average over superchains</span>
+    <span class="c1"># f_bar^(...)</span>
+    <span class="n">grand_mean</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">superchain_mean</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">superchain_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="c1"># --- between-superchain variance B_hat_nu  (eq. 6) ---</span>
+    <span class="c1"># 1/(K-1) * sum_k (f_bar^(..k) - f_bar^(...))^2</span>
+    <span class="n">B_nu</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span>
+        <span class="n">jnp</span><span class="o">.</span><span class="n">square</span><span class="p">(</span><span class="n">superchain_mean</span> <span class="o">-</span> <span class="n">grand_mean</span><span class="p">),</span>
+        <span class="n">axis</span><span class="o">=</span><span class="n">superchain_axis</span><span class="p">,</span>
+        <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">K</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+
+    <span class="c1"># --- within-superchain components (per superchain k) ---</span>
+    <span class="c1"># B_hat_k: between-chain variance within superchain k</span>
+    <span class="k">if</span> <span class="n">M</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="c1"># 1/(M-1) * sum_m (f_bar^(.mk) - f_bar^(..k))^2</span>
+        <span class="n">B_k</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span>
+            <span class="n">jnp</span><span class="o">.</span><span class="n">square</span><span class="p">(</span><span class="n">chain_mean</span> <span class="o">-</span> <span class="n">superchain_mean</span><span class="p">),</span>
+            <span class="n">axis</span><span class="o">=</span><span class="n">chain_axis</span><span class="p">,</span>
+            <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">M</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">B_k</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">superchain_mean</span><span class="p">)</span>
+
+    <span class="c1"># W_hat_k: within-chain variance</span>
+    <span class="k">if</span> <span class="n">N</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="c1"># 1/M * sum_m [ 1/(N-1) * sum_n (f^(nmk) - f_bar^(.mk))^2 ]</span>
+        <span class="n">per_chain_var</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span>
+            <span class="n">jnp</span><span class="o">.</span><span class="n">square</span><span class="p">(</span><span class="n">input_array</span> <span class="o">-</span> <span class="n">chain_mean</span><span class="p">),</span>
+            <span class="n">axis</span><span class="o">=</span><span class="n">sample_axis</span><span class="p">,</span>
+            <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">N</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">W_k</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">per_chain_var</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">chain_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">W_k</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">superchain_mean</span><span class="p">)</span>
+
+    <span class="c1"># W_hat_nu = 1/K * sum_k (B_hat_k + W_hat_k)   (eq. 7)</span>
+    <span class="n">W_nu</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">B_k</span> <span class="o">+</span> <span class="n">W_k</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="n">superchain_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="c1"># R_hat_nu = sqrt(1 + B_hat_nu / W_hat_nu)      (eq. 8)</span>
+    <span class="n">nested_rhat_value</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="n">B_nu</span> <span class="o">/</span> <span class="n">W_nu</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">nested_rhat_value</span><span class="o">.</span><span class="n">squeeze</span><span class="p">()</span></div>
 
 
 
@@ -1787,6 +1923,149 @@
         <span class="k">return</span> <span class="n">total</span> <span class="o">/</span> <span class="n">n</span><span class="o">**</span><span class="mi">2</span>
     <span class="n">diagonal</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">stein_kernel</span><span class="p">)(</span><span class="n">flat</span><span class="p">,</span> <span class="n">flat</span><span class="p">,</span> <span class="n">scores</span><span class="p">,</span> <span class="n">scores</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
     <span class="k">return</span> <span class="p">(</span><span class="n">total</span> <span class="o">-</span> <span class="n">diagonal</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">n</span> <span class="o">*</span> <span class="p">(</span><span class="n">n</span> <span class="o">-</span> <span class="mi">1</span><span class="p">))</span></div>
+
+
+
+<div class="viewcode-block" id="VSBCResult">
+<a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.VSBCResult">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">VSBCResult</span><span class="p">(</span><span class="n">NamedTuple</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Marginal calibration probabilities, two-sided KS distance and nominal p-value."""</span>
+
+<div class="viewcode-block" id="VSBCResult.probabilities">
+<a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.VSBCResult.probabilities">[docs]</a>
+    <span class="n">probabilities</span><span class="p">:</span> <span class="n">Array</span></div>
+
+<div class="viewcode-block" id="VSBCResult.statistic">
+<a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.VSBCResult.statistic">[docs]</a>
+    <span class="n">statistic</span><span class="p">:</span> <span class="n">Array</span></div>
+
+<div class="viewcode-block" id="VSBCResult.nominal_pvalue">
+<a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.VSBCResult.nominal_pvalue">[docs]</a>
+    <span class="n">nominal_pvalue</span><span class="p">:</span> <span class="n">Array</span></div>
+</div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_vsbc_ks</span><span class="p">(</span><span class="n">z</span><span class="p">:</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Array</span><span class="p">,</span> <span class="n">Array</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Compare one marginal with its reflection using R's two-sample KS convention.</span>
+
+<span class="sd">    ``z`` holds the z-scores of the truths. Comparing ``z`` with ``-z`` gives the same</span>
+<span class="sd">    statistic as comparing ``ndtr(z)`` with ``1 - ndtr(z)``, but ``ndtr`` rounds to 1</span>
+<span class="sd">    for z above about 5.5 in float32, which breaks the symmetry of the two tails.</span>
+<span class="sd">    """</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="n">z</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">pooled</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">concatenate</span><span class="p">((</span><span class="n">z</span><span class="p">,</span> <span class="o">-</span><span class="n">z</span><span class="p">))</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span><span class="n">pooled</span><span class="p">)</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">pooled</span><span class="p">[</span><span class="n">order</span><span class="p">]</span>
+    <span class="c1"># Evaluate the empirical CDF difference only after each complete tie group.</span>
+    <span class="n">ends</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">values</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">values</span><span class="p">[</span><span class="mi">1</span><span class="p">:],</span> <span class="kc">True</span><span class="p">)</span>
+    <span class="n">gap</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">order</span> <span class="o">&lt;</span> <span class="n">n</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">ends</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">gap</span><span class="p">),</span> <span class="mi">0</span><span class="p">))</span>
+    <span class="n">d</span> <span class="o">=</span> <span class="n">h</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">z</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">/</span> <span class="n">n</span>
+
+    <span class="k">if</span> <span class="n">n</span> <span class="o">*</span> <span class="n">n</span> <span class="o">&lt;</span> <span class="mi">10000</span><span class="p">:</span>
+        <span class="c1"># Exact two-sample permutation tail. At pooled prefix k with i labels</span>
+        <span class="c1"># from sample one, the last label is from sample one with probability i/k.</span>
+        <span class="c1"># Track the chance of having reached gap h, avoiding 1 - CDF cancellation.</span>
+        <span class="n">i</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">advance</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">prev</span><span class="p">):</span>
+            <span class="n">weight</span> <span class="o">=</span> <span class="n">i</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">z</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">/</span> <span class="n">k</span>
+            <span class="n">prob</span> <span class="o">=</span> <span class="n">weight</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">roll</span><span class="p">(</span><span class="n">prev</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">weight</span><span class="p">)</span> <span class="o">*</span> <span class="n">prev</span>
+            <span class="n">hit</span> <span class="o">=</span> <span class="n">ends</span><span class="p">[</span><span class="n">k</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">i</span> <span class="o">-</span> <span class="n">k</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">h</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">hit</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">prob</span><span class="p">)</span>
+
+        <span class="n">p</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">fori_loop</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">n</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">advance</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">n</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">z</span><span class="o">.</span><span class="n">dtype</span><span class="p">))[</span><span class="n">n</span><span class="p">]</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="c1"># Kolmogorov survival series at sqrt(n/2) * d. Below 0.16 the</span>
+        <span class="c1"># tail rounds to 1 in float64. Else 30 terms give error &lt; 1e-20.</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">n</span> <span class="o">/</span> <span class="mf">2.0</span><span class="p">)</span> <span class="o">*</span> <span class="n">d</span>
+        <span class="n">j</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">31</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">z</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="n">terms</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">j</span> <span class="o">*</span> <span class="n">x</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span><span class="p">)</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">x</span> <span class="o">&lt;</span> <span class="mf">0.16</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">terms</span><span class="p">[::</span><span class="mi">2</span><span class="p">]</span> <span class="o">-</span> <span class="n">terms</span><span class="p">[</span><span class="mi">1</span><span class="p">::</span><span class="mi">2</span><span class="p">]))</span>
+
+    <span class="n">valid</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">z</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="n">d</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">nan</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">p</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+
+
+<div class="viewcode-block" id="vsbc">
+<a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.vsbc">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">vsbc</span><span class="p">(</span>
+    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span><span class="p">,</span>
+    <span class="n">sample_prior</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
+    <span class="n">simulate_data</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
+    <span class="n">fit_and_sample</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
+    <span class="n">num_replications</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ArrayTree</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Variational simulation-based calibration (VSBC) of Gaussian approximations.</span>
+
+<span class="sd">    Checks whether the marginal means of a variational approximation are biased on</span>
+<span class="sd">    average over datasets simulated from the model :cite:p:`yao2018yes`.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    rng_key</span>
+<span class="sd">        Key split between the replications.</span>
+<span class="sd">    sample_prior</span>
+<span class="sd">        Function ``key -&gt; truth`` that draws the parameters, a PyTree, from the prior.</span>
+<span class="sd">    simulate_data</span>
+<span class="sd">        Function ``(key, truth) -&gt; data`` that simulates a dataset.</span>
+<span class="sd">    fit_and_sample</span>
+<span class="sd">        Function ``(key, data) -&gt; draws`` that fits a Gaussian approximation to</span>
+<span class="sd">        ``data`` and samples from it. ``draws`` has the structure of ``truth`` with an</span>
+<span class="sd">        extra leading axis of at least two draws, in the same coordinates (e.g. the</span>
+<span class="sd">        log for scale parameters).</span>
+<span class="sd">    num_replications</span>
+<span class="sd">        Number of simulated datasets, at least 2.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    The ``truth`` PyTree with each leaf replaced by a ``VSBCResult``.</span>
+<span class="sd">    ``probabilities`` has a leading replication axis; ``statistic`` and</span>
+<span class="sd">    ``nominal_pvalue`` have the shape of the leaf. They are NaN for a marginal where</span>
+<span class="sd">    any fit is not finite or has zero standard deviation.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    As in the authors' R code, each probability is the Gaussian CDF at the truth,</span>
+<span class="sd">    using the mean and standard deviation of the draws. ``statistic`` is the</span>
+<span class="sd">    two-sample Kolmogorov-Smirnov distance between the probabilities and their</span>
+<span class="sd">    reflections about 0.5, so it measures asymmetry.</span>
+
+<span class="sd">    ``nominal_pvalue`` treats the two samples as independent, which they are not. It</span>
+<span class="sd">    is too small: without any bias it falls below 0.05 in about 10% of the cases.</span>
+
+<span class="sd">    Symmetry does not establish that the approximation has the right width, or that</span>
+<span class="sd">    it is accurate on one given dataset.</span>
+
+<span class="sd">    To use with ``jax.jit``, close over the callbacks and ``num_replications``, or</span>
+<span class="sd">    mark them static.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">num_replications</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"VSBC requires at least two replications."</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">z_score</span><span class="p">(</span><span class="n">truth</span><span class="p">,</span> <span class="n">draws</span><span class="p">):</span>
+        <span class="n">draws</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">draws</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">draws</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span> <span class="o">!=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">truth</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">draws</span><span class="o">.</span><span class="n">ndim</span> <span class="ow">or</span> <span class="n">draws</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Expected at least two draws matching the truth shape."</span><span class="p">)</span>
+        <span class="n">mean</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">draws</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="n">sd</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">std</span><span class="p">(</span><span class="n">draws</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">ddof</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">valid</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">truth</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">mean</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">sd</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">sd</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="p">(</span><span class="n">truth</span> <span class="o">-</span> <span class="n">mean</span><span class="p">)</span> <span class="o">/</span> <span class="n">sd</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">replicate</span><span class="p">(</span><span class="n">key</span><span class="p">):</span>
+        <span class="n">prior_key</span><span class="p">,</span> <span class="n">data_key</span><span class="p">,</span> <span class="n">fit_key</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
+        <span class="n">truth</span> <span class="o">=</span> <span class="n">sample_prior</span><span class="p">(</span><span class="n">prior_key</span><span class="p">)</span>
+        <span class="n">data</span> <span class="o">=</span> <span class="n">simulate_data</span><span class="p">(</span><span class="n">data_key</span><span class="p">,</span> <span class="n">truth</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">z_score</span><span class="p">,</span> <span class="n">truth</span><span class="p">,</span> <span class="n">fit_and_sample</span><span class="p">(</span><span class="n">fit_key</span><span class="p">,</span> <span class="n">data</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">summarize</span><span class="p">(</span><span class="n">z</span><span class="p">):</span>
+        <span class="n">d</span><span class="p">,</span> <span class="n">p</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">_vsbc_ks</span><span class="p">,</span> <span class="n">in_axes</span><span class="o">=</span><span class="mi">1</span><span class="p">)(</span><span class="n">z</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">num_replications</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+        <span class="n">probabilities</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">scipy</span><span class="o">.</span><span class="n">special</span><span class="o">.</span><span class="n">ndtr</span><span class="p">(</span><span class="n">z</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">VSBCResult</span><span class="p">(</span><span class="n">probabilities</span><span class="p">,</span> <span class="n">d</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">z</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:]),</span> <span class="n">p</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">z</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">:]))</span>
+
+    <span class="n">z_scores</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">replicate</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">num_replications</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">summarize</span><span class="p">,</span> <span class="n">z_scores</span><span class="p">)</span></div>
 
 </pre></div>
 

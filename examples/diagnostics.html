@@ -57,7 +57,7 @@
     <link rel="prev" title="A Quick Introduction to Blackjax" href="quickstart.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8c121ab8c" />
+  <meta name="docsearch:version" content="0.1.dev1+g049e473a6" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -670,7 +670,7 @@
 <section id="kernelized-stein-discrepancy">
 <h2>Kernelized Stein discrepancy<a class="headerlink" href="#kernelized-stein-discrepancy" title="Link to this heading">#</a></h2>
 <p>KSD uses the target score (gradient of its log density), so its normalizing
-constant is not needed <span class="bibtex-citation" id="id1">[<a class="reference internal" href="../bib.html#id56" title="Qiang Liu, Jason Lee, and Michael Jordan. A kernelized stein discrepancy for goodness-of-fit tests. In International Conference on Machine Learning, 276–284. 2016. URL: https://proceedings.mlr.press/v48/liub16.html.">LLJ16</a>]</span>. It complements R-hat rather
+constant is not needed <span class="bibtex-citation" id="id1">[<a class="reference internal" href="../bib.html#id58" title="Qiang Liu, Jason Lee, and Michael Jordan. A kernelized stein discrepancy for goodness-of-fit tests. In International Conference on Machine Learning, 276–284. 2016. URL: https://proceedings.mlr.press/v48/liub16.html.">LLJ16</a>]</span>. It complements R-hat rather
 than replacing it. Use approximately independent draws (for example, thinned
 chain draws). Autocorrelation can inflate it, and even IMQ KSD can fail to reveal
 an unvisited mode. A small value alone does not certify convergence.</p>
@@ -683,7 +683,7 @@ Compare values only with attention to the kernel, sample count and dependence.</
 three or higher. Here we use the inverse multiquadric (IMQ) kernel with <code class="docutils literal notranslate"><span class="pre">c=1</span></code> and
 <code class="docutils literal notranslate"><span class="pre">beta=-0.5</span></code>. IMQ convergence guarantees require suitable target conditions;
 heavy-tailed targets with bounded scores remain a known gap
-<span class="bibtex-citation" id="id2">[<a class="reference internal" href="../bib.html#id57" title="Jackson Gorham and Lester Mackey. Measuring sample quality with kernels. In International Conference on Machine Learning, 1292–1301. 2017. URL: https://proceedings.mlr.press/v70/gorham17a.html.">GM17</a>]</span>. A positive semidefinite kernel by itself is not enough
+<span class="bibtex-citation" id="id2">[<a class="reference internal" href="../bib.html#id59" title="Jackson Gorham and Lester Mackey. Measuring sample quality with kernels. In International Conference on Machine Learning, 1292–1301. 2017. URL: https://proceedings.mlr.press/v70/gorham17a.html.">GM17</a>]</span>. A positive semidefinite kernel by itself is not enough
 to identify distributions; integral strict positive definiteness and the target’s
 Stein boundary conditions are additional requirements.</p>
 <p>Rows are processed sequentially, with vectorized columns. Pairwise work is
