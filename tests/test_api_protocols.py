@@ -26,10 +26,19 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from blackjax.base import SamplingAlgorithm
+from blackjax.base import InitFn, SamplingAlgorithm
 from tests.fixtures import MCMC_ALGORITHMS, MCMC_NEEDS_RNG_KEY, make_mcmc_algorithm
 
 _POSITION = jnp.ones(2)
+
+
+def test_init_protocol_default_matches_hmc_init():
+    protocol_default = inspect.signature(InitFn.__call__).parameters["rng_key"].default
+    hmc_default = (
+        inspect.signature(make_mcmc_algorithm("hmc").init).parameters["rng_key"].default
+    )
+
+    assert protocol_default is hmc_default is None
 
 
 @pytest.mark.parametrize("name", MCMC_ALGORITHMS)
