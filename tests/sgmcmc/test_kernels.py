@@ -431,6 +431,30 @@ class CSGLDKernelTest(BlackJAXTest):
         )
         np.testing.assert_allclose(new_state_z0.position, expected, rtol=1e-6)
 
+    def test_empty_bin_recovers_when_visited(self):
+        """A bin that underflowed to zero grows again while the chain is in it."""
+        kernel = csgld.build_kernel(4, energy_gap=1.0)
+        # A zero gradient and a negligible step keep the chain in bin 2.
+        position = jnp.array([1.8])
+        state = csgld.ContourSGLDState(position, jnp.array([0.0, 1.0, 0.0, 0.0]), 2)
+
+        def step(state, key):
+            state = kernel(
+                key,
+                state,
+                lambda x, _: -0.5 * jnp.sum(x**2),
+                lambda x, _: jnp.zeros_like(x),
+                MINIBATCH,
+                1e-12,
+                step_size_stoch=0.5,
+            )
+            return state, state.energy_idx
+
+        keys = jax.random.split(self.next_key(), 2000)
+        state, visited = jax.lax.scan(step, state, keys)
+        np.testing.assert_array_equal(visited, 2)
+        self.assertGreater(float(state.energy_pdf[2]), 0.9)
+
     def test_rarely_visited_bin_underflow_stays_finite(self):
         """Long chain where rarely visited bins decay past float32 underflow stays finite."""
         logdensity = lambda x, _: -0.5 * jnp.sum(x**2)

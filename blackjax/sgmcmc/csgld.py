@@ -137,7 +137,11 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         # The bins are numbered from 1, so `energy_pdf[0]` belongs to no bin, never
         # increases and must not be read. Deng et al. (2020) set theta(0) = theta(1).
         previous_idx = jnp.maximum(idx - 1, 1)
-        min_pdf = jnp.finfo(energy_pdf.dtype).tiny
+        # Rarely visited bins decay towards zero, where the log is infinite. The floor
+        # is far below 1 so that log-ratios across high energy barriers survive, and
+        # above `tiny` so that the update of a bin at the floor does not underflow.
+        finfo = jnp.finfo(energy_pdf.dtype)
+        min_pdf = finfo.tiny / finfo.eps
         gradient_multiplier = (
             1.0
             + zeta
