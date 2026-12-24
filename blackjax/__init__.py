@@ -1,23 +1,25 @@
 import dataclasses
 import functools
-from typing import Callable
+from collections.abc import Callable
 
 from blackjax._version import __version__
 
 from .adaptation.adjusted_mclmc_adaptation import adjusted_mclmc_find_L_and_step_size
 from .adaptation.chees_adaptation import chees_adaptation
-from .adaptation.low_rank_adaptation import low_rank_window_adaptation
+from .adaptation.low_rank_adaptation import window_adaptation_low_rank
 from .adaptation.mclmc_adaptation import mclmc_find_L_and_step_size
+from .adaptation.mclmc_lrd_adaptation import mclmc_lrd_warmup
 from .adaptation.meads_adaptation import meads_adaptation
 from .adaptation.pathfinder_adaptation import pathfinder_adaptation
+from .adaptation.staged_adaptation import staged_adaptation
 from .adaptation.window_adaptation import window_adaptation
 from .base import SamplingAlgorithm, VIAlgorithm
 from .diagnostics import effective_sample_size as ess
-from .diagnostics import nested_rhat
-from .diagnostics import potential_scale_reduction as rhat
+from .diagnostics import ess_bulk, ess_tail, nested_rhat, pareto_khat, rhat
 from .mcmc import adjusted_mclmc as _adjusted_mclmc
 from .mcmc import adjusted_mclmc_dynamic as _adjusted_mclmc_dynamic
 from .mcmc import barker as _barker
+from .mcmc import dmala as _dmala
 from .mcmc import dynamic_hmc as _dynamic_hmc
 from .mcmc import elliptical_slice as _elliptical_slice
 from .mcmc import ghmc as _ghmc
@@ -25,28 +27,35 @@ from .mcmc import hmc as _hmc
 from .mcmc import laplace_dynamic_hmc as _laplace_dynamic_hmc
 from .mcmc import laplace_hmc as _laplace_hmc
 from .mcmc import mala as _mala
-from .mcmc import marginal_latent_gaussian
+from .mcmc import marginal_latent_gaussian, periodic_orbital, random_walk
 from .mcmc import mclmc as _mclmc
 from .mcmc import nuts as _nuts
-from .mcmc import periodic_orbital, random_walk
 from .mcmc import rmhmc as _rmhmc
+from .mcmc import slice as _slice
+from .mcmc.composed import step_size as _gist_step_size
+from .mcmc.composed import trajectory_length as _gist_trajectory_length
 from .mcmc.random_walk import additive_step_random_walk as _additive_step_random_walk
 from .mcmc.random_walk import (
     irmh_as_top_level_api,
     normal_random_walk,
     rmh_as_top_level_api,
 )
+from .ns import nss as _nss
 from .optimizers import dual_averaging, lbfgs
+from .progress_bar import progress_bar
 from .sgmcmc import csgld as _csgld
 from .sgmcmc import sghmc as _sghmc
 from .sgmcmc import sgld as _sgld
 from .sgmcmc import sgnht as _sgnht
-from .smc import adaptive_persistent_sampling, adaptive_tempered
+from .smc import (
+    adaptive_persistent_sampling,
+    adaptive_tempered,
+    persistent_sampling,
+    tempered,
+)
 from .smc import inner_kernel_tuning as _inner_kernel_tuning
 from .smc import partial_posteriors_path as _partial_posteriors_smc
-from .smc import persistent_sampling
 from .smc import pretuning as _pretuning
-from .smc import tempered
 from .vi import fullrank_vi as _fullrank_vi
 from .vi import meanfield_vi as _meanfield_vi
 from .vi import multipathfinder as _multipathfinder
@@ -112,6 +121,7 @@ dhmc = generate_top_level_api_from(_dynamic_hmc)
 dynamic_hmc = dhmc  # backward-compatible alias
 rmhmc = generate_top_level_api_from(_rmhmc)
 mala = generate_top_level_api_from(_mala)
+dmala = generate_top_level_api_from(_dmala)
 mgrad_gaussian = generate_top_level_api_from(marginal_latent_gaussian)
 laplace_hmc = generate_top_level_api_from(_laplace_hmc)
 orbital_hmc = generate_top_level_api_from(periodic_orbital)
@@ -126,9 +136,15 @@ mclmc = generate_top_level_api_from(_mclmc)
 adjusted_mclmc_dynamic = generate_top_level_api_from(_adjusted_mclmc_dynamic)
 adjusted_mclmc = generate_top_level_api_from(_adjusted_mclmc)
 elliptical_slice = generate_top_level_api_from(_elliptical_slice)
+slice_sampling = generate_top_level_api_from(_slice)
+coordinate_slice = GenerateSamplingAPI(
+    _slice.coordinate_slice, _slice.init, _slice.build_coordinate_kernel
+)
 ghmc = generate_top_level_api_from(_ghmc)
 barker = generate_top_level_api_from(_barker)
 barker_proposal = barker  # backwards-compatible alias
+gist_step_size = generate_top_level_api_from(_gist_step_size)
+gist_trajectory_length = generate_top_level_api_from(_gist_trajectory_length)
 
 mhmc = GenerateSamplingAPI(
     functools.partial(
@@ -194,6 +210,14 @@ smc_family = [
 ]
 "Step_fn returning state has a .particles attribute"
 
+# NS
+nss = generate_top_level_api_from(_nss)
+nsswig = GenerateSamplingAPI(
+    _nss.swig_as_top_level_api, _nss.init, _nss.build_swig_kernel
+)
+
+ns_family = [nss, nsswig]
+
 # stochastic gradient mcmc
 sgld = generate_top_level_api_from(_sgld)
 sghmc = generate_top_level_api_from(_sghmc)
@@ -238,10 +262,15 @@ __all__ = [
     "dhmc",
     "dmhmc",
     "mala",
+    "dmala",
     "rmhmc",
     "ghmc",
     "barker",
     "elliptical_slice",
+    "slice_sampling",
+    "coordinate_slice",
+    "gist_step_size",
+    "gist_trajectory_length",
     "mclmc",
     "adjusted_mclmc",
     "adjusted_mclmc_dynamic",
@@ -257,12 +286,14 @@ __all__ = [
     "multinomial_hmc",  # backward-compatible alias for mhmc
     "dynamic_hmc",  # backward-compatible alias for dhmc
     "barker_proposal",  # backward-compatible alias for barker
+    "staged_adaptation",  # composable staged warmup engine
     "window_adaptation",  # mcmc adaptation
-    "low_rank_window_adaptation",
+    "window_adaptation_low_rank",
     "meads_adaptation",
     "chees_adaptation",
     "pathfinder_adaptation",
     "mclmc_find_L_and_step_size",  # mclmc adaptation
+    "mclmc_lrd_warmup",  # mclmc LRD warmup (Scheme A, pilot-free)
     "adjusted_mclmc_find_L_and_step_size",  # adjusted mclmc adaptation
     "adaptive_tempered_smc",  # smc
     "tempered_smc",
@@ -282,8 +313,12 @@ __all__ = [
     "fullrank_vi",
     "schrodinger_follmer",
     "ess",  # diagnostics
+    "ess_bulk",
+    "ess_tail",
     "nested_rhat",
+    "pareto_khat",
     "rhat",
     "SamplingAlgorithm",  # base
     "VIAlgorithm",
+    "progress_bar",  # progress bar context manager
 ]

@@ -13,6 +13,7 @@
 # limitations under the License.
 """Algorithms to adapt the MCLMC kernel parameters, namely step size and L."""
 
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -20,6 +21,7 @@ import jax.numpy as jnp
 from jax.flatten_util import ravel_pytree
 
 from blackjax.diagnostics import effective_sample_size
+from blackjax.types import Numeric
 from blackjax.util import generate_unit_vector, incremental_value_update, pytree_size
 
 
@@ -34,8 +36,8 @@ class MCLMCAdaptationState(NamedTuple):
         A matrix used for preconditioning.
     """
 
-    L: float
-    step_size: float
+    L: Numeric
+    step_size: Numeric
     inverse_mass_matrix: float
 
 
@@ -121,6 +123,46 @@ def mclmc_find_L_and_step_size(
             rng_key=tune_key,
             diagonal_preconditioning=preconditioning,
         )
+
+    Notes
+    -----
+    **Live divergence monitoring (jax-tap >= 0.3.0)**
+
+    The internal tuning scan exposes a per-step divergence flag as its ``ys``
+    output (``True`` = divergence on that step).  Users who install
+    ``jax-tap >= 0.3.0`` can observe this stream with no changes to BlackJAX::
+
+        import jaxtap  # pip install "jax-tap>=0.3.0"
+
+        with jaxtap.record(
+            select_ys=lambda ys: ys[0],  # the single divergence-flag leaf
+            alert_ys=lambda e: "divergence" if e.value else None,
+            alert_ys_once=True,  # one stderr line then silence; drop for per-step
+        ) as rec:
+            state, params, _ = blackjax.mclmc_find_L_and_step_size(
+                mclmc_kernel=kernel, num_steps=N, state=init_state,
+                rng_key=key, logdensity_fn=logdensity_fn,
+            )
+        divergence_steps = [
+            e.step for e in rec.events if e.kind == "output" and e.value
+        ]
+
+    **Checking for degenerate warmup**
+
+    BlackJAX does not emit runtime warnings; checking is the user's
+    responsibility.
+
+    *Before calling* — verify the initial gradient is finite::
+
+        from jax.flatten_util import ravel_pytree
+        ok = jnp.all(jnp.isfinite(ravel_pytree(state.logdensity_grad)[0]))
+        # finite logdensity + non-finite gradient = model/solver/support issue (#973)
+
+    *After calling* — a collapsed warmup leaves ``step_size`` orders of magnitude
+    below the posterior scale; healthy and frozen runs differ by ~6 orders::
+
+        ratio = final_params.step_size * num_steps / final_params.L
+        # ratio ≈ 1 → healthy;  ratio << 1 → likely frozen
     """
     if logdensity_fn is None:
         raise ValueError(
@@ -137,8 +179,9 @@ def mclmc_find_L_and_step_size(
     part1_key, part2_key = jax.random.split(rng_key, 2)
     total_num_tuning_integrator_steps = 0
 
-    num_steps1, num_steps2 = round(num_steps * frac_tune1), round(
-        num_steps * frac_tune2
+    num_steps1, num_steps2 = (
+        round(num_steps * frac_tune1),
+        round(num_steps * frac_tune2),
     )
     num_steps2 += diagonal_preconditioning * (num_steps2 // 3)
     num_steps3 = round(num_steps * frac_tune3)
@@ -198,18 +241,18 @@ def make_L_step_size_adaptation(
             step_size=params.step_size,
         )
 
-        # step updating
+        # step updating — thread info so handle_nans can use the kernel's truthful
+        # nonans flag (#969) instead of re-deriving from the already-reverted next_state.
         success, state, step_size_max, energy_change = handle_nans(
             previous_state,
             next_state,
             params.step_size,
             step_size_max,
             info.energy_change,
+            info.nonans,
             nan_key,
         )
 
-        # Warning: var = 0 if there were nans, but we will give it a very small weight.
-        #
         # The step-size adaptation exploits the scaling relation Var[E] = O(eps^6)
         # for the leapfrog integrator (see Bou-Rabee & Sanz-Serna, 2018).
         # xi measures the energy-variance ratio relative to the target; the
@@ -228,9 +271,10 @@ def make_L_step_size_adaptation(
         step_size = jnp.power(
             x_average / time, -1.0 / 6.0
         )  # invert the Var[E] = O(eps^6) relation to obtain the optimal step size
-        step_size = (step_size < step_size_max) * step_size + (
-            step_size > step_size_max
-        ) * step_size_max  # if the proposed stepsize is above the stepsize where we have seen divergences
+        step_size = (
+            (step_size < step_size_max) * step_size
+            + (step_size > step_size_max) * step_size_max
+        )  # if the proposed stepsize is above the stepsize where we have seen divergences
         params_new = params._replace(step_size=step_size)
 
         adaptive_state = (time, x_average, step_size_max)
@@ -255,24 +299,28 @@ def make_L_step_size_adaptation(
             weight=mask * success * params.step_size,
         )
 
-        return (state, params, adaptive_state, streaming_avg), None
+        # Enabling seam: per-step divergence flag (True = diverged) is the scan ys.
+        # jaxtap y-taps observe it via select_ys=lambda ys: ys[0] — see Notes in
+        # mclmc_find_L_and_step_size.
+        return (state, params, adaptive_state, streaming_avg), jnp.logical_not(success)
 
     def run_steps(xs, state, params):
-        """Run adaptation steps via scan, returning final carry state."""
-        return jax.lax.scan(
-            step,
-            init=(
+        """Run adaptation steps via scan; return (final_carry, per_step_div_flags)."""
+        carry, div_flags = jax.jit(partial(jax.lax.scan, step))(
+            (
                 state,
                 params,
                 (0.0, 0.0, jnp.inf),
                 (0.0, jnp.array([jnp.zeros(dim), jnp.zeros(dim)])),
             ),
-            xs=xs,
-        )[0]
+            xs,
+        )
+        return carry, div_flags
 
     def L_step_size_adaptation(state, params, num_steps, rng_key):
-        num_steps1, num_steps2 = round(num_steps * frac_tune1), round(
-            num_steps * frac_tune2
+        num_steps1, num_steps2 = (
+            round(num_steps * frac_tune1),
+            round(num_steps * frac_tune2),
         )
 
         L_step_size_adaptation_keys = jax.random.split(
@@ -286,16 +334,20 @@ def make_L_step_size_adaptation(
         # we use the last num_steps2 to compute the diagonal preconditioner
         mask = jnp.concatenate((jnp.zeros(num_steps1), jnp.ones(num_steps2)))
 
-        # run the steps
-        state, params, _, (_, average) = run_steps(
+        # run the steps; ys (per-step divergence flags) available to jaxtap y-taps
+        (state, params, _, (_, average)), _ = run_steps(
             xs=(mask, L_step_size_adaptation_keys), state=state, params=params
         )
 
         L = params.L
-        # determine L
         inverse_mass_matrix = params.inverse_mass_matrix
         if num_steps2 > 1:
             x_average, x_squared_average = average[0], average[1]
+            # See metric_estimators.sample_variance_diagonal for the array-based
+            # equivalent (E[x^2] - E[x]^2 on raw draws).  Not usable here:
+            # x_average/x_squared_average are step-size-weighted streaming
+            # aggregates, not a raw draws array — materializing a draws buffer
+            # at this call site would change semantics.
             variances = x_squared_average - jnp.square(x_average)
             L = jnp.sqrt(jnp.sum(variances))
 
@@ -307,7 +359,7 @@ def make_L_step_size_adaptation(
                 # readjust the stepsize
                 steps = round(num_steps2 / 3)  # we do some small number of steps
                 keys = jax.random.split(final_key, steps)
-                state, params, _, (_, average) = run_steps(
+                (state, params, _, _), _ = run_steps(
                     xs=(jnp.ones(steps), keys), state=state, params=params
                 )
 
@@ -335,32 +387,63 @@ def make_adaptation_L(kernel, logdensity_fn, frac, l_factor):
 
             return next_state, next_state.position
 
-        state, samples = jax.lax.scan(
-            f=step,
-            init=state,
-            xs=adaptation_L_keys,
-        )
+        state, samples = jax.jit(partial(jax.lax.scan, step))(state, adaptation_L_keys)
 
         flat_samples = jax.vmap(lambda x: ravel_pytree(x)[0])(samples)
         ess = effective_sample_size(flat_samples[None, ...])
 
-        return state, params._replace(
-            L=l_factor * params.step_size * jnp.mean(num_steps_3 / ess)
+        # ESS is 0 for degenerate dims since #1020; they carry no
+        # autocorrelation information, so average tau over the informative
+        # (finite) dims only, and leave L unchanged if none are finite.
+        tau = num_steps_3 / ess
+        finite = jnp.isfinite(tau)
+        new_L = jnp.where(
+            jnp.any(finite),
+            l_factor * params.step_size * jnp.mean(tau, where=finite),
+            params.L,
         )
+
+        return state, params._replace(L=new_L)
 
     return adaptation_L
 
 
 def handle_nans(
-    previous_state, next_state, step_size, step_size_max, kinetic_change, key
+    previous_state,
+    next_state,
+    step_size,
+    step_size_max,
+    kinetic_change,
+    kernel_nonans,
+    key,
 ):
-    """if there are nans, let's reduce the stepsize, and not update the state. The
-    function returns the old state in this case."""
+    """Adaptation-level NaN handler.
 
-    reduced_step_size = 0.8  # multiplicative shrinkage factor applied on NaN recovery
-    p, unravel_fn = ravel_pytree(next_state.position)
-    q, unravel_fn = ravel_pytree(next_state.momentum)
-    nonans = jnp.logical_and(jnp.all(jnp.isfinite(p)), jnp.all(jnp.isfinite(q)))
+    If the kernel reported a divergence (via its truthful ``info.nonans`` after
+    #969 fix), reduce ``step_size_max`` and return the pre-step state.  The
+    kernel's own ``handle_nans`` already sanitises ``next_state`` for both
+    divergence signatures:
+
+    * Case-1: NaN position or momentum (position overshoot through a hard boundary).
+    * Case-2: finite position + momentum but NaN ``logdensity`` (dominant under
+      ``velocity_verlet`` at moderate overshoot on bounded targets).
+
+    Parameters
+    ----------
+    kernel_nonans
+        ``info.nonans`` from the MCLMC kernel — truthful after the #969 fix.
+
+    Returns
+    -------
+    success
+        ``True`` when the step was clean (no divergence and finite energy change).
+    """
+    reduced_step_size = 0.8  # multiplicative shrinkage applied on NaN recovery
+
+    # Consume the kernel's truthful flag; AND with energy finiteness as a
+    # defense-in-depth guard that catches any residual NaN propagation.
+    nonans = jnp.logical_and(kernel_nonans, jnp.isfinite(kinetic_change))
+
     state, step_size, kinetic_change = jax.tree.map(
         lambda new, old: jax.lax.select(nonans, jnp.nan_to_num(new), old),
         (next_state, step_size_max, kinetic_change),
@@ -368,7 +451,7 @@ def handle_nans(
     )
 
     state = jax.lax.cond(
-        jnp.isnan(next_state.logdensity),
+        ~nonans,
         lambda: state._replace(
             momentum=generate_unit_vector(key, previous_state.position)
         ),

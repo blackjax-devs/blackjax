@@ -11,7 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Any, Callable, NamedTuple, Protocol
+from collections.abc import Callable
+from typing import Any, NamedTuple, Protocol
 
 import jax
 import jax.numpy as jnp
@@ -167,16 +168,17 @@ def step(
     particles, update_info = update_fn(keys, particles, state.update_parameters)
 
     log_weights = weight_fn(particles)
-    logsum_weights = logsumexp(log_weights)
-    normalizing_constant = logsum_weights - jnp.log(num_particles)
-    weights = jnp.exp(log_weights - logsum_weights)
+    # ``softmax``, not ``exp(log_weights - logsumexp(log_weights))``: a large
+    # log likelihood rounds the log-sum correction away in that difference.
+    weights = jax.nn.softmax(log_weights)
+    normalizing_constant = logsumexp(log_weights) - jnp.log(num_particles)
 
     return SMCState(particles, weights, state.update_parameters), SMCInfo(
         resampling_idx, normalizing_constant, update_info
     )
 
 
-def extend_params(params: Array) -> Array:
+def extend_params(params: ArrayLikeTree) -> ArrayTree:
     """Extend parameters to be used for all particles in SMC.
 
     Given a dictionary of params, repeats them for every single particle. The
@@ -185,16 +187,32 @@ def extend_params(params: Array) -> Array:
 
     Parameters
     ----------
-    params: Array
+    params: ArrayLikeTree
         Parameters to extend for all particles.
 
     Returns
     -------
-    Array
+    ArrayTree
         Extended parameters with an additional dimension for particles.
     """
 
     return jax.tree.map(lambda x: jnp.asarray(x)[None, ...], params)
+
+
+def map_fn(fn: Callable, batch_size: int) -> Callable:
+    """Return a batched or vmap'd version of fn applied over a pytree axis."""
+    if batch_size > 0:
+        return lambda xs: jax.lax.map(fn, xs, batch_size=batch_size)
+    return jax.vmap(fn)
+
+
+def map_kernel(kernel: Callable, batch_size: int) -> Callable:
+    """Return a batched or vmap'd n-ary kernel applied over the leading axis."""
+    if batch_size > 0:
+        return lambda *args: jax.lax.map(
+            lambda t: kernel(*t), args, batch_size=batch_size
+        )
+    return jax.vmap(kernel)
 
 
 def update_and_take_last(
@@ -203,6 +221,7 @@ def update_and_take_last(
     shared_mcmc_step_fn: Callable,
     num_mcmc_steps: int,
     n_particles: int | Array,
+    batch_size: int = 0,
 ) -> tuple[Callable, int | Array]:
     """Create an MCMC update strategy that runs multiple steps and keeps the last.
 
@@ -221,11 +240,16 @@ def update_and_take_last(
         Number of MCMC steps to run for each particle.
     n_particles: int | Array
         Number of particles.
+    batch_size: int, optional
+        Number of particles processed per sequential batch when
+        ``batch_size > 0``. Uses ``jax.lax.map`` internally, which reduces
+        peak GPU memory relative to a full ``jax.vmap`` over all particles.
+        ``0`` (default) keeps the original ``jax.vmap`` behaviour.
 
     Returns
     -------
     mcmc_kernel: Callable
-        A vectorized MCMC kernel function.
+        A vectorized (or sequentially batched) MCMC kernel function.
     n_particles: int | Array
         Number of particles (returned unchanged).
     """
@@ -257,4 +281,4 @@ def update_and_take_last(
         last_state, info = jax.lax.scan(body_fn, state, keys)
         return last_state.position, info
 
-    return jax.vmap(mcmc_kernel), n_particles
+    return map_kernel(mcmc_kernel, batch_size), n_particles

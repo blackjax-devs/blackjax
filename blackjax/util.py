@@ -1,7 +1,8 @@
 """Utility functions for BlackJax."""
 
+from collections.abc import Callable
 from functools import partial
-from typing import Callable, NamedTuple
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -17,7 +18,6 @@ from blackjax.eca import eca_step as eca_step  # noqa: F401
 from blackjax.eca import ensemble_execute_fn as ensemble_execute_fn  # noqa: F401
 from blackjax.eca import run_eca as run_eca  # noqa: F401
 from blackjax.eca import while_with_info as while_with_info  # noqa: F401
-from blackjax.progress_bar import gen_scan_fn
 from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
 
 
@@ -51,7 +51,7 @@ def linear_map(diag_or_dense_a, b, *, precision="highest"):
     -------
         The result vector of the matrix multiplication.
     """
-    dtype = jnp.result_type(diag_or_dense_a.dtype, b.dtype)
+    dtype = jnp.result_type(diag_or_dense_a, b)
     diag_or_dense_a = diag_or_dense_a.astype(dtype)
     b = b.astype(dtype)
     ndim = jnp.ndim(diag_or_dense_a)
@@ -152,9 +152,8 @@ def run_inference_algorithm(
     rng_key: PRNGKey,
     inference_algorithm: SamplingAlgorithm | VIAlgorithm,
     num_steps: int,
-    initial_state: ArrayLikeTree = None,
-    initial_position: ArrayLikeTree = None,
-    progress_bar: bool = False,
+    initial_state: ArrayLikeTree | None = None,
+    initial_position: ArrayLikeTree | None = None,
     transform: Callable = lambda state, info: (state, info),
 ) -> tuple:
     """Wrapper to run an inference algorithm.
@@ -162,6 +161,9 @@ def run_inference_algorithm(
     Note that this utility function does not work for Stochastic Gradient MCMC samplers
     like sghmc, as SG-MCMC samplers require additional control flow for batches of data
     to be passed in during each sample.
+
+    Wrap the call in :func:`blackjax.progress_bar` to display a progress bar,
+    e.g. ``with blackjax.progress_bar(): run_inference_algorithm(...)``.
 
     Parameters
     ----------
@@ -175,8 +177,6 @@ def run_inference_algorithm(
         One of blackjax's sampling algorithms or variational inference algorithms.
     num_steps
         Number of MCMC steps.
-    progress_bar
-        Whether to display a progress bar.
     transform
         A transformation of the trace of states (and info) to be returned. This is useful for
         computing determinstic variables, or returning a subset of the states.
@@ -198,6 +198,8 @@ def run_inference_algorithm(
         )
 
     if initial_state is None:
+        # Guaranteed non-None by the "exactly one must be provided" check above.
+        assert initial_position is not None
         rng_key, init_key = split(rng_key, 2)
         initial_state = inference_algorithm.init(initial_position, init_key)
 
@@ -208,10 +210,10 @@ def run_inference_algorithm(
         state, info = inference_algorithm.step(rng_key, state)
         return state, transform(state, info)
 
-    scan_fn = gen_scan_fn(num_steps, progress_bar)
-
-    xs = jnp.arange(num_steps), keys
-    final_state, history = scan_fn(one_step, initial_state, xs)
+    # jit the loop: eager lax.scan dispatch is slow on CPU (jax-ml/jax#37465)
+    final_state, history = jit(partial(lax.scan, one_step))(
+        initial_state, (jnp.arange(num_steps), keys)
+    )
 
     return final_state, history
 
@@ -224,6 +226,9 @@ def store_only_expectation_values(
 ):
     """Takes a sampling algorithm and constructs from it a new sampling algorithm object. The new sampling algorithm has the same
      kernel but only stores the streaming expectation values of some observables, not the full states; to save memory.
+
+    The first ``burn_in`` kernel steps are excluded from the running average.
+    During burn-in, the stored average is zero after each kernel step.
 
     It saves incremental_value_transform(E[state_transform(x)]) at each step i, where expectation is computed with samples up to i-th sample.
 
@@ -257,7 +262,6 @@ def store_only_expectation_values(
              inference_algorithm=memory_efficient_sampling_alg,
              num_steps=num_steps,
              transform=transform,
-             progress_bar=True,
          )
     """
 
@@ -270,14 +274,16 @@ def store_only_expectation_values(
         state, info = sampling_algorithm.step(
             rng_key, state
         )  # update the state with the sampling algorithm
-        averaging_state = incremental_value_update(
+        step_count, average = averaging_state
+        # The burn-in clock advances even when no sample enters the average.
+        sample_count = jnp.maximum(step_count - burn_in, 0)
+        _, average = incremental_value_update(
             state_transform(state),
-            averaging_state,
-            weight=(
-                averaging_state[0] >= burn_in
-            ),  # If we want to eliminate some number of steps as a burn-in
+            (sample_count, average),
+            weight=step_count >= burn_in,
             zero_prevention=1e-10 * (burn_in > 0),
         )
+        averaging_state = (step_count + 1, average)
         # update the expectation value with the running average
         return (state, averaging_state), info
 

@@ -61,7 +61,7 @@ class SMCAndMCMCIntegrationTest(BlackJAXTest):
                 rng_key,
                 state,
                 logdensity_fn,
-                lambda a, b: blackjax.mcmc.random_walk.normal(proposal_mean)(a, b),
+                lambda key, x: x + normal(proposal_mean)(key, x),
                 proposal_logdensity_fn,
             )
 
@@ -85,13 +85,13 @@ class SMCAndMCMCIntegrationTest(BlackJAXTest):
         )
 
     def test_compatible_with_irmh(self):
-        def kernel(rng_key, state, logdensity_fn, mean, proposal_logdensity_fn=None):
+        def kernel(rng_key, state, logdensity_fn, mean):
             return blackjax.irmh.build_kernel()(
                 rng_key,
                 state,
                 logdensity_fn,
-                lambda key: mean + jax.random.normal(key),
-                proposal_logdensity_fn,
+                lambda key: mean + jax.random.normal(key, mean.shape),
+                lambda _, to_state: self.prior_log_prob(to_state.position - mean),
             )
 
         self.check_compatible(

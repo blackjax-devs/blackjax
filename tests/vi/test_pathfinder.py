@@ -17,13 +17,62 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from absl.testing import absltest
+from jax.extend import core
 
+import blackjax
 from blackjax.vi.pathfinder import PathfinderState, approximate, sample
 from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
 
 class PathfinderApproximateTest(BlackJAXTest):
     """Tests for the `approximate` function."""
+
+    def test_batched_elbo_matches_vectorized_path(self):
+        """Chunking both maps preserves the optimization path and PRNG keys."""
+        position = {"x": jnp.array([1.5, -0.7])}
+
+        def logdensity(x):
+            return -jnp.sum(x["x"] ** 2 / 2 + x["x"] ** 4 / 20)
+
+        key = self.next_key()
+        kwargs = dict(num_samples=7, maxiter=4, maxcor=3)
+        expected = approximate(key, logdensity, position, **kwargs)
+        actual = jax.jit(
+            lambda k, x: approximate(k, logdensity, x, batch_size=2, **kwargs)
+        )(key, position)
+        for reference, result in zip(
+            jax.tree.leaves(expected), jax.tree.leaves(actual)
+        ):
+            np.testing.assert_allclose(result, reference, rtol=1e-5, atol=1e-6)
+
+    def test_both_elbo_axes_are_chunked_through_top_level_api(self):
+        """Both maps add scans, and the top-level init forwards batch_size."""
+
+        def count_scans(value):
+            if isinstance(value, core.Jaxpr):
+                return sum(
+                    (eq.primitive.name == "scan") + count_scans(eq.params)
+                    for eq in value.eqns
+                )
+            if isinstance(value, core.ClosedJaxpr):
+                return count_scans(value.jaxpr)
+            if isinstance(value, dict):
+                return sum(count_scans(x) for x in value.values())
+            if isinstance(value, (tuple, list)):
+                return sum(count_scans(x) for x in value)
+            return 0
+
+        key = self.next_key()
+        position = jnp.array([1.5, -0.7])
+        algo = blackjax.pathfinder(std_normal_logdensity)
+        kwargs = dict(num_samples=6, maxiter=3, maxcor=3)
+        default = jax.make_jaxpr(lambda k, x: algo.init(k, x, **kwargs))(key, position)
+        chunked = jax.make_jaxpr(lambda k, x: algo.init(k, x, batch_size=2, **kwargs))(
+            key, position
+        )
+        # The optimizer has its own scans in both graphs. Each chunked ELBO
+        # axis must add a scan beyond those, so dropping either map fails.
+        self.assertEqual(count_scans(chunked), count_scans(default) + 2)
 
     def test_returns_pathfinder_state_and_info(self):
         """approximate returns (PathfinderState, PathfinderInfo)."""
@@ -52,18 +101,19 @@ class PathfinderApproximateTest(BlackJAXTest):
         state, _ = approximate(self.next_key(), std_normal_logdensity, initial_position)
         self.assertEqual(state.position.shape, (ndim,))
 
-    def test_state_position_near_mode(self):
-        """For a Gaussian, the best-ELBO position should be near the mode."""
-        ndim = 2
-        true_mean = jnp.array([2.0, -1.0])
-        initial_position = jnp.zeros(ndim)
+    def test_initial_elbo_for_unit_covariance_gaussian(self):
+        """The first approximation is exact when the inverse Hessian is identity."""
+        mean = jnp.array([2.0, -1.0])
+        initial_position = jnp.zeros_like(mean)
 
-        def logdensity_fn(x):
-            return -0.5 * jnp.sum((x - true_mean) ** 2)
+        def logdensity(x):
+            return jnp.sum(jax.scipy.stats.norm.logpdf(x, loc=mean))
 
-        state, _ = approximate(self.next_key(), logdensity_fn, initial_position)
-        # Position at best ELBO should be close to the true mean
-        np.testing.assert_allclose(state.position, true_mean, atol=0.5)
+        _, info = approximate(
+            self.next_key(), logdensity, initial_position, num_samples=8, maxiter=4
+        )
+        np.testing.assert_array_equal(info.path.position[0], initial_position)
+        np.testing.assert_allclose(info.path.elbo[0], 0.0, atol=1e-5)
 
     def test_path_elbo_shape(self):
         """Path ELBO has shape (maxiter+1,)."""
@@ -75,6 +125,34 @@ class PathfinderApproximateTest(BlackJAXTest):
             self.next_key(), std_normal_logdensity, initial_position, maxiter=maxiter
         )
         self.assertEqual(info.path.elbo.shape, (maxiter + 1,))
+
+    def test_last_iterate_can_be_selected(self):
+        """The last L-BFGS iterate competes with the rest of the path."""
+        scale = jnp.array([1.0, 0.3])
+
+        def logdensity(x):
+            return jnp.sum(jax.scipy.stats.norm.logpdf(x, scale=scale))
+
+        initial_position = jnp.array([2.0, 1.5])
+        for maxiter in (1, 2, 3):
+            state, info = approximate(
+                self.next_key(), logdensity, initial_position, maxiter=maxiter
+            )
+            elbo = info.path.elbo
+            assert jnp.all(jnp.isfinite(elbo))
+            self.assertEqual(int(jnp.argmax(elbo)), maxiter)
+            np.testing.assert_array_equal(state.position, info.path.position[-1])
+
+    def test_entries_after_convergence_are_ignored(self):
+        """The padding after the last iterate has an ELBO of minus infinity."""
+        maxiter = 20
+        _, info = approximate(
+            self.next_key(), std_normal_logdensity, jnp.ones(2), maxiter=maxiter
+        )
+        num_valid = int(jnp.sum(jnp.isfinite(info.path.elbo)))
+        assert 1 < num_valid < maxiter
+        assert jnp.all(jnp.isfinite(info.path.elbo[:num_valid]))
+        assert jnp.all(info.path.elbo[num_valid:] == -jnp.inf)
 
     def test_pytree_position(self):
         """approximate works with PyTree initial positions."""
@@ -125,6 +203,22 @@ class PathfinderSampleTest(BlackJAXTest):
         samples, _ = sample(self.next_key(), state, num_samples=30)
         assert jnp.all(jnp.isfinite(samples))
 
+    def test_sample_log_density_at_nonstationary_position(self):
+        """Sampling from an off-mode iterate uses the exact Gaussian center."""
+        position = jnp.zeros(2)
+        mean = jnp.array([2.0, -1.0])
+        state = PathfinderState(
+            elbo=jnp.zeros(()),
+            position=position,
+            grad_position=position - mean,
+            alpha=jnp.ones_like(position),
+            beta=jnp.zeros((2, 2)),
+            gamma=jnp.zeros((2, 2)),
+        )
+        samples, logq = jax.jit(lambda key: sample(key, state, 8))(self.next_key())
+        expected = jnp.sum(jax.scipy.stats.norm.logpdf(samples, loc=mean), axis=-1)
+        np.testing.assert_allclose(logq, expected, rtol=1e-5, atol=1e-5)
+
     def test_sample_mean_near_mode(self):
         """Sample mean should be close to the true posterior mean."""
         ndim = 2
@@ -146,8 +240,6 @@ class PathfinderTopLevelAPITest(BlackJAXTest):
 
     def test_init_and_sample(self):
         """Top-level API: init then sample gives correct-shaped output."""
-        import blackjax
-
         ndim = 2
 
         algo = blackjax.pathfinder(std_normal_logdensity)
@@ -161,8 +253,6 @@ class PathfinderTopLevelAPITest(BlackJAXTest):
 
     def test_step_is_noop(self):
         """Pathfinder step is a no-op (returns the same state)."""
-        import blackjax
-
         algo = blackjax.pathfinder(std_normal_logdensity)
         key_init, key_step = jax.random.split(self.next_key())
         state, _ = algo.init(key_init, jnp.zeros(2), num_samples=20)

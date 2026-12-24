@@ -1,4 +1,5 @@
-from typing import Callable, NamedTuple
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -21,7 +22,7 @@ class PartialPosteriorsSMCState(NamedTuple):
         in the computation of the observed likelihood.
     """
 
-    particles: ArrayTree
+    particles: ArrayLikeTree
     weights: Array
     data_mask: Array
 
@@ -44,6 +45,7 @@ def build_kernel(
     mcmc_parameters: ArrayTree,
     partial_logposterior_factory: Callable[[Array], Callable],
     update_strategy=update_and_take_last,
+    batch_size: int = 0,
 ) -> Callable:
     """Build the Partial Posteriors (data tempering) SMC kernel.
 
@@ -65,12 +67,19 @@ def build_kernel(
     partial_logposterior_factory
         A callable taking a binary array of length n_data and returning a logposterior function.
         The binary array indicates which data points to include. Must be JAX-compilable.
+    batch_size: int, optional
+        Number of particles processed per sequential batch when
+        ``batch_size > 0``. Uses ``jax.lax.map`` for both the MCMC update and
+        weight computation, reducing peak GPU memory. ``0`` (default) keeps the
+        original ``jax.vmap`` behaviour.
 
     Returns
     -------
     A callable that takes a rng_key and PartialPosteriorsSMCState and selectors for the current and previous posteriors, and takes a data-tempered SMC state.
     """
-    delegate = smc_from_mcmc(mcmc_step_fn, mcmc_init_fn, resampling_fn, update_strategy)
+    delegate = smc_from_mcmc(
+        mcmc_step_fn, mcmc_init_fn, resampling_fn, update_strategy, batch_size
+    )
 
     def step(
         key, state: PartialPosteriorsSMCState, data_mask: Array
@@ -82,8 +91,14 @@ def build_kernel(
         def log_weights_fn(x):
             return logposterior_fn(x) - previous_logposterior_fn(x)
 
+        # Mutation precedes reweighting, so preserve the previous target.
         state, info = delegate(
-            key, state, num_mcmc_steps, mcmc_parameters, logposterior_fn, log_weights_fn
+            key,
+            state,
+            num_mcmc_steps,
+            mcmc_parameters,
+            previous_logposterior_fn,
+            log_weights_fn,
         )
 
         return (
@@ -102,6 +117,7 @@ def as_top_level_api(
     num_mcmc_steps,
     partial_logposterior_factory: Callable,
     update_strategy=update_and_take_last,
+    batch_size: int = 0,
 ) -> SamplingAlgorithm:
     """A factory that wraps the kernel into a SamplingAlgorithm object.
     See build_kernel for full documentation on the parameters.
@@ -115,6 +131,7 @@ def as_top_level_api(
         mcmc_parameters,
         partial_logposterior_factory,
         update_strategy,
+        batch_size,
     )
 
     def init_fn(position: ArrayLikeTree, num_observations, rng_key=None):

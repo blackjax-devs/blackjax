@@ -96,6 +96,7 @@ marked *Sampling Book* are covered in depth at
 | `dmhmc` | Dynamic HMC with multinomial proposal | — | [API](autoapi/blackjax/mcmc/dynamic_hmc/index) |
 | `rmhmc` | Riemannian Manifold HMC | — | [API](autoapi/blackjax/mcmc/rmhmc/index) |
 | `mala` | Metropolis-Adjusted Langevin Algorithm | — | [API](autoapi/blackjax/mcmc/mala/index) |
+| `dmala` | Metropolis-adjusted Langevin on binary states | [Discrete Langevin](examples/discrete_langevin.md) | [API](autoapi/blackjax/mcmc/dmala/index) |
 | `ghmc` | Generalised HMC (persistent momentum) | — | [API](autoapi/blackjax/mcmc/ghmc/index) |
 | `barker` | Barker proposal (gradient-based MH) | — | [API](autoapi/blackjax/mcmc/barker/index) |
 | `rmh` | Random-walk Metropolis-Hastings | — | [API](autoapi/blackjax/mcmc/random_walk/index) |
@@ -164,7 +165,7 @@ marked *Sampling Book* are covered in depth at
 | `chees_adaptation` | CHEES (chain-ensemble adaptation) | — | [API](autoapi/blackjax/adaptation/chees_adaptation/index) |
 | `meads_adaptation` | MEADS (mass-matrix via ensemble) | — | [API](autoapi/blackjax/adaptation/meads_adaptation/index) |
 | `pathfinder_adaptation` | Pathfinder-based warmup | — | [API](autoapi/blackjax/adaptation/pathfinder_adaptation/index) |
-| `low_rank_window_adaptation` | Window adaptation with low-rank mass matrix | — | [API](autoapi/blackjax/adaptation/low_rank_adaptation/index) |
+| `window_adaptation_low_rank` | Window adaptation with low-rank mass matrix | — | [API](autoapi/blackjax/adaptation/low_rank_adaptation/index) |
 
 ## Diagnostics & Utilities
 
@@ -183,6 +184,7 @@ hidden:
 Quickstart <examples/quickstart.md>
 MCMC Diagnostics <examples/diagnostics.md>
 Speed-up Guide <examples/speed_up_guide.md>
+Discrete Langevin <examples/discrete_langevin.md>
 ```
 
 ```{toctree}
@@ -206,6 +208,7 @@ caption: HOW TO
 hidden:
 ---
 Sample with multiple chains?<examples/howto_sample_multiple_chains.md>
+Show progress during sampling?<examples/howto_progress_bar.md>
 Use custom gradients?<examples/howto_custom_gradients.md>
 Use non-JAX log-prob functions?<examples/howto_other_frameworks.md>
 Build a Metropolis-Within-Gibbs sampler?<examples/howto_metropolis_within_gibbs.md>

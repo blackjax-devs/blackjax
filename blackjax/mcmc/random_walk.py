@@ -60,14 +60,16 @@ Examples
         new_state, info = step(rng_key, state)
 
 """
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 from jax import numpy as jnp
 
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
 from blackjax.mcmc import proposal
-from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, ArrayTree, Numeric, PRNGKey
 from blackjax.util import generate_gaussian_noise
 
 __all__ = [
@@ -89,8 +91,12 @@ __all__ = [
 def normal(sigma: Array) -> Callable:
     """Normal Random Walk proposal.
 
-    Propose a new position such that its distance to the current position is
-    normally distributed. Suitable for continuous variables.
+    Propose a normally distributed move, to be added to the current position.
+    Suitable for continuous variables.
+
+    The move is what ``additive_step_random_walk`` expects. ``rmh`` expects a
+    proposed position instead, i.e. ``lambda key, x: x + normal(sigma)(key, x)``
+    for an array ``x``.
 
     Parameters
     ----------
@@ -121,7 +127,7 @@ class RWState(NamedTuple):
 
     """
 
-    position: ArrayTree
+    position: ArrayLikeTree
     logdensity: float
 
 
@@ -268,7 +274,7 @@ def build_irmh() -> Callable:
         state: RWState,
         logdensity_fn: Callable,
         proposal_distribution: Callable,
-        proposal_logdensity_fn: Callable | None = None,
+        proposal_logdensity_fn: Callable,
     ) -> tuple[RWState, RWInfo]:
         """
         Parameters
@@ -277,9 +283,13 @@ def build_irmh() -> Callable:
             A function that, given a PRNGKey, is able to produce a sample in the same
             domain of the target distribution.
         proposal_logdensity_fn:
-            For non-symmetric proposals, a function that returns the log-density
-            to obtain a given proposal knowing the current state. If it is not
-            provided we assume the proposal is symmetric.
+            Log-density of the proposal distribution, called as
+            ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.
+            As the proposal is independent of the current state, it is the
+            log-density of ``proposal_distribution`` at ``to_state.position``.
+            This argument is required. For a uniform proposal that covers the
+            support of the target, ``lambda from_state, to_state: 0.0`` can be
+            passed.
         """
 
         def proposal_generator(rng_key: PRNGKey, position: ArrayTree):
@@ -296,7 +306,7 @@ def build_irmh() -> Callable:
 def irmh_as_top_level_api(
     logdensity_fn: Callable,
     proposal_distribution: Callable,
-    proposal_logdensity_fn: Callable | None = None,
+    proposal_logdensity_fn: Callable,
 ) -> SamplingAlgorithm:
     """Implements the (basic) user interface for the independent RMH.
 
@@ -307,7 +317,13 @@ def irmh_as_top_level_api(
 
     .. code::
 
-        rmh = blackjax.irmh(logdensity_fn, proposal_distribution)
+        def proposal_distribution(rng_key):
+            return 2.0 * jax.random.normal(rng_key, (dim,))
+
+        def proposal_logdensity_fn(from_state, to_state):
+            return jax.scipy.stats.norm.logpdf(to_state.position, scale=2.0).sum()
+
+        rmh = blackjax.irmh(logdensity_fn, proposal_distribution, proposal_logdensity_fn)
         state = rmh.init(position)
         new_state, info = rmh.step(rng_key, state)
 
@@ -326,9 +342,12 @@ def irmh_as_top_level_api(
         A Callable that takes a random number generator and produces a new proposal. The
         proposal is independent of the sampler's current state.
     proposal_logdensity_fn:
-        For non-symmetric proposals, a function that returns the log-density
-        to obtain a given proposal knowing the current state. If it is not
-        provided we assume the proposal is symmetric.
+        Log-density of the proposal distribution, called as
+        ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.
+        As the proposal is independent of the current state, it is the log-density
+        of ``proposal_distribution`` at ``to_state.position``. This argument is
+        required.
+
     Returns
     -------
     A ``SamplingAlgorithm``.
@@ -374,9 +393,10 @@ def build_rmh():
         transition_generator:
             A function that generates a candidate transition for the markov chain.
         proposal_logdensity_fn:
-            For non-symmetric proposals, a function that returns the log-density
-            to obtain a given proposal knowing the current state. If it is not
-            provided we assume the proposal is symmetric.
+            For non-symmetric proposals, the log-density of proposing
+            ``to_state`` from ``from_state``, called as
+            ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``.
+            If it is not provided we assume the proposal is symmetric.
         state:
             The current state of the chain.
 
@@ -404,7 +424,7 @@ def build_rmh():
 def rmh_as_top_level_api(
     logdensity_fn: Callable,
     proposal_generator: Callable[[PRNGKey, ArrayLikeTree], ArrayTree],
-    proposal_logdensity_fn: Callable[[ArrayLikeTree], ArrayTree] | None = None,
+    proposal_logdensity_fn: Callable[[RWState, RWState], Numeric] | None = None,
 ) -> SamplingAlgorithm:
     """Implements the user interface for the RMH.
 
@@ -433,9 +453,11 @@ def rmh_as_top_level_api(
     proposal_generator
         A Callable that takes a random number generator and the current state and produces a new proposal.
     proposal_logdensity_fn
-        The logdensity function associated to the proposal_generator. If the generator is non-symmetric,
-         P(x_t|x_t-1) is not equal to P(x_t-1|x_t), then this parameter must be not None in order to apply
-         the Metropolis-Hastings correction for detailed balance.
+        The logdensity function associated to the proposal_generator, called as
+        ``proposal_logdensity_fn(from_state, to_state)`` with two ``RWState``: the log-density of proposing
+        ``to_state.position`` from ``from_state.position``. If the generator is non-symmetric,
+        P(x_t|x_t-1) is not equal to P(x_t-1|x_t), then this parameter must be not None in order to apply
+        the Metropolis-Hastings correction for detailed balance.
 
     Returns
     -------

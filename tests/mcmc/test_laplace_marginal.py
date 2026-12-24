@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Tests for the Laplace-approximated marginal log-density."""
+
 import chex
 import jax
 import jax.numpy as jnp
@@ -227,7 +228,7 @@ class TestLaplaceMarginalFactory(BlackJAXTest):
         exact_var = sigma**2 / (sigma**2 + 1.0)
 
         theta_star = self.laplace.solve_theta(phi)
-        keys = jax.random.split(self.next_key(), 5000)
+        keys = jax.random.split(self.next_key(), 30000)
         samples = jax.vmap(lambda k: self.laplace.sample_theta(k, phi, theta_star))(
             keys
         )
@@ -399,9 +400,7 @@ class TestLaplacePoissonQuadrature(BlackJAXTest):
                 float(approx),
                 exact,
                 atol=0.1,
-                err_msg="phi={}: Laplace={:.4f}, quadrature={:.4f}".format(
-                    phi_val, float(approx), exact
-                ),
+                err_msg=f"phi={phi_val}: Laplace={float(approx):.4f}, quadrature={exact:.4f}",
             )
 
 

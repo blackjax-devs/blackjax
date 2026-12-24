@@ -1,4 +1,5 @@
-from typing import Callable, NamedTuple
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -80,10 +81,18 @@ def update_parameter_distribution(
     """
     noise_key, resampling_key = jax.random.split(key, 2)
 
+    # One key per parameter, so that parameters of the same shape are not
+    # perturbed by the same draw.
+    leaves = jax.tree.leaves(previous_param_samples)
+    noise_keys = jax.tree.unflatten(
+        jax.tree.structure(previous_param_samples),
+        jax.random.split(noise_key, len(leaves)),
+    )
     noises = jax.tree.map(
-        lambda x, s: generate_gaussian_noise(noise_key, x.astype("float32"), sigma=s),
+        lambda x, s, k: generate_gaussian_noise(k, x.astype("float32"), sigma=s),
         previous_param_samples,
         sigma_parameters,
+        noise_keys,
     )
     new_samples = jax.tree.map(lambda x, y: x + y, noises, previous_param_samples)
 
@@ -116,6 +125,7 @@ def build_pretune(
     performance_of_chain_measure_factory: Callable = default_measure_factory,
     natural_parameters: list[str] | None = None,
     positive_parameters: list[str] | None = None,
+    batch_size: int = 0,
 ):
     """Implements Buchholz et al https://arxiv.org/pdf/1808.07730 pretuning procedure.
     The goal is to maintain a probability distribution of parameters, in order
@@ -125,6 +135,9 @@ def build_pretune(
     Note that although similar, this strategy is different than inner_kernel_tuning. The latter updates
     the parameters based on the particles and transition information after the SMC step is executed. This
     implementation runs a single MCMC step which gets discarded, to then proceed with the SMC step execution.
+
+    ``batch_size > 0`` runs that step over the particles in sequential batches
+    of that size (``jax.lax.map``) instead of one ``jax.vmap``, to bound memory.
     """
     if natural_parameters is None:
         round_to_integer_fn = lambda x: x
@@ -132,7 +145,10 @@ def build_pretune(
 
         def round_to_integer_fn(x):
             for k in natural_parameters:
-                x[k] = jax.tree.map(lambda a: jnp.abs(jnp.round(a).astype(int)), x[k])
+                x[k] = jax.tree.map(
+                    lambda a: jnp.maximum(jnp.abs(jnp.round(a)).astype(int), 1),
+                    x[k],
+                )
             return x
 
     if positive_parameters is None:
@@ -145,16 +161,22 @@ def build_pretune(
             return x
 
     def pretune(key, state, logposterior):
+        step_key, update_key = jax.random.split(key)
         unshared_mcmc_parameters, shared_mcmc_step_fn = unshared_parameters_and_step_fn(
             state.parameter_override, mcmc_step_fn
         )
 
         one_step_fn, _ = update_and_take_last(
-            mcmc_init_fn, logposterior, shared_mcmc_step_fn, 1, n_particles
+            mcmc_init_fn,
+            logposterior,
+            shared_mcmc_step_fn,
+            1,
+            n_particles,
+            batch_size,
         )
 
         new_state, info = one_step_fn(
-            jax.random.split(key, n_particles),
+            jax.random.split(step_key, n_particles),
             state.sampler_state.particles,
             unshared_mcmc_parameters,
         )
@@ -165,7 +187,7 @@ def build_pretune(
             new_parameter_distribution,
             chain_mixing_measurement,
         ) = update_parameter_distribution(
-            key,
+            update_key,
             previous_param_samples={
                 key: state.parameter_override[key] for key in sigma_parameters
             },
@@ -209,6 +231,7 @@ def build_kernel(
     pretune_fn: Callable,
     num_mcmc_steps: int = 10,
     update_strategy=update_and_take_last,
+    batch_size: int = 0,
     **extra_parameters,
 ) -> Callable:
     """In the context of an SMC sampler (whose step_fn returning state has a .particles attribute), there's an inner
@@ -231,6 +254,8 @@ def build_kernel(
         A callable that initializes the inner kernel
     pretune_fn
         A callable that can update the probability distribution of parameters.
+    batch_size
+        Number of particles processed per sequential batch when batch_size > 0.
     extra_parameters
         Parameters to be used for the creation of the smc_algorithm.
 
@@ -238,7 +263,13 @@ def build_kernel(
     -------
     A ``kernel(rng_key, state, **extra_step_parameters) -> (StateWithParameterOverride, SMCInfo)`` function.
     """
-    delegate = smc_from_mcmc(mcmc_step_fn, mcmc_init_fn, resampling_fn, update_strategy)
+    delegate = smc_from_mcmc(
+        mcmc_step_fn,
+        mcmc_init_fn,
+        resampling_fn,
+        update_strategy,
+        batch_size=batch_size,
+    )
 
     def pretuned_step(
         rng_key: PRNGKey,
@@ -260,7 +291,7 @@ def build_kernel(
             logposterior_fn,
         )
         state, info = delegate(
-            rng_key,
+            step_key,
             state,
             num_mcmc_steps,
             pretuned_parameters,
@@ -281,6 +312,7 @@ def build_kernel(
             mcmc_parameters=state.parameter_override,
             resampling_fn=resampling_fn,
             num_mcmc_steps=num_mcmc_steps,
+            batch_size=batch_size,
             **extra_parameters,
         ).step
         new_state, info = step_fn(rng_key, state.sampler_state, **extra_step_parameters)

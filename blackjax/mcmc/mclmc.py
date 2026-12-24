@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public API for the MCLMC Kernel"""
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -23,10 +25,16 @@ from blackjax.mcmc.integrators import (
     isokinetic_mclachlan,
     with_isokinetic_maruyama,
 )
-from blackjax.types import ArrayLike, PRNGKey
+from blackjax.mcmc.metrics import LowRankInverseMassMatrix
+from blackjax.types import ArrayLike, ArrayTree, PRNGKey
 from blackjax.util import generate_unit_vector, pytree_size
 
-__all__ = ["MCLMCInfo", "init", "build_kernel", "as_top_level_api"]
+__all__ = [
+    "MCLMCInfo",
+    "init",
+    "build_kernel",
+    "as_top_level_api",
+]
 
 
 class MCLMCInfo(NamedTuple):
@@ -55,7 +63,11 @@ def init(position: ArrayLike, logdensity_fn, rng_key):
     logdensity, logdensity_grad = jax.value_and_grad(logdensity_fn)(position)
 
     return IntegratorState(
-        position=position,
+        # position is stored unconverted, like every other init() in the
+        # library that forwards its user-supplied position into an
+        # ArrayTree-typed state field; pytree_size above already treats it
+        # as a general PyTree rather than a single leaf.
+        position=cast(ArrayTree, position),
         momentum=generate_unit_vector(rng_key, position),
         logdensity=logdensity,
         logdensity_grad=logdensity_grad,
@@ -69,10 +81,18 @@ def build_kernel(
 ):
     """Build an MCLMC kernel.
 
+    The returned kernel accepts ``inverse_mass_matrix`` as either a scalar / 1-D
+    array (diagonal preconditioning) **or** a
+    :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix` NamedTuple
+    (Low-Rank + Diagonal preconditioning, O(dk) per step).
+
     Parameters
     ----------
     integrator
-        The isokinetic integrator to use.
+        The isokinetic integrator to use.  The default
+        :func:`~blackjax.mcmc.integrators.isokinetic_mclachlan` automatically
+        dispatches to the O(dk) LRD path when ``inverse_mass_matrix`` is a
+        :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix`.
     desired_energy_var_max_ratio
         Maximum ratio of energy variance to desired energy variance before
         rejecting a transition.
@@ -91,7 +111,7 @@ def build_kernel(
         rng_key: PRNGKey,
         state: IntegratorState,
         logdensity_fn: Callable,
-        inverse_mass_matrix: ArrayLike,
+        inverse_mass_matrix: ArrayLike | LowRankInverseMassMatrix,
         L: float,
         step_size: float,
     ) -> tuple[IntegratorState, MCLMCInfo]:
@@ -136,7 +156,7 @@ def as_top_level_api(
     L,
     step_size,
     integrator=isokinetic_mclachlan,
-    inverse_mass_matrix=1.0,
+    inverse_mass_matrix: ArrayLike | LowRankInverseMassMatrix = 1.0,
     desired_energy_var_max_ratio=jnp.inf,
 ) -> SamplingAlgorithm:
     """The general mclmc kernel builder (:meth:`blackjax.mcmc.mclmc.build_kernel`, alias `blackjax.mclmc.build_kernel`) can be
@@ -208,8 +228,19 @@ def handle_nans(previous_state, next_state, info, key):
         leaves, _ = jax.tree.flatten(x)
         return jnp.all(jnp.stack([jnp.all(jnp.isfinite(leaf)) for leaf in leaves]))
 
+    # #969 fix: also check logdensity finiteness so that case-2 divergences
+    # (finite position + momentum but NaN logdensity — dominant under velocity_verlet
+    # at moderate overshoot) are correctly detected and reverted.  Pre-fix, case-2
+    # left info.nonans=True while the state carried a NaN logdensity, silently
+    # corrupting subsequent energy_change computations and blocking step-size shrinkage.
+    # D1 (#1035): also require finite kinetic/energy change, else a NaN there silently poisons ECA's ensemble psum average.
     nonans = jnp.logical_and(
-        isfinite_pytree(next_state.position), isfinite_pytree(next_state.momentum)
+        jnp.logical_and(
+            isfinite_pytree(next_state.position), isfinite_pytree(next_state.momentum)
+        ),
+        jnp.isfinite(next_state.logdensity)
+        & jnp.isfinite(info.kinetic_change)
+        & jnp.isfinite(info.energy_change),
     )
 
     state, info = jax.lax.cond(

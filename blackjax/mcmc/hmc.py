@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public API for the HMC Kernel"""
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -23,7 +25,7 @@ import blackjax.mcmc.trajectory as trajectory
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
 from blackjax.mcmc.proposal import safe_energy_diff, static_binomial_sampling
 from blackjax.mcmc.trajectory import hmc_energy
-from blackjax.types import ArrayLikeTree, ArrayTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, ArrayTree, Numeric, PRNGKey
 
 __all__ = [
     "HMCState",
@@ -79,17 +81,22 @@ class HMCInfo(NamedTuple):
     """
 
     momentum: ArrayTree
-    acceptance_rate: float
+    acceptance_rate: Numeric
     is_accepted: bool
-    is_divergent: bool
-    energy: float
+    is_divergent: Array
+    energy: Numeric
     proposal: integrators.IntegratorState
     num_integration_steps: int
 
 
 def init(position: ArrayLikeTree, logdensity_fn: Callable):
     logdensity, logdensity_grad = jax.value_and_grad(logdensity_fn)(position)
-    return HMCState(position, logdensity, logdensity_grad)
+    # position is stored unconverted: every consumer (this kernel's own
+    # proposal step, as well as nuts/adjusted_mclmc/coupled_hmc) re-feeds
+    # HMCState.position straight into an IntegratorState, so it must already
+    # be an ArrayTree in practice even though init() accepts the wider
+    # ArrayLikeTree contract.
+    return HMCState(cast(ArrayTree, position), logdensity, logdensity_grad)
 
 
 def flip_momentum(
@@ -110,6 +117,26 @@ def flip_momentum(
         state.logdensity,
         state.logdensity_grad,
     )
+
+
+def _validate_num_integration_steps(num_integration_steps: int) -> None:
+    # Dynamic HMC draws the step count inside the kernel, so under jit/vmap
+    # it arrives as a tracer whose value cannot be checked eagerly. The
+    # isinstance check alone is not enough: SMC reuses this kernel inside
+    # lax.scan with a concrete shared parameter, and scan tracing lifts the
+    # comparison itself into the jaxpr, so bool() on the result raises even
+    # though the input is a concrete array. Only reject values that can be
+    # decided eagerly (the static top-level API).
+    if isinstance(num_integration_steps, jax.core.Tracer):
+        return
+    try:
+        invalid = bool(num_integration_steps < 1)
+    except jax.errors.TracerBoolConversionError:
+        return
+    if invalid:
+        raise ValueError(
+            f"num_integration_steps must be >= 1, got {num_integration_steps}."
+        )
 
 
 def hmc_proposal(
@@ -147,6 +174,7 @@ def hmc_proposal(
     A kernel that generates a new chain state and information about the transition.
 
     """
+    _validate_num_integration_steps(num_integration_steps)
     build_trajectory = trajectory.static_integration(integrator)
     hmc_energy_fn = hmc_energy(kinetic_energy)
 
@@ -212,6 +240,7 @@ def multinomial_hmc_proposal(
     interface compatibility: ``(sampled_state, info, None)``.
 
     """
+    _validate_num_integration_steps(num_integration_steps)
     build_trajectory = trajectory.static_progressive_integration(
         integrator, kinetic_energy, num_integration_steps, divergence_threshold
     )
@@ -404,6 +433,7 @@ def as_top_level_api(
     A ``SamplingAlgorithm``.
     """
 
+    _validate_num_integration_steps(num_integration_steps)
     kernel = build_kernel(integrator, divergence_threshold, build_proposal)
     metric = metrics.default_metric(inverse_mass_matrix)
     return build_sampling_algorithm(

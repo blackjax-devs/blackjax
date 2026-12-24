@@ -11,17 +11,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Public API for the Contour Stochastic gradient Langevin Dynamics kernel :cite:p:`deng2020contour,deng2022interacting`.
+"""Public API for the Contour Stochastic gradient Langevin Dynamics kernel :cite:p:`deng2020contour,deng2022interacting`."""
 
-"""
-from typing import Callable, NamedTuple
+from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 
 from blackjax.base import SamplingAlgorithm
 from blackjax.sgmcmc.diffusions import overdamped_langevin
-from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
+from blackjax.types import Array, ArrayLikeTree, Numeric, PRNGKey
 
 __all__ = ["ContourSGLDState", "init", "build_kernel", "as_top_level_api"]
 
@@ -41,9 +41,10 @@ class ContourSGLDState(NamedTuple):
         Index `i` such that the current position belongs to :math:`S_i`.
 
     """
-    position: ArrayTree
+
+    position: ArrayLikeTree
     energy_pdf: Array
-    energy_idx: int
+    energy_idx: Numeric
 
 
 def init(position: ArrayLikeTree, num_partitions=512) -> ContourSGLDState:
@@ -132,12 +133,23 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
 
         position, energy_pdf, idx = state
 
-        # Update the position using the overdamped Langevin diffusion
+        # Update the position using the overdamped Langevin diffusion.
+        # The bins are numbered from 1, so `energy_pdf[0]` belongs to no bin, never
+        # increases and must not be read. Deng et al. (2020) set theta(0) = theta(1).
+        previous_idx = jnp.maximum(idx - 1, 1)
+        # Rarely visited bins decay towards zero, where the log is infinite. The floor
+        # is far below 1 so that log-ratios across high energy barriers survive, and
+        # above `tiny` so that the update of a bin at the floor does not underflow.
+        finfo = jnp.finfo(energy_pdf.dtype)
+        min_pdf = finfo.tiny / finfo.eps
         gradient_multiplier = (
             1.0
             + zeta
             * temperature
-            * (jnp.log(energy_pdf[idx]) - jnp.log(energy_pdf[idx - 1]))
+            * (
+                jnp.log(jnp.maximum(energy_pdf[idx], min_pdf))
+                - jnp.log(jnp.maximum(energy_pdf[previous_idx], min_pdf))
+            )
             / energy_gap
         )
 
@@ -163,7 +175,9 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         energy_pdf_update = -energy_pdf
         energy_pdf_update = energy_pdf_update.at[idx].set(energy_pdf_update[idx] + 1)
         energy_pdf = jax.tree.map(
-            lambda e: e + step_size_stoch * energy_pdf[idx] * energy_pdf_update,
+            lambda e: jnp.maximum(
+                e + step_size_stoch * energy_pdf[idx] * energy_pdf_update, min_pdf
+            ),
             energy_pdf,
         )
 
@@ -193,8 +207,6 @@ def as_top_level_api(
     zeta
         Hyperparameter that controls the geometric property of the flattened
         density. If `zeta=0` the function reduces to the SGLD step function.
-    temperature
-        Temperature parameter.
     num_partitions
         The number of partitions we divide the energy landscape into.
     energy_gap

@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Public API for the Generalized (Non-reversible w/ persistent momentum) HMC Kernel"""
-from typing import Callable, NamedTuple
+
+from collections.abc import Callable
+from typing import Any, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -23,7 +25,7 @@ import blackjax.mcmc.integrators as integrators
 import blackjax.mcmc.metrics as metrics
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
 from blackjax.mcmc.proposal import nonreversible_slice_sampling
-from blackjax.types import ArrayLikeTree, ArrayTree, PRNGKey
+from blackjax.types import ArrayLikeTree, ArrayTree, Numeric, PRNGKey
 from blackjax.util import generate_gaussian_noise
 
 __all__ = ["GHMCState", "init", "build_kernel", "as_top_level_api"]
@@ -45,9 +47,9 @@ class GHMCState(NamedTuple):
 
     position: ArrayTree
     momentum: ArrayTree
-    logdensity: float
+    logdensity: Numeric
     logdensity_grad: ArrayTree
-    slice: float
+    slice: Numeric
 
 
 def init(
@@ -61,7 +63,38 @@ def init(
     momentum = generate_gaussian_noise(key_momentum, position)
     slice = jax.random.uniform(key_slice, minval=-1.0, maxval=1.0)
 
-    return GHMCState(position, momentum, logdensity, logdensity_grad, slice)
+    # position is stored unconverted, like hmc.HMCState: build_kernel below
+    # re-feeds GHMCState.position straight into an IntegratorState.
+    return GHMCState(
+        cast(ArrayTree, position), momentum, logdensity, logdensity_grad, slice
+    )
+
+
+def _metric_from_momentum_inverse_scale(
+    momentum_inverse_scale: ArrayLikeTree | metrics.MetricTypes,
+) -> metrics.Metric:
+    """Build the momentum ``Metric`` from ``momentum_inverse_scale``.
+
+    Rich metrics (a ``Metric``, ``LowRankInverseMassMatrix``, a callable, or a
+    dense ``(d, d)`` array) carry inverse-mass-matrix semantics and pass
+    straight to ``default_metric`` -- like ``inverse_mass_matrix`` in hmc/nuts.
+    The legacy scalar / 1-D / position-shaped-pytree form is a per-dimension
+    inverse *scale* (used by MEADS): squared elementwise into an inverse
+    variance first, preserved bit-for-bit.
+    """
+    x = momentum_inverse_scale
+    if (
+        isinstance(x, (metrics.Metric, metrics.LowRankInverseMassMatrix))
+        or callable(x)
+        # mypy cannot narrow a hasattr() check against ArrayLikeTree's
+        # recursive Iterable/Mapping branches, so the runtime check below
+        # is what actually rules out non-array pytrees here, not the type
+        # system; the cast documents that once ndim is present, x is a rich
+        # MetricTypes value (a dense array), not an arbitrary pytree.
+        or (hasattr(x, "ndim") and cast(Any, x).ndim >= 2)
+    ):
+        return metrics.default_metric(cast(metrics.MetricTypes, x))
+    return metrics.default_metric(ravel_pytree(x)[0] ** 2)
 
 
 def build_kernel(
@@ -101,7 +134,7 @@ def build_kernel(
         state: GHMCState,
         logdensity_fn: Callable,
         step_size: float,
-        momentum_inverse_scale: ArrayLikeTree,
+        momentum_inverse_scale: ArrayLikeTree | metrics.MetricTypes,
         alpha: float,
         delta: float,
     ) -> tuple[GHMCState, hmc.HMCInfo]:
@@ -118,9 +151,17 @@ def build_kernel(
         step_size
             Variable specifying the size of the integration step.
         momentum_inverse_scale
-            Pytree with the same structure as the targeted position variable
-            specifying the per dimension inverse scaling transformation applied
-            to the persistent momentum variable prior to the integration step.
+            Legacy usage: a Pytree with the same structure as the targeted
+            position variable (or a scalar/1-D array) specifying the per
+            dimension inverse *scale* applied to the persistent momentum
+            variable prior to the integration step; it is squared elementwise
+            to obtain the inverse mass matrix. To use a dense or low-rank
+            metric (mirroring ``hmc``/``nuts``), pass a ``(d, d)`` array (the
+            inverse mass matrix directly, no squaring), a
+            :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix`, a
+            :class:`~blackjax.mcmc.metrics.Metric`, or a callable; these are
+            forwarded to :func:`~blackjax.mcmc.metrics.default_metric`
+            unchanged.
         alpha
             Variable specifying the degree of persistent momentum, complementary
             to independent new momentum.
@@ -130,17 +171,14 @@ def build_kernel(
 
         """
 
-        flat_inverse_scale = ravel_pytree(momentum_inverse_scale)[0]
-        momentum_generator, kinetic_energy_fn, *_ = metrics.gaussian_euclidean(
-            flat_inverse_scale**2
-        )
+        metric = _metric_from_momentum_inverse_scale(momentum_inverse_scale)
 
         symplectic_integrator = integrators.velocity_verlet(
-            logdensity_fn, kinetic_energy_fn
+            logdensity_fn, metric.kinetic_energy
         )
         proposal_generator = hmc.hmc_proposal(
             symplectic_integrator,
-            kinetic_energy_fn,
+            metric.kinetic_energy,
             step_size,
             divergence_threshold=divergence_threshold,
             sample_proposal=nonreversible_slice_sampling,
@@ -149,7 +187,7 @@ def build_kernel(
         key_momentum, key_noise = jax.random.split(rng_key)
         position, momentum, logdensity, logdensity_grad, slice = state
         # New momentum is persistent
-        momentum = update_momentum(key_momentum, state, alpha, momentum_generator)
+        momentum = update_momentum(key_momentum, state, alpha, metric.sample_momentum)
         # Slice is non-reversible
         slice = ((slice + 1.0 + delta + noise_fn(key_noise)) % 2) - 1.0
 
@@ -187,8 +225,9 @@ def update_momentum(rng_key, state, alpha, momentum_generator):
     position, momentum, *_ = state
 
     momentum = jax.tree.map(
-        lambda prev_momentum, shifted_momentum: prev_momentum * jnp.sqrt(1.0 - alpha)
-        + jnp.sqrt(alpha) * shifted_momentum,
+        lambda prev_momentum, shifted_momentum: (
+            prev_momentum * jnp.sqrt(1.0 - alpha) + jnp.sqrt(alpha) * shifted_momentum
+        ),
         momentum,
         momentum_generator(rng_key, position),
     )
@@ -199,7 +238,7 @@ def update_momentum(rng_key, state, alpha, momentum_generator):
 def as_top_level_api(
     logdensity_fn: Callable,
     step_size: float,
-    momentum_inverse_scale: ArrayLikeTree,
+    momentum_inverse_scale: ArrayLikeTree | metrics.MetricTypes,
     alpha: float,
     delta: float,
     *,
@@ -250,9 +289,17 @@ def as_top_level_api(
         values used for as a step size for each dimension of the target space in
         the velocity verlet integrator.
     momentum_inverse_scale
-        Pytree with the same structure as the targeted position variable
-        specifying the per dimension inverse scaling transformation applied
-        to the persistent momentum variable prior to the integration step.
+        Legacy usage: a Pytree with the same structure as the targeted
+        position variable (or a scalar/1-D array) specifying the per
+        dimension inverse *scale* applied to the persistent momentum
+        variable prior to the integration step; it is squared elementwise
+        to obtain the inverse mass matrix. To use a dense or low-rank
+        metric (mirroring ``hmc``/``nuts``), pass a ``(d, d)`` array (the
+        inverse mass matrix directly, no squaring), a
+        :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix`, a
+        :class:`~blackjax.mcmc.metrics.Metric`, or a callable; these are
+        forwarded to :func:`~blackjax.mcmc.metrics.default_metric`
+        unchanged.
     alpha
         The value defining the persistence of the momentum variable.
     delta
@@ -272,10 +319,11 @@ def as_top_level_api(
     """
 
     kernel = build_kernel(noise_fn, divergence_threshold)
+    metric = _metric_from_momentum_inverse_scale(momentum_inverse_scale)
     return build_sampling_algorithm(
         kernel,
         init,
         logdensity_fn,
-        kernel_args=(step_size, momentum_inverse_scale, alpha, delta),
+        kernel_args=(step_size, metric, alpha, delta),
         pass_rng_key_to_init=True,
     )

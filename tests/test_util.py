@@ -3,14 +3,16 @@ from functools import partial
 import chex
 import numpy as np
 from absl.testing import absltest, parameterized
-from jax import jit
+from jax import jit, tree, vmap
 from jax import numpy as jnp
 from jax import random as jr
-from jax import tree, vmap
 
 import blackjax
+from blackjax.base import SamplingAlgorithm
 from blackjax.diagnostics import psis_weights
+from blackjax.mcmc.integrators import isokinetic_mclachlan
 from blackjax.util import (
+    generate_gaussian_noise,
     run_inference_algorithm,
     store_only_expectation_values,
     thin_algorithm,
@@ -30,17 +32,16 @@ class RunInferenceAlgorithmTest(chex.TestCase):
         )
         self.num_steps = 10
 
-    def check_compatible(self, initial_state, progress_bar):
+    def check_compatible(self, initial_state):
         """
         Runs 10 steps with `run_inference_algorithm` starting with
-        `initial_state` and potentially a progress bar.
+        `initial_state`.
         """
         _ = run_inference_algorithm(
             rng_key=self.key,
             initial_state=initial_state,
             inference_algorithm=self.algorithm,
             num_steps=self.num_steps,
-            progress_bar=progress_bar,
             transform=lambda state, info: state.position,
         )
 
@@ -74,7 +75,6 @@ class RunInferenceAlgorithmTest(chex.TestCase):
             inference_algorithm=sampling_alg,
             num_steps=num_steps,
             transform=lambda state, info: state_transform(state),
-            progress_bar=True,
         )
 
         print("average of steps (slow way):", samples.mean(axis=0))
@@ -91,26 +91,45 @@ class RunInferenceAlgorithmTest(chex.TestCase):
             inference_algorithm=memory_efficient_sampling_alg,
             num_steps=num_steps,
             transform=transform,
-            progress_bar=True,
         )
 
         assert jnp.allclose(trace_at_every_step[0][-1], samples.mean(axis=0))
 
-    @parameterized.parameters([True, False])
-    def test_compatible_with_initial_pos(self, progress_bar):
+    @chex.all_variants(with_pmap=False)
+    @parameterized.product(burn_in=[0, 1, 3, 5], initial_value=[0.0, 3.0])
+    def test_streaming_with_burn_in(self, burn_in, initial_value):
+        algorithm = SamplingAlgorithm(
+            lambda value: value, lambda key, value: (value + 1, None)
+        )
+        streaming, transform = store_only_expectation_values(
+            algorithm,
+            state_transform=lambda value: {"value": value, "square": value**2},
+            burn_in=burn_in,
+        )
+        state = streaming.init(jnp.array(initial_value))
+        step = self.variant(streaming.step)
+        for index in range(1, 7):
+            state, info = step(jr.fold_in(self.key, index), state)
+            average, _ = transform(state, info)
+            kept = initial_value + np.arange(burn_in + 1, index + 1, dtype=float)
+            expected = {
+                "value": kept.mean() if kept.size else 0.0,
+                "square": (kept**2).mean() if kept.size else 0.0,
+            }
+            chex.assert_trees_all_close(average, expected, rtol=1e-6, atol=1e-6)
+
+    def test_compatible_with_initial_pos(self):
         _ = run_inference_algorithm(
             rng_key=self.key,
             initial_position=jnp.array([1.0, 1.0]),
             inference_algorithm=self.algorithm,
             num_steps=self.num_steps,
-            progress_bar=progress_bar,
             transform=lambda state, info: state.position,
         )
 
-    @parameterized.parameters([True, False])
-    def test_compatible_with_initial_state(self, progress_bar):
+    def test_compatible_with_initial_state(self):
         state = self.algorithm.init(jnp.array([1.0, 1.0]))
-        self.check_compatible(state, progress_bar)
+        self.check_compatible(state)
 
     @staticmethod
     def logdensity_fn(x):
@@ -130,8 +149,6 @@ class ThinInferenceAlgorithmTest(chex.TestCase):
         self.num_steps = 10_000
 
     def warmup(self, rng_key, num_steps, thinning: int = 1):
-        from blackjax.mcmc.integrators import isokinetic_mclachlan
-
         init_key, tune_key = jr.split(rng_key, 2)
 
         state = blackjax.mcmc.mclmc.init(
@@ -188,7 +205,6 @@ class ThinInferenceAlgorithmTest(chex.TestCase):
             initial_state=state,
             inference_algorithm=sampler,
             num_steps=num_steps,
-            # progress_bar=True,
         )
         return state, history
 
@@ -328,6 +344,24 @@ class PSISWeightsTest(chex.TestCase):
         # Both should be finite for this input.
         self.assertTrue(jnp.isfinite(k_iid))
         self.assertTrue(jnp.isfinite(k_corr))
+
+
+class GaussianNoiseDtypeTest(chex.TestCase):
+    """The noise must keep the dtype of the position it is drawn for."""
+
+    @parameterized.parameters(jnp.float16, jnp.bfloat16)
+    def test_noise_keeps_position_dtype(self, dtype):
+        position = {"a": jnp.ones(3, dtype), "b": jnp.zeros((), dtype)}
+        noise = generate_gaussian_noise(jr.key(0), position)
+        for leaf in tree.leaves(noise):
+            self.assertEqual(leaf.dtype, dtype)
+
+    @parameterized.parameters(jnp.float16, jnp.bfloat16)
+    def test_mala_step_keeps_position_dtype(self, dtype):
+        mala = blackjax.mala(lambda x: -0.5 * jnp.sum(x**2), 0.1)
+        state = mala.init(jnp.ones(3, dtype))
+        new_state, _ = jit(mala.step)(jr.key(1), state)
+        self.assertEqual(new_state.position.dtype, dtype)
 
 
 if __name__ == "__main__":

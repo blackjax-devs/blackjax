@@ -54,10 +54,10 @@ def eca_step(
             state, info, key_adaptation
         )
         expected_value_summary_statistics = jax.tree.map(
-            lambda summary_statistics: lax.psum(
-                jnp.sum(summary_statistics, axis=0), axis_name="chains"
-            )
-            / num_chains,
+            lambda summary_statistics: (
+                lax.psum(jnp.sum(summary_statistics, axis=0), axis_name="chains")
+                / num_chains
+            ),
             summary_statistics,
         )
 
@@ -203,9 +203,14 @@ def run_eca(
         # run sampling
         xs = (
             jnp.arange(num_steps),
-            keys_sampling.T,
+            jnp.swapaxes(keys_sampling, 0, 1),
             keys_adaptation,
         )  # keys for all steps that will be performed. keys_sampling.shape = (num_steps, chains_per_device), keys_adaptation.shape = (num_steps, )
+        # Note: jnp.swapaxes(keys_sampling, 0, 1) is used instead of keys_sampling.T
+        # because .T reverses ALL axes, which corrupts old-style PRNGKey arrays that
+        # have a trailing uint32[2] dimension: .T on shape (chains, steps, 2) gives
+        # (2, steps, chains) instead of (steps, chains, 2). jnp.swapaxes only swaps
+        # the first two axes, leaving any trailing key-representation dims intact.
 
         if early_stop:
             final_state_all, info_history, counter = while_with_info(
@@ -293,14 +298,18 @@ def ensemble_execute_fn(
         num_chains,
     )
 
-    def F(x, keys):
+    def F(x, keys, args):
         """This function operates on a single device. key is a random key for this device."""
         y, summary_statistics = _F((x, args), (None, keys, None))[0]
         return y, summary_statistics
 
-    parallel_execute = shard_map(F, mesh=mesh, in_specs=(p, p), out_specs=(p, pscalar))
+    # Pass args explicitly so shard_map can track NamedSharding arrays (fixes #932).
+    args_specs = jax.tree.map(lambda _: pscalar, args)
+    parallel_execute = shard_map(
+        F, mesh=mesh, in_specs=(p, p, args_specs), out_specs=(p, pscalar)
+    )
 
-    if superchain_size == 1:
+    if superchain_size is None or superchain_size == 1:
         _keys = split(rng_key, num_chains)
 
     else:
@@ -313,4 +322,4 @@ def ensemble_execute_fn(
     )  # random keys, distributed across devices
 
     # apply F in parallel
-    return parallel_execute(X, keys)
+    return parallel_execute(X, keys, args)
