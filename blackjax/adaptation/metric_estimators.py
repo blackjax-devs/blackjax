@@ -565,8 +565,8 @@ def sample_covariance_eigh_low_rank(
     ``R = D^{-1/2} C D^{-1/2}`` where ``D = diag(C)``, and ``eigh`` of ``R``
     gives the eigenbasis.
 
-    **Tail handling:** raw (no cutoff masking, no zero-padding) — matching the
-    MEADS implementation.  The G-layer (``meads_adaptation``'s
+    **Tail handling:** raw (no cutoff masking) — matching the MEADS
+    implementation.  The G-layer (``meads_adaptation``'s
     ``low_rank_window_fraction`` / 2·d gate) ensures the estimate is only used
     when the accumulated support suffices.
 
@@ -586,8 +586,8 @@ def sample_covariance_eigh_low_rank(
         Total number of samples accumulated into ``m2``.  May be a traced
         JAX integer (safe inside ``jax.lax.scan``).
     max_rank
-        Number of eigenpairs to return.  Must be a static Python integer and
-        satisfy ``max_rank ≤ d``.
+        Number of eigenpairs to return.  Must be a static Python integer.
+        Above ``d`` the extra pairs have no effect (``U = 0``, ``lam = 1``).
 
     Returns
     -------
@@ -611,6 +611,10 @@ def sample_covariance_eigh_low_rank(
     U, lam = select_top_eigenvalues_by_informativeness(
         lam_all, V, max_rank, tail_handling="raw"
     )
+    # There are only d pairs: fill up to the promised shape.
+    pad = max(max_rank - lam.shape[0], 0)
+    U = jnp.pad(U, ((0, 0), (0, pad)))
+    lam = jnp.pad(lam, (0, pad), constant_values=1.0)
 
     return LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam)
 

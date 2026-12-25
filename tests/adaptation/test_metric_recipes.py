@@ -285,7 +285,7 @@ class MetricCoreX64Test(BlackJAXTest):
 
         ``lax.scan`` and ``lax.cond`` raise while tracing if they do not.
         """
-        n_dims = 12  # sample_cov_low_rank needs at least its max_rank of 10
+        n_dims = 3  # below the max_rank of 10 of the low-rank recipes
         kwargs = {"buffer_size": 8} if "low_rank" in name else {}
         core = lookup_recipe(name).build_core(**kwargs)
 
