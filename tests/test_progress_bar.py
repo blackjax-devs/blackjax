@@ -260,6 +260,51 @@ class ProgressBarTest(BlackJAXTest):
         self.assertEqual(calls[30:], list(range(50)))
         self.assertEqual(state.n_steps, 50)
 
+    def test_render_loop_restarts_bar_for_a_new_phase(self):
+        """A new total, or a step that goes back, restarts the bar at that step."""
+        ticks = [  # (n_steps, current_step) at each tick, and what the bar shows
+            ((0, 0), []),  # nothing is traced yet
+            ((10, 4), [("create", 10), ("show", 5)]),
+            ((10, 4), []),
+            ((10, 9), [("show", 10)]),
+            ((20, 12), [("reset", 20), ("show", 13)]),  # new total, step ahead
+            ((20, 3), [("reset", 20), ("show", 4)]),  # same total, step back
+            ((30, 3), [("reset", 30), ("show", 4)]),  # new total, same step
+        ]
+        events = []
+
+        class FakeBar:
+            def __init__(self, total, desc, unit):
+                self.total = total
+                events.append(("create", total))
+
+            def reset(self, total):
+                self.total = total
+                events.append(("reset", total))
+
+            def refresh(self):
+                events.append(("show", self.n))
+
+            def close(self):
+                events.append(("close",))
+
+        state = ProgressState(label="phases", print_rate=1, output_file=None)
+        state._tqdm_cls = FakeBar
+        remaining = iter(ticks)
+
+        def is_set():
+            """Move to the next tick; stop after the last one."""
+            tick = next(remaining, None)
+            if tick is not None:
+                state.n_steps, state.current_step = tick[0]
+            return tick is None
+
+        state._stop_event = mock.Mock(is_set=is_set)
+        state._render_loop()
+
+        expected = [event for _, shown in ticks for event in shown]
+        self.assertEqual(events, [*expected, ("show", 30), ("close",)])
+
     def test_reverse_display_ascends(self):
         """``reverse=True`` must show an ascending display sequence ending
         at ``n - 1``, not a countdown that looks reset-to-zero on
