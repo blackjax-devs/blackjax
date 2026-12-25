@@ -466,7 +466,7 @@ def meads_adaptation(
         )
     n_per_fold = num_chains // num_folds
 
-    low_rank_k: int | None = None
+    low_rank_k = 0
     if low_rank_rank is not None:
         if not hasattr(mcmc.ghmc, "_metric_from_momentum_inverse_scale"):
             raise RuntimeError(
@@ -551,6 +551,7 @@ def meads_adaptation(
         if low_rank_rank is not None:
             flat_all_pos = jax.vmap(lambda p: ravel_pytree(p)[0])(states.position)
             d = flat_all_pos.shape[-1]
+            rank = min(low_rank_k, d)
             flat_folded_pos = flat_all_pos.reshape((num_folds, n_per_fold, d))
 
             updated_lrd_accum = jax.lax.cond(
@@ -563,8 +564,8 @@ def meads_adaptation(
             use_accumulated = jnp.logical_and(in_window, enough_accumulated)
             global_sigma, global_U, global_lam = jax.lax.cond(
                 use_accumulated,
-                lambda a: _lrd_from_accumulated_covariance(a, low_rank_k),
-                lambda a: _lrd_diagonal_fallback(flat_all_pos, low_rank_k),
+                lambda a: _lrd_from_accumulated_covariance(a, rank),
+                lambda a: _lrd_diagonal_fallback(flat_all_pos, rank),
                 updated_lrd_accum,
             )
             global_lam = _floor_lrd_eigenvalues(global_lam)
@@ -725,14 +726,11 @@ def meads_adaptation(
             window_start = int(low_rank_window_fraction * num_steps)
             flat_init_pos = jax.vmap(lambda p: ravel_pytree(p)[0])(init_states.position)
             d = flat_init_pos.shape[-1]
-            # Clamp the rank to the flattened dimension as well: rank > d makes the
-            # two jax.lax.cond branches disagree on output shapes. A rank-d metric
-            # equals the full dense metric, so this clamp is lossless.
-            nonlocal low_rank_k
-            # Guaranteed non-None: set to a concrete int above, in the same
-            # `low_rank_rank is not None` branch this is nested under.
-            assert low_rank_k is not None
-            low_rank_k = min(low_rank_k, d)
+            # Clamp the rank to the flattened dimension as well (`one_step` does the
+            # same): rank > d makes the two jax.lax.cond branches disagree on output
+            # shapes. A rank-d metric equals the full dense metric, so this clamp is
+            # lossless. It is local: a later run may have another dimension.
+            rank = min(low_rank_k, d)
             init_lrd_accum = MomentBlock(
                 count=jnp.zeros(()), mean=jnp.zeros((d,)), m2=jnp.zeros((d, d))
             )
@@ -754,14 +752,10 @@ def meads_adaptation(
             # (effective n = num_chains * window_steps), falling back to the
             # diagonal-only estimate only if the window never accumulated
             # enough samples (e.g. num_steps too small). See
-            # `low_rank_window_fraction`'s docstring. `low_rank_k` (==
-            # min(low_rank_rank, num_chains - 1)) is reused unchanged.
+            # `low_rank_window_fraction`'s docstring.
             flat_final_pos = jax.vmap(lambda p: ravel_pytree(p)[0])(
                 last_states.position
             )
-            # low_rank_k is set to a non-None int whenever low_rank_rank is
-            # not None (validated above); assert narrows it for mypy.
-            assert low_rank_k is not None
             # last_lrd_accum mirrors init_lrd_accum, which is only ever a
             # MomentBlock (never None) in this same low_rank_rank is not
             # None branch.
@@ -770,8 +764,8 @@ def meads_adaptation(
             use_accumulated_final = last_lrd_accum.count >= 2 * d_final
             final_sigma, final_U, final_lam = jax.lax.cond(
                 use_accumulated_final,
-                lambda a: _lrd_from_accumulated_covariance(a, low_rank_k),
-                lambda a: _lrd_diagonal_fallback(flat_final_pos, low_rank_k),
+                lambda a: _lrd_from_accumulated_covariance(a, rank),
+                lambda a: _lrd_diagonal_fallback(flat_final_pos, rank),
                 last_lrd_accum,
             )
             final_lam = _floor_lrd_eigenvalues(final_lam)
