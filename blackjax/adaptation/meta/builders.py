@@ -555,13 +555,19 @@ def build_multi_chain_meta_core(
     if n_chains < _MC_MIN_CHAINS:
         import warnings
 
+        no_between_branch = (
+            "  With 2 chains only the within-chain signal can select a low-rank "
+            "metric: the between-chain one must survive leaving a chain out."
+            if n_chains == 2
+            else ""
+        )
         warnings.warn(
             f"build_multi_chain_meta_core: n_chains={n_chains} < {_MC_MIN_CHAINS} "
             f"(the recommended minimum).  At M<{_MC_MIN_CHAINS} the collinearity "
             "null-margin is unsafe (iid null f₁ can exceed the 0.70 threshold) and "
             "the unimodality gap-ratio for a perfect 2-cluster split falls below "
             "the detection threshold.  Use n_chains >= 6 (default 8) for reliable "
-            "gate behaviour.",
+            f"gate behaviour.{no_between_branch}",
             stacklevel=2,
         )
     _max_rank: int = _MAX_RANK_CAP if max_rank is None else max_rank

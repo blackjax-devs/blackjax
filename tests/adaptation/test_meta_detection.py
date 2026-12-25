@@ -49,7 +49,10 @@ from blackjax.adaptation.meta._calibration import (
     _mc_unimodality_threshold,
     _w_branch_null_edge,
 )
-from blackjax.adaptation.meta._detection import _compute_pooled_within_spectrum
+from blackjax.adaptation.meta._detection import (
+    _compute_pooled_within_spectrum,
+    _loo_detection_passes,
+)
 from blackjax.adaptation.meta._router import _build_pc_centered_time_major_pool
 from blackjax.adaptation.meta._schedule import _build_mc_window_schedule
 from blackjax.adaptation.meta._signals import _compute_r2_score_linearity
@@ -181,6 +184,21 @@ class TestMultiChainRouting(BlackJAXTest):
             str(caught[0].message),
             "Warning should mention the minimum recommended chain count",
         )
+
+    def test_two_chains_cannot_use_the_between_chain_branch(self):
+        """One chain is left after leaving one out; 0 / 0 must not decide this."""
+        with self.assertWarnsRegex(UserWarning, "only the within-chain signal"):
+            build_multi_chain_meta_core(50000, n_chains=2)
+        with jax.debug_nans(True):
+            passes = _loo_detection_passes(
+                jnp.array([[-9.0, 0.0], [9.0, 0.0]]),
+                jnp.ones(2),
+                jnp.int32(50),
+                2,
+                2,
+                5.0,
+            )
+        self.assertFalse(passes)
 
 
 class TestTBranch(BlackJAXTest):
