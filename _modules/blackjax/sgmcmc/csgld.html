@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gc5d382fdb" />
+  <meta name="docsearch:version" content="0.1.dev1+gba59ce43c" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -629,7 +629,9 @@
         <span class="c1"># Rarely visited bins decay towards zero, where the log is infinite. The floor</span>
         <span class="c1"># is far below 1 so that log-ratios across high energy barriers survive, and</span>
         <span class="c1"># above `tiny` so that the update of a bin at the floor does not underflow.</span>
-        <span class="n">finfo</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">finfo</span><span class="p">(</span><span class="n">energy_pdf</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="c1"># It is the same in float64: a lower one allows gradient multipliers so large</span>
+        <span class="c1"># that the Euler step diverges.</span>
+        <span class="n">finfo</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">finfo</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
         <span class="n">min_pdf</span> <span class="o">=</span> <span class="n">finfo</span><span class="o">.</span><span class="n">tiny</span> <span class="o">/</span> <span class="n">finfo</span><span class="o">.</span><span class="n">eps</span>
         <span class="n">gradient_multiplier</span> <span class="o">=</span> <span class="p">(</span>
             <span class="mf">1.0</span>
@@ -646,7 +648,11 @@
         <span class="n">position</span> <span class="o">=</span> <span class="n">integrator</span><span class="p">(</span>
             <span class="n">rng_key</span><span class="p">,</span>
             <span class="n">position</span><span class="p">,</span>
-            <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">g</span><span class="p">:</span> <span class="n">gradient_multiplier</span> <span class="o">*</span> <span class="n">g</span><span class="p">,</span> <span class="n">logprob_grad</span><span class="p">),</span>
+            <span class="c1"># The histogram has JAX's default float dtype, which may be wider than</span>
+            <span class="c1"># the position's.</span>
+            <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+                <span class="k">lambda</span> <span class="n">g</span><span class="p">:</span> <span class="n">gradient_multiplier</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">g</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">*</span> <span class="n">g</span><span class="p">,</span> <span class="n">logprob_grad</span>
+            <span class="p">),</span>
             <span class="n">step_size_diff</span><span class="p">,</span>
             <span class="n">temperature</span><span class="p">,</span>
         <span class="p">)</span>
