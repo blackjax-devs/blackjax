@@ -17,7 +17,7 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
-from absl.testing import absltest
+from absl.testing import absltest, parameterized
 
 import blackjax.sgmcmc.csgld as csgld
 import blackjax.sgmcmc.sghmc as sghmc
@@ -473,20 +473,20 @@ class CSGLDKernelTest(BlackJAXTest):
         np.testing.assert_array_equal(visited, 2)
         self.assertGreater(float(state.energy_pdf[2]), 0.9)
 
-    def test_rarely_visited_bin_underflow_stays_finite(self):
-        """Long chain where rarely visited bins decay past float32 underflow stays finite."""
+    @parameterized.parameters(
+        (jnp.float32, False), (jnp.float32, True), (jnp.float64, True)
+    )
+    def test_rarely_visited_bin_underflow_stays_finite(self, dtype, use_x64):
+        """The chain stays finite when rarely visited bins decay to the floor."""
         logdensity = lambda x, _: -0.5 * jnp.sum(x**2)
         gradient = lambda x, _: -x
         kernel = csgld.build_kernel(num_partitions=50, energy_gap=0.25)
 
-        for zeta in (1.0, 0.0):
-            state = csgld.init(jnp.zeros(1, dtype=jnp.float32), 50)
-            keys = jax.random.split(jax.random.key(3), 5000)
-
-            def step(carry, key):
-                carry = kernel(
+        def run_chain(key, zeta):
+            def step(state, key):
+                state = kernel(
                     key,
-                    carry,
+                    state,
                     logdensity,
                     gradient,
                     0.0,
@@ -494,11 +494,17 @@ class CSGLDKernelTest(BlackJAXTest):
                     step_size_stoch=0.5,
                     zeta=zeta,
                 )
-                return carry, carry.position[0]
+                return state, state.position[0]
 
-            final_state, xs = jax.lax.scan(step, state, keys)
-            self.assertTrue(bool(jnp.all(jnp.isfinite(xs))))
-            self.assertTrue(bool(jnp.all(final_state.energy_pdf > 0)))
+            state = csgld.init(jnp.zeros(1, dtype), 50)
+            return jax.lax.scan(step, state, jax.random.split(key, 5000))
+
+        with jax.enable_x64(use_x64):
+            keys = jax.random.split(jax.random.key(3), 8)
+            for zeta in (1.0, 0.0):
+                state, positions = jax.vmap(run_chain, (0, None))(keys, zeta)
+                self.assertTrue(np.all(np.isfinite(np.asarray(positions))))
+                self.assertTrue(np.all(np.asarray(state.energy_pdf) > 0))
 
     def test_lowest_bin_reduces_to_sgld(self):
         """In bin 1 the gradient multiplier is 1, whatever ``energy_pdf[0]``."""
@@ -579,6 +585,51 @@ class CSGLDKernelTest(BlackJAXTest):
             self.step_size,
         )
         self.assertEqual(new_state.position.shape, (3,))
+
+
+# ---------------------------------------------------------------------------
+# All kernels
+# ---------------------------------------------------------------------------
+
+
+class SGMCMCDtypeTest(BlackJAXTest):
+    """The kernels leave the dtype of the position unchanged."""
+
+    @parameterized.product(
+        name=["sgld", "sghmc", "sgnht", "csgld"],
+        dtype_and_x64=[(jnp.float32, True), (jnp.float64, True), (jnp.float16, False)],
+    )
+    def test_scan_keeps_position_dtype(self, name, dtype_and_x64):
+        dtype, use_x64 = dtype_and_x64
+        logdensity = lambda x, _: -0.5 * jnp.sum(x**2)
+        gradient = lambda x, _: -x
+
+        with jax.enable_x64(use_x64):
+            position = jnp.ones(3, dtype)
+            if name == "csgld":
+                algorithm = csgld.as_top_level_api(
+                    logdensity, gradient, num_partitions=10, energy_gap=0.5
+                )
+                step_sizes = (1e-2, 1e-2)
+            else:
+                module = {"sgld": sgld, "sghmc": sghmc, "sgnht": sgnht}[name]
+                algorithm = module.as_top_level_api(gradient)
+                step_sizes = (1e-2,)
+
+            def step(state, key):
+                return algorithm.step(key, state, MINIBATCH, *step_sizes), None
+
+            init_key, step_key = jax.random.split(jax.random.key(0))
+            state = (
+                algorithm.init(position, init_key)
+                if name == "sgnht"
+                else (algorithm.init(position))
+            )
+            state, _ = jax.lax.scan(step, state, jax.random.split(step_key, 5))
+
+        final_position = state.position if name in ("sgnht", "csgld") else state
+        self.assertEqual(final_position.dtype, dtype)
+        self.assertTrue(np.all(np.isfinite(np.asarray(final_position))))
 
 
 if __name__ == "__main__":
