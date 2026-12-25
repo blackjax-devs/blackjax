@@ -20,10 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.flatten_util import ravel_pytree
-from jax.scipy.stats import norm
-
-
-from jax.scipy.stats import multivariate_normal
+from jax.scipy.stats import multivariate_normal, norm
 
 import blackjax
 
@@ -150,74 +147,6 @@ def gaussian_latent_model(y):
         return norm.logpdf(y, 0.0, scale).sum()
 
     return log_joint, log_marginal
-
-
-def assert_grand_mean_within_robust_tolerance(
-    samples: np.ndarray,
-    expected_mean: float = 0.0,
-    atol_floor: float = 1.0,
-    k_sigma: float = 5.0,
-):
-    """Multi-chain robust grand-mean assertion for difficult hierarchical targets.
-
-    Replaces the single-chain ESS-gated assertion (3rd MC-tolerance escape, issue #970;
-    lineage #957 → #959 → #971 skip): single-chain AR-ESS both over-estimates ESS on
-    poorly-mixing targets (~7× on the funnel) and the ``ess_min`` floor was a
-    per-realization lottery — 6–17% of legitimate chains failed the gate not because the
-    sampler was biased but because their individual ESS draw fell below the floor.
-
-    Design rationale
-    ----------------
-    - **LOCATION = plain grand mean** over all K chains: trapped chains' rare deep
-      excursions are physically real target visits that balance the finite-N bias, so
-      median/robust location is deliberately NOT used — it centers on the biased bulk
-      (+0.2 measured skew-bias on the funnel).
-
-    - **SCALE = MAD of K chain-means** (breakdown point ~50%): a single stuck chain
-      cannot inflate the threshold and hide a real bias.  A std/MCSE-based scale loses
-      up to half its detection power to exactly that trap-inflation mechanism.
-      The Gaussian consistency constant 1.4826 converts MAD to an asymptotically
-      unbiased standard-deviation estimate.
-
-    - **FLOOR = ``atol_floor``**: same-start chains share a common finite-N bias that
-      any cross-chain dispersion is structurally blind to, and a collapsible robust scale
-      can fall below it (measured false-fail without the floor). The asserted claim is
-      therefore "no GROSS systematic bias" (≥ ``atol_floor``), not exact unbiased
-      recovery.
-
-    - **K ≈ 24 recommended**: large K shrinks one trapped chain's leverage on the grand
-      mean below the floor (power) and concentrates the null grand mean well inside it
-      (null-escape rate ≲ 1e-3 by bootstrap).
-
-    Parameters
-    ----------
-    samples : np.ndarray
-        Array of shape ``(K, T)`` — K independent post-burn chains' samples.
-    expected_mean : float
-        Target mean. Default 0.0.
-    atol_floor : float
-        Minimum threshold (absolute tolerance floor). Guards against a collapsing robust
-        scale when all K chains happen to agree closely. Default 1.0.
-    k_sigma : float
-        Multiplier on the robust SE for the upper threshold. Default 5.0.
-
-    Raises
-    ------
-    AssertionError
-        If ``|grand_mean - expected_mean| >= max(atol_floor, k_sigma * robust_se)``.
-    """
-    chain_means = np.asarray(samples).mean(axis=1)
-    n_chains = chain_means.shape[0]
-    grand_mean = float(chain_means.mean())
-    # 1.4826 = Gaussian consistency constant: 1.4826 * MAD estimates a std deviation.
-    mad = float(np.median(np.abs(chain_means - np.median(chain_means))))
-    robust_se = 1.4826 * mad / np.sqrt(n_chains)
-    threshold = max(atol_floor, k_sigma * robust_se)
-    assert abs(grand_mean - expected_mean) < threshold, (
-        f"Grand mean {grand_mean:.6f} is inconsistent with expected {expected_mean:.6f} "
-        f"(difference {abs(grand_mean - expected_mean):.6f} >= threshold {threshold:.6f}). "
-        f"atol_floor={atol_floor:.3f}, robust_se={robust_se:.6f}, n_chains={n_chains:d}."
-    )
 
 
 def fill_metric_buffers(state, draws, grads):
