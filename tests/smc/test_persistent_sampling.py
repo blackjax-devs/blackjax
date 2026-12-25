@@ -282,6 +282,16 @@ class PersistentSamplingStateUpdateTest(chex.TestCase):
         super().setUp()
         self.key = jax.random.key(4242)
 
+    @parameterized.parameters(
+        (persistent_sampling_smc, "n_schedule"),
+        (adaptive_persistent_sampling_smc, "max_iterations"),
+    )
+    def test_init_accepts_a_key(self, algorithm: Callable, length: str) -> None:
+        """``run_inference_algorithm`` calls ``init(position, rng_key)``."""
+        ps = gaussian_sampler(algorithm, **{length: 2})
+        state = jax.eval_shape(ps.init, jnp.zeros((4, 2)), self.key)
+        assert isinstance(state, PersistentSMCState)
+
     def test_state_updates_each_iteration(self) -> None:
         """Each step fills one row of every history and leaves the others alone."""
         num_particles, n_schedule = 10, 3

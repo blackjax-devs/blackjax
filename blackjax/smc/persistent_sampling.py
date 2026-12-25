@@ -770,7 +770,8 @@ def as_top_level_api(
         A ``SamplingAlgorithm`` instance with init and step methods. See
         blackjax.base.SamplingAlgorithm for details.
         The init method has signature
-        (position: ArrayLikeTree) -> PersistentSMCState
+        (position: ArrayLikeTree, rng_key: PRNGKey | None = None) ->
+        PersistentSMCState, where the key is not used.
         The step method has signature
         (rng_key: PRNGKey, state: PersistentSMCState, lmbda: float | Array) ->
         (new_state: PersistentSMCState, info: PersistentStateInfo)
@@ -786,7 +787,10 @@ def as_top_level_api(
         batch_size=batch_size,
     )
 
-    def init_fn(position: ArrayLikeTree) -> PersistentSMCState:
+    def init_fn(
+        position: ArrayLikeTree, rng_key: PRNGKey | None = None
+    ) -> PersistentSMCState:
+        del rng_key
         return init(position, loglikelihood_fn, n_schedule, batch_size=batch_size)
 
     def step_fn(
