@@ -121,7 +121,6 @@ def minimize_lbfgs(
     gtol: float = 1e-08,
     ftol: float = 1e-05,
     maxls: int = 1000,
-    **lbfgs_kwargs,
 ) -> tuple[OptStep, LBFGSHistory]:
     """
     Minimize a function using L-BFGS
