@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Multi-device tests for blackjax.eca.ensemble_execute_fn.
+"""Multi-device tests for blackjax.eca and LAPS.
 
 Requires XLA_FLAGS="--xla_force_host_platform_device_count=2" to be set in
 the environment before JAX is imported (handled automatically by the
@@ -23,10 +23,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from absl.testing import absltest
-from jax.sharding import Mesh, NamedSharding
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 from blackjax.adaptation.laps import laps as run_laps
-from blackjax.eca import ensemble_execute_fn
+from blackjax.eca import ensemble_execute_fn, run_eca
 
 
 class ECAMultiDeviceTest(absltest.TestCase):
@@ -63,8 +63,12 @@ class ECAMultiDeviceTest(absltest.TestCase):
             summary_statistics_fn=lambda y: jnp.mean(y),
         )
 
+        # Without args and x, every chain starts from zero.
+        np.testing.assert_allclose(initial_state, jnp.ones(num_chains))
+        np.testing.assert_allclose(equipartition, 1.0)
+
         # Derive signs from equipartition output, mirroring laps_burn_in.py.
-        signs = jnp.where(equipartition < 1.0, jnp.array(-1.0), jnp.array(1.0))
+        signs = jnp.where(equipartition < 2.0, jnp.array(-1.0), jnp.array(1.0))
 
         # signs must be a NamedSharding array — that is the trigger for #932.
         self.assertIsInstance(signs, jax.Array)
@@ -82,19 +86,7 @@ class ECAMultiDeviceTest(absltest.TestCase):
             args=signs,
         )
 
-        np.testing.assert_allclose(final_state, initial_state * signs)
-
-    def test_args_none_still_works(self):
-        """The common args=None path must be unaffected by the fix."""
-        num_chains = 4
-
-        def step(key, x, args):
-            del args
-            return x + 1.0, None
-
-        rng_key = jax.random.PRNGKey(1)
-        result, _ = ensemble_execute_fn(step, rng_key, num_chains, self.mesh)
-        np.testing.assert_allclose(result, jnp.ones(num_chains))
+        np.testing.assert_allclose(final_state, -jnp.ones(num_chains))
 
     def test_laps_end_to_end_two_devices(self):
         """Regression: laps() must complete on a 2-device mesh without the #932 crash.
@@ -125,6 +117,50 @@ class ECAMultiDeviceTest(absltest.TestCase):
         )
 
         self.assertEqual(final_state.position.shape, (4, 2))
+        self.assertTrue(jnp.all(jnp.isfinite(final_state.position)))
+
+    def test_run_eca_early_stop(self):
+        """The loop ends when while_cond is false, and the history is cut there."""
+
+        class Adaptation:
+            initial_state = 0.0
+
+            def summary_statistics_fn(self, state, info, key):
+                del info, key
+                return state
+
+            def update(self, adaptation_state, mean):
+                return adaptation_state + 1.0, {"mean": mean}
+
+            def while_cond(self, info, counter):
+                del counter
+                return info["mean"] < 4.5
+
+        def kernel(key, state, adaptation_state):
+            del key, adaptation_state
+            return state + 1.0, None
+
+        num_chains = 4
+        start = jax.device_put(
+            jnp.arange(num_chains, dtype=float),  # the mean is 1.5
+            NamedSharding(self.mesh, PartitionSpec("chains")),
+        )
+        for early_stop, num_steps in ((True, 3), (False, 5)):
+            state, adaptation_state, history = run_eca(
+                jax.random.key(0),
+                start,
+                kernel,
+                Adaptation(),
+                num_steps=5,
+                num_chains=num_chains,
+                mesh=self.mesh,
+                early_stop=early_stop,
+            )
+            np.testing.assert_allclose(state, np.arange(num_chains) + num_steps)
+            self.assertEqual(float(adaptation_state), num_steps)
+            np.testing.assert_allclose(
+                history["mean"], 1.5 + np.arange(1, num_steps + 1)
+            )
 
 
 if __name__ == "__main__":
