@@ -463,24 +463,28 @@ def effective_sample_size(
 
 
 def splitR(position, num_chains, superchain_size, func_for_splitR=jnp.square):
-    # combine the chains in super-chains to compute expectation values
-    func_mk = jax.vmap(func_for_splitR)(position)  # shape = (# chains, # func)
-    func_mk = func_mk.reshape(
-        num_chains // superchain_size, superchain_size, func_mk.shape[-1]
-    )  # shape = (# superchains, # chains in superchain, # func)
-    func_k = jnp.average(func_mk, axis=1)  # shape = (# superchains, # func)
-    func_sq_k = jnp.average(
-        jnp.square(func_mk), axis=1
-    )  # shape = (# superchains, # func)
-    W_k = (
-        (func_sq_k - jnp.square(func_k)) * superchain_size / (superchain_size - 1)
-    )  # variance withing k-th superchain
-    W = jnp.average(W_k, axis=0)  # average within superchain variance
-    B = jnp.var(func_k, axis=0, ddof=1)  # between superchain variance
+    """:func:`nested_rhat` of ``func_for_splitR`` at the current position of each chain.
 
-    R = jnp.sqrt(1.0 + (B / W))  # splitR, shape = (# func)
+    Parameters
+    ----------
+    position
+        Positions of the chains, with a leading axis of length ``num_chains``.
+        Consecutive chains belong to the same superchain.
+    num_chains
+        Total number of chains.
+    superchain_size
+        Number of chains per superchain, at least 2.
+    func_for_splitR
+        Function of one position, returning a one-dimensional array.
 
-    return R
+    Returns
+    -------
+    One value per output of ``func_for_splitR``.
+    """
+    values = jax.vmap(func_for_splitR)(position)  # shape = (# chains, # func)
+    num_superchains = num_chains // superchain_size
+    draws = values.reshape(num_superchains, superchain_size, 1, values.shape[-1])
+    return nested_rhat(draws).reshape(values.shape[-1])
 
 
 def _to_standard_axes(x: Array, chain_axis: int, sample_axis: int) -> Array:

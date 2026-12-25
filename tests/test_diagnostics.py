@@ -201,6 +201,18 @@ class DiagnosticsTest(chex.TestCase):
         actual = diagnostics.nested_rhat(moved, -3, -2, -1)
         np.testing.assert_allclose(actual, expected, rtol=1e-5)
 
+    @parameterized.parameters(1, 3)
+    def test_splitR_groups_consecutive_chains(self, dim):
+        """splitR is the nested Rhat of the squared positions, one draw per chain."""
+        rng = np.random.default_rng(0)
+        draws = rng.normal(size=(6, 5, dim)) + rng.normal(size=(6, 1, dim))
+        squared = draws**2
+        between = squared.mean(axis=1).var(axis=0, ddof=1)
+        within = squared.var(axis=1, ddof=1).mean(axis=0)
+
+        actual = diagnostics.splitR(jnp.asarray(draws.reshape(30, dim)), 30, 5)
+        np.testing.assert_allclose(actual, np.sqrt(1 + between / within), rtol=1e-5)
+
     @chex.all_variants(with_pmap=False)
     def test_nested_rhat_requires_multiple_superchains(self):
         """Nested Rhat should raise when K < 2."""
