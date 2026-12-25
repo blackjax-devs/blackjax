@@ -208,6 +208,39 @@ class ProgressBarTest(BlackJAXTest):
         sleep.assert_called_with(0.5)
         bar.close.assert_called_once_with()
 
+    def test_progress_reader_starts_again_for_each_phase(self):
+        """A warmup writes the total of its current loop, which may be the same."""
+        reads = [(9, 10), (0, 50), (49, 50), (0, 50), None, None, None, None]
+        with (
+            mock.patch("tqdm.auto.tqdm") as tqdm,
+            mock.patch.object(progress_reader, "read_progress", side_effect=reads),
+            mock.patch.object(progress_reader.time, "sleep"),
+        ):
+            progress_reader.main(["progress.txt"])
+        self.assertEqual(
+            tqdm.return_value.reset.call_args_list, [mock.call(total=50)] * 2
+        )
+
+    def test_failed_start_leaves_nothing_behind(self):
+        """Neither a display thread nor a patched ``jax.lax.scan``."""
+        threads, scan = threading.active_count(), jax.lax.scan
+        for target, method in (
+            (tap, "record"),
+            (ProgressState, "_start_display"),
+        ):
+            with mock.patch.object(target, method) as failing:
+                failing.side_effect = RuntimeError("no start")
+                failing.return_value.__enter__.side_effect = RuntimeError("no start")
+                if method == "record":
+                    failing.side_effect = None
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    with self.assertRaisesRegex(RuntimeError, "no start"):
+                        with blackjax.progress_bar():
+                            pass
+            self.assertEqual(threading.active_count(), threads, method)
+            self.assertIs(jax.lax.scan, scan, method)
+
     def test_restoration(self):
         """After the context exits, ``jax.lax.scan`` is restored to the
         pre-context function and behaves normally.

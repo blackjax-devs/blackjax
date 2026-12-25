@@ -348,9 +348,11 @@ def progress_bar(label="BlackJAX", print_rate=None, output_file=None):
         max_depth=0,
     )
 
-    state._start_display()
+    # Each step may fail, and must not leave the previous one behind: a display
+    # thread that never stops, or a patched `jax.lax.scan`.
     tap_ctx.__enter__()
     try:
+        state._start_display()
         yield state
     finally:
         state.closed = True
