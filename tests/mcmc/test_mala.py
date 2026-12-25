@@ -17,6 +17,7 @@ import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.stats
 from absl.testing import absltest
 
 import blackjax
@@ -98,22 +99,52 @@ class MALATest(BlackJAXTest):
                 custom_message=f"{name}: gradient",
             )
 
-    def test_step_size_controls_acceptance(self):
-        """Large steps are mostly rejected and tiny steps almost always accepted."""
+    def test_acceptance_rate_is_metropolis_hastings_ratio(self):
+        """The target is exp(-sum(x^4 / 4 + x^2 / 2)), with gradient -x^3 - x."""
+        self.enterContext(jax.enable_x64())
         kernel = mala.build_kernel()
-        state = mala.init(jnp.zeros(2), std_normal_logdensity)
+        logdensity_fn = lambda x: -jnp.sum(x["a"] ** 4 / 4 + x["a"] ** 2 / 2)
+        x = np.array([1.2, -0.4])
+        state = mala.init({"a": jnp.asarray(x)}, logdensity_fn)
 
         @jax.jit
-        def mean_acceptance(rng_key, step_size):
-            def one_step(state, key):
-                state, info = kernel(key, state, std_normal_logdensity, step_size)
-                return state, info.is_accepted
+        def steps(keys, step_size):
+            step = lambda key: kernel(key, state, logdensity_fn, step_size)
+            return jax.vmap(step)(keys)
 
-            _, accepted = jax.lax.scan(one_step, state, jax.random.split(rng_key, 200))
-            return jnp.mean(accepted)
+        def log_target(x):
+            return -np.sum(x**4 / 4 + x**2 / 2, axis=-1)
 
-        self.assertLess(float(mean_acceptance(self.next_key(), 10.0)), 0.5)
-        self.assertGreater(float(mean_acceptance(self.next_key(), 1e-5)), 0.9)
+        def log_proposal(destination, origin, step_size):
+            mean = origin + step_size * (-(origin**3) - origin)
+            return np.sum(
+                scipy.stats.norm.logpdf(destination, mean, np.sqrt(2 * step_size)),
+                axis=-1,
+            )
+
+        lowest_rate = 1.0
+        for step_size in (0.02, 0.1, 0.4):
+            msg = f"step_size={step_size}"
+            new_state, info = steps(
+                jax.random.split(self.next_key(), 10_000), step_size
+            )
+            rate = np.asarray(info.acceptance_rate)
+            accepted = np.asarray(info.is_accepted)
+            # Only an accepted proposal is returned.
+            y = np.asarray(new_state.position["a"])[accepted]
+            log_ratio = (
+                log_target(y)
+                - log_target(x)
+                + log_proposal(x, y, step_size)
+                - log_proposal(y, x, step_size)
+            )
+            expected = np.exp(np.minimum(0, log_ratio))
+            lowest_rate = min(lowest_rate, expected.min())
+            np.testing.assert_allclose(rate[accepted], expected, atol=1e-8, err_msg=msg)
+            np.testing.assert_allclose(
+                accepted.mean(), rate.mean(), atol=2.5 / np.sqrt(len(rate)), err_msg=msg
+            )
+        self.assertLess(lowest_rate, 0.5)  # not all proposals were easy to accept
 
 
 if __name__ == "__main__":
