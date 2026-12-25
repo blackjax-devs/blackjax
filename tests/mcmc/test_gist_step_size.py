@@ -21,24 +21,16 @@ from blackjax.mcmc.composed import _seam as gist
 from blackjax.mcmc.composed import step_size as gist_step_size
 from tests.fixtures import (
     BlackJAXTest,
-    assert_grand_mean_within_robust_tolerance,
+    assert_funnel_draws_stay_exact,
+    funnel_draws,
     neal_funnel_logdensity,
+    run_chain,
+    run_from_draws,
     smooth_skewed_logdensity,
     std_normal_logdensity,
 )
 
 CRITERIA = ["symmetric", "asymmetric"]
-
-
-def run_chain(algo, position, key, n):
-    state = algo.init(position)
-
-    def body(s, k):
-        s, info = algo.step(k, s)
-        return s, (s.position, info)
-
-    _, (positions, infos) = jax.lax.scan(body, state, jax.random.split(key, n))
-    return positions, infos
 
 
 class InitTest(chex.TestCase):
@@ -53,16 +45,14 @@ class InitTest(chex.TestCase):
 
 
 class SingleStepTest(chex.TestCase):
-    @parameterized.parameters(*CRITERIA)
-    def test_step_shapes_and_types(self, criterion):
+    def test_step_shapes_and_types(self):
         algo = blackjax.gist_step_size(
             std_normal_logdensity,
             inverse_mass_matrix=jnp.ones(3),
             initial_step_size=0.5,
-            criterion=criterion,
         )
         state = algo.init(jnp.zeros(3))
-        new_state, info = algo.step(jax.random.key(0), state)
+        new_state, info = jax.jit(algo.step)(jax.random.key(0), state)
         self.assertIsInstance(new_state, gist.GISTState)
         self.assertIsInstance(info, gist_step_size.GISTStepSizeInfo)
         self.assertEqual(new_state.position.shape, (3,))
@@ -71,16 +61,6 @@ class SingleStepTest(chex.TestCase):
             float(std_normal_logdensity(new_state.position)),
             atol=1e-5,
         )
-
-    def test_jit(self):
-        algo = blackjax.gist_step_size(
-            std_normal_logdensity,
-            inverse_mass_matrix=jnp.ones(3),
-            initial_step_size=0.3,
-        )
-        state = algo.init(jnp.zeros(3))
-        new_state, _ = jax.jit(algo.step)(jax.random.key(0), state)
-        self.assertEqual(new_state.position.shape, (3,))
 
     def test_invalid_criterion_raises(self):
         with self.assertRaises(ValueError):
@@ -121,10 +101,8 @@ class StationarityTest(BlackJAXTest):
 
     Modeled on ``tests/mcmc/test_barker.py::test_invariance``: a cheaper,
     directly automatable proxy for reversibility than a literal pairwise
-    detailed-balance check. This is exactly the test to catch a bug in the
-    ``j' = j`` reversibility-check reconciliation (section 2.1.3) -- such a
-    bug would show up as population drift even from an exact stationary
-    start.
+    detailed-balance check. A bug in the ``j' = j`` reversibility check
+    (section 2.1.3) shows up as drift on the funnel, not on the Gaussian.
     """
 
     @parameterized.parameters(*CRITERIA)
@@ -141,37 +119,52 @@ class StationarityTest(BlackJAXTest):
 
         init_key, inference_key = jax.random.split(self.next_key())
         init_samples = jax.random.normal(init_key, shape=(n_samples, d))
-        inference_keys = jax.random.split(inference_key, n_samples)
-
-        def loop(state, key_):
-            state, _ = algo.step(key_, state)
-            return state, None
-
-        def get_samples(init_sample, key_):
-            state = algo.init(init_sample)
-            out, _ = jax.lax.scan(loop, state, jax.random.split(key_, m_steps))
-            return out.position
-
-        samples = jax.vmap(get_samples)(init_samples, inference_keys)
+        samples, _ = run_from_draws(algo, init_samples, inference_key, m_steps)
         chex.assert_trees_all_close(
             jnp.mean(samples, axis=0), jnp.zeros((d,)), atol=0.15, rtol=0.15
         )
         chex.assert_trees_all_close(jnp.cov(samples.T), jnp.eye(d), atol=0.2, rtol=0.2)
 
+    def test_stationarity_on_funnel(self):
+        assert_funnel_draws_stay_exact(
+            blackjax.gist_step_size(
+                neal_funnel_logdensity,
+                inverse_mass_matrix=jnp.ones(3),
+                initial_step_size=0.3,
+                max_search_steps=20,
+            ),
+            self.next_key(),
+            # Ignoring the reversibility check drifts slowly: 15 steps miss it.
+            num_steps=200,
+        )
+
+    def test_acceptance_rate_is_the_metropolis_ratio(self):
+        """The rate is ``min(1, e^{H - H'})``, or 0 if the search fails or the
+        step size selected at the proposal is another one."""
+        algo = blackjax.gist_step_size(
+            neal_funnel_logdensity,
+            inverse_mass_matrix=jnp.ones(3),
+            initial_step_size=0.3,
+        )
+        states = jax.vmap(algo.init)(funnel_draws(self.next_key(), 500))
+        keys = jax.random.split(self.next_key(), 500)
+        _, info = jax.jit(jax.vmap(algo.step))(keys, states)
+
+        energy = 0.5 * np.sum(info.momentum**2, axis=1) - states.logdensity
+        is_reversible = info.step_index == info.reverse_step_index
+        expected = np.where(
+            is_reversible & ~info.search_exhausted,
+            np.exp(np.minimum(energy - info.energy, 0.0)),
+            0.0,
+        )
+
+        np.testing.assert_allclose(info.acceptance_rate, expected, atol=1e-3)
+        # The draws must exercise both factors.
+        self.assertTrue(np.any(~is_reversible & ~info.search_exhausted))
+        self.assertTrue(np.any((expected > 0.1) & (expected < 0.9)))
+
 
 class MomentRecoveryTest(BlackJAXTest):
-    def test_isotropic_std_normal(self):
-        algo = blackjax.gist_step_size(
-            std_normal_logdensity,
-            inverse_mass_matrix=jnp.ones(3),
-            initial_step_size=0.8,
-        )
-        pos, infos = run_chain(algo, jnp.zeros(3), self.next_key(), 6000)
-        s = np.asarray(pos[3000:])
-        np.testing.assert_allclose(s.mean(), 0.0, atol=0.12)
-        np.testing.assert_allclose(s.std(), 1.0, rtol=0.15)
-        self.assertGreater(float(jnp.mean(infos.acceptance_rate)), 0.05)
-
     def test_correlated_gaussian_dense_metric(self):
         # Exercises a non-identity (dense) inverse_mass_matrix.
         Sigma = jnp.array([[2.0, 1.2], [1.2, 1.0]])
@@ -180,9 +173,10 @@ class MomentRecoveryTest(BlackJAXTest):
         algo = blackjax.gist_step_size(
             logp, inverse_mass_matrix=Sigma, initial_step_size=0.5
         )
-        pos, _ = run_chain(algo, jnp.zeros(2), self.next_key(), 8000)
+        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 8000)
         emp = np.cov(np.asarray(pos[4000:]), rowvar=False)
         np.testing.assert_allclose(emp, np.asarray(Sigma), atol=0.5)
+        self.assertGreater(float(jnp.mean(infos.acceptance_rate)), 0.05)
 
     def test_smooth_skewed_target(self):
         # Asymmetric target: a symmetric Gaussian cannot detect a
@@ -198,7 +192,7 @@ class MomentRecoveryTest(BlackJAXTest):
             inverse_mass_matrix=jnp.ones(2),
             initial_step_size=0.4,
         )
-        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 8000)
+        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 24000)
         s = np.asarray(pos[4000:])
         # The mean/std bounds are the actual reversed-direction/sign-bug
         # detector here (confirmed empirically against a planted direction
@@ -211,51 +205,6 @@ class MomentRecoveryTest(BlackJAXTest):
         np.testing.assert_allclose(s.std(axis=0), 1.2825, rtol=0.2)
         skew = np.mean(((s - s.mean(0)) / s.std(0)) ** 3, axis=0)
         np.testing.assert_allclose(skew, -1.1395, atol=0.9)
-
-    def test_neal_funnel_neck_marginal(self):
-        # The canonical stress test for step-size adaptation (a single
-        # global step size cannot work). Check only the well-behaved "neck"
-        # marginal y ~ N(0, 3**2) -- the funnel coordinates' marginal
-        # variance is a log-normal mixture (heavy-tailed, high MC variance),
-        # not a useful numeric target at feasible sample sizes.
-        #
-        # Multi-chain robust grand-mean gate (replaces the ESS-gated single-
-        # chain assertion, 3rd MC-tolerance escape, issue #970; lineage
-        # #957 → #959 → #971 skip): K=24 independent chains via vmap; grand
-        # mean over chain-means with MAD-based robust SE and an absolute-
-        # tolerance floor.  A single stuck chain cannot inflate the threshold
-        # and hide a real bias (MAD breakdown ~50%).  See
-        # tests/fixtures.py::assert_grand_mean_within_robust_tolerance for
-        # the full design rationale.
-        #
-        # NOTE: step-size-only adaptation mixes the funnel poorly -- this is
-        # a known limitation on difficult hierarchical targets.  K=24 chains
-        # amortize the per-realization variance enough to detect gross bias.
-        algo = blackjax.gist_step_size(
-            neal_funnel_logdensity,
-            inverse_mass_matrix=jnp.ones(3),
-            initial_step_size=0.3,
-            max_search_steps=20,
-        )
-
-        K = 24
-        keys = jax.random.split(self.next_key(), K)
-
-        def one_chain(key):
-            pos, infos = run_chain(algo, jnp.zeros(3), key, 6000)
-            return pos[3000:, 0], infos.acceptance_rate
-
-        ys, accs = jax.vmap(one_chain)(keys)  # ys: (K, T)
-        assert_grand_mean_within_robust_tolerance(
-            np.asarray(ys), expected_mean=0.0, atol_floor=1.0, k_sigma=5.0
-        )
-        # Pooled std check across all K chains (realization-robust at rtol=0.4).
-        np.testing.assert_allclose(np.asarray(ys).std(), 3.0, rtol=0.4)
-        # Regression guard: the symmetric default must not silently degrade
-        # to near-zero acceptance the way the asymmetric criterion can
-        # ([AutoStep] Fig. 1).
-        self.assertGreater(float(jnp.mean(accs)), 0.05)
-        self.assertTrue(np.all(np.isfinite(np.asarray(ys))))
 
 
 class SelectorUnitTest(BlackJAXTest):

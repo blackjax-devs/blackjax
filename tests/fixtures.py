@@ -236,6 +236,62 @@ def run_metric_windows(core, n_dims, scenarios):
     return outcomes
 
 
+def run_chain(algorithm, position, rng_key, num_steps):
+    """Positions and infos of ``num_steps`` steps from ``position``."""
+
+    def one_step(state, key):
+        state, info = algorithm.step(key, state)
+        return state, (state.position, info)
+
+    keys = jax.random.split(rng_key, num_steps)
+    return jax.lax.scan(one_step, algorithm.init(position), keys)[1]
+
+
+def run_from_draws(algorithm, positions, rng_key, num_steps):
+    """Run one chain per row of ``positions``, e.g. exact draws from the target.
+
+    Returns the final positions and the mean acceptance rate of each chain. A
+    kernel that leaves the target invariant returns draws from it again.
+    """
+
+    def one_chain(position, key):
+        path, infos = run_chain(algorithm, position, key, num_steps)
+        return path[-1], jnp.mean(infos.acceptance_rate)
+
+    keys = jax.random.split(rng_key, positions.shape[0])
+    return jax.vmap(one_chain)(positions, keys)
+
+
+def funnel_draws(rng_key, num_draws):
+    """Exact draws from ``neal_funnel_logdensity`` with two funnel coordinates."""
+    z = jax.random.normal(rng_key, (num_draws, 3))
+    neck = 3.0 * z[:, :1]
+    return jnp.concatenate([neck, z[:, 1:] * jnp.exp(neck / 2)], axis=1)
+
+
+def assert_funnel_draws_stay_exact(algorithm, rng_key, num_steps):
+    """Exact draws from Neal's funnel are still exact after ``num_steps`` steps.
+
+    ``algorithm`` targets ``neal_funnel_logdensity`` with one neck and two
+    funnel coordinates. No single step size fits the funnel, so the tuning
+    parameter of an adaptive kernel really varies with the state. Exact starts
+    need no mixing: the check does not depend on how fast a chain leaves the
+    neck, and it is made on whitened, i.e. standard normal, coordinates.
+    """
+    init_key, step_key = jax.random.split(rng_key)
+    starts = funnel_draws(init_key, 1500)
+
+    final, acceptance_rate = run_from_draws(algorithm, starts, step_key, num_steps)
+
+    neck = final[:, :1]
+    whitened = jnp.concatenate([neck / 3.0, final[:, 1:] * jnp.exp(-neck / 2)], axis=1)
+    # Standard errors: 0.026 on a mean, at most 0.037 on a covariance entry.
+    np.testing.assert_allclose(jnp.mean(whitened, axis=0), 0.0, atol=0.15)
+    np.testing.assert_allclose(jnp.cov(whitened.T), jnp.eye(3), atol=0.2)
+    # A chain that never moves is stationary too.
+    assert float(jnp.mean(acceptance_rate)) > 0.05
+
+
 MCMC_DIM = 2
 
 # Top-level MCMC algorithms that ``make_mcmc_algorithm`` can build.
