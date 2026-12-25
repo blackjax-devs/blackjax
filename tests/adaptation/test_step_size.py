@@ -1,6 +1,5 @@
 import functools
 
-import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -8,56 +7,51 @@ from absl.testing import absltest
 
 import blackjax.mcmc.hmc as hmc
 from blackjax.adaptation.step_size import find_reasonable_step_size
+from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
 
-class StepSizeTest(chex.TestCase):
-    @chex.all_variants(with_pmap=False)
-    def test_reasonable_step_size(self):
-        def logdensity_fn(x):
-            return -jnp.sum(0.5 * x)
+class StepSizeTest(BlackJAXTest):
+    def test_reasonable_step_size_crosses_target(self):
+        """The search doubles or halves until the acceptance rate crosses the target.
 
-        rng_key = jax.random.key(0)
-        run_key0, run_key1 = jax.random.split(rng_key, 2)
+        Its last two step sizes must therefore lie on opposite sides of it.
+        """
+        reference_state = hmc.init(jnp.full(5, 1.0), std_normal_logdensity)
+        rng_key, target = self.next_key(), 0.65
 
-        init_position = jnp.array([3.0])
-        reference_state = hmc.init(init_position, logdensity_fn)
-
-        inv_mass_matrix = jnp.array([1.0])
-
-        kernel = hmc.build_kernel()
-
-        def kernel_generator(step_size: float):
+        def kernel_generator(step_size):
             return functools.partial(
-                kernel,
-                logdensity_fn=logdensity_fn,
+                hmc.build_kernel(),
+                logdensity_fn=std_normal_logdensity,
                 step_size=step_size,
-                inverse_mass_matrix=inv_mass_matrix,
+                inverse_mass_matrix=jnp.ones(5),
                 num_integration_steps=10,
             )
 
-        # Test that the algorithm actually does something
-        _find_step_size = self.variant(
-            functools.partial(
-                find_reasonable_step_size, kernel_generator=kernel_generator
+        @jax.jit
+        def acceptance_rate(step_size, iteration):
+            key = jax.random.fold_in(rng_key, iteration)
+            return kernel_generator(step_size)(key, reference_state)[1].acceptance_rate
+
+        find_step_size = jax.jit(
+            lambda initial_step_size: find_reasonable_step_size(
+                rng_key, kernel_generator, reference_state, initial_step_size, target
             )
         )
-        epsilon_1 = _find_step_size(
-            run_key0,
-            reference_state=reference_state,
-            initial_step_size=0.01,
-            target_accept=0.95,
-        )
-        assert not epsilon_1 == 1.0
-        assert not epsilon_1 == np.inf
+        # Too small: the search goes up. Too large: it goes down.
+        for initial, direction in ((0.01, 1), (100.0, -1)):
+            with self.subTest(initial_step_size=initial):
+                step_size = float(find_step_size(initial))
+                doublings = direction * np.log2(step_size / initial)
+                iteration = round(doublings)
+                self.assertGreaterEqual(iteration, 1, "the search did not move")
+                np.testing.assert_allclose(doublings, iteration, atol=1e-5)
 
-        # Different target acceptance rate
-        epsilon_2 = _find_step_size(
-            run_key1,
-            reference_state=reference_state,
-            initial_step_size=1.0,
-            target_accept=0.05,
-        )
-        assert not epsilon_2.item == epsilon_1
+                previous = acceptance_rate(step_size / 2.0**direction, iteration - 1)
+                last = acceptance_rate(step_size, iteration)
+                above, below = (previous, last)[::direction]
+                self.assertGreater(float(above), target)
+                self.assertLessEqual(float(below), target)
 
 
 if __name__ == "__main__":
