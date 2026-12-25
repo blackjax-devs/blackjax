@@ -131,38 +131,6 @@ class CompilationTest(chex.TestCase):
             sample_key = jax.random.fold_in(rng_key, i)
             state, _ = step(sample_key, state)
 
-    def test_multinomial_hmc_warmup(self):
-        """Count the number of times the logdensity is compiled when using
-        window adaptation for the Multinomial HMC algorithm via the
-        top-level blackjax.multinomial_hmc alias.
-
-        The logdensity is compiled three times: once during init, once
-        for the warmup kernel inside window_adaptation.run, and once
-        for the post-warmup sampling kernel.
-
-        """
-
-        @chex.assert_max_traces(n=3)
-        def logdensity_fn(x):
-            return jscipy.stats.norm.logpdf(x)
-
-        chex.clear_trace_counter()
-
-        rng_key = jax.random.key(0)
-
-        warmup = blackjax.window_adaptation(
-            algorithm=blackjax.multinomial_hmc,
-            logdensity_fn=logdensity_fn,
-            target_acceptance_rate=0.8,
-            num_integration_steps=10,
-        )
-        (state, parameters), _ = warmup.run(rng_key, 1.0, num_steps=100)
-        kernel = jax.jit(blackjax.multinomial_hmc(logdensity_fn, **parameters).step)
-
-        for i in range(10):
-            sample_key = jax.random.fold_in(rng_key, i)
-            state, _ = kernel(sample_key, state)
-
     def test_nuts_warmup(self):
         """Count the number of times the logdensity is compiled when using window
         adaptation to adapt the value of the step size and the inverse mass

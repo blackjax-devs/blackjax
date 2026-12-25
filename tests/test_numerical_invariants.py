@@ -17,42 +17,60 @@ from tests.fixtures import (
     std_normal_logdensity,
 )
 
-_NUM_STEPS = 3
+
+def _init(name, logdensity_fn=std_normal_logdensity, dtype=None):
+    """An algorithm and its initial state, from a fixed key and start."""
+    algorithm = make_mcmc_algorithm(name, logdensity_fn, dtype)
+    position = jnp.ones(MCMC_DIM, dtype=dtype)
+    if name in MCMC_NEEDS_RNG_KEY:
+        return algorithm, algorithm.init(position, jax.random.key(1))
+    return algorithm, algorithm.init(position)
 
 
 def _run(name, logdensity_fn=std_normal_logdensity, dtype=None):
-    """Positions visited by ``_NUM_STEPS`` steps from a fixed key and start."""
-    algorithm = make_mcmc_algorithm(name, logdensity_fn, dtype)
-    init_key, *step_keys = jax.random.split(jax.random.key(0), _NUM_STEPS + 1)
-    position = jnp.ones(MCMC_DIM, dtype=dtype)
-    if name in MCMC_NEEDS_RNG_KEY:
-        state = algorithm.init(position, init_key)
-    else:
-        state = algorithm.init(position)
-    positions = []
-    for key in step_keys:
+    """Positions visited by ten steps of the algorithm."""
+    algorithm, state = _init(name, logdensity_fn, dtype)
+
+    def one_step(state, key):
         state, _ = algorithm.step(key, state)
-        positions.append(state.position)
-    return jnp.stack(positions)
+        return state, state.position
+
+    return jax.lax.scan(one_step, state, jax.random.split(jax.random.key(0), 10))[1]
 
 
 @pytest.mark.parametrize("name", MCMC_ALGORITHMS)
 class TestMCMCNumericalInvariants:
-    @pytest.mark.parametrize("log_constant", [-1e3, 1e3])
-    def test_chain_ignores_normalizing_constant(self, name, log_constant):
+    def test_chain_ignores_normalizing_constant(self, name):
         """``exp(logdensity)`` under/overflows here; the chain must not notice."""
-        expected = _run(name)
-        shifted = _run(name, lambda x: std_normal_logdensity(x) + log_constant)
-        np.testing.assert_allclose(shifted, expected, rtol=1e-2, atol=1e-2)
+
+        @jax.jit
+        def run(log_constant):
+            return _run(name, lambda x: std_normal_logdensity(x) + log_constant)
+
+        expected = run(0.0)
+        for log_constant in (-1e3, 1e3):
+            np.testing.assert_allclose(
+                run(log_constant),
+                expected,
+                rtol=1e-2,
+                atol=1e-2,
+                err_msg=f"{name}, log_constant={log_constant}",
+            )
 
     def test_step_computes_no_nan(self, name):
-        """Catches NaN that a later ``jnp.where`` masks (and whose gradient leaks)."""
+        """Catches NaN that a later ``jnp.where`` masks (and whose gradient leaks).
+
+        The steps stay un-jitted: ``debug_nans`` only checks the outputs of a
+        compiled function, so it would miss a masked NaN inside a jitted step.
+        """
         with jax.debug_nans(True):
-            positions = _run(name)
-        assert jnp.all(jnp.isfinite(positions))
+            algorithm, state = _init(name)
+            for key in jax.random.split(jax.random.key(0), 3):
+                state, _ = algorithm.step(key, state)
+                assert jnp.all(jnp.isfinite(state.position))
 
     def test_step_keeps_position_dtype(self, name):
         """A float32 chain stays float32 when x64 is enabled."""
         with jax.enable_x64():
-            positions = _run(name, dtype=jnp.float32)
+            positions = jax.eval_shape(lambda: _run(name, dtype=jnp.float32))
         assert positions.dtype == jnp.float32
