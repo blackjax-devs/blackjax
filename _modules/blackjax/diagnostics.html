@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g4db40ea19" />
+  <meta name="docsearch:version" content="0.1.dev1+gc5d382fdb" />
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -947,24 +947,28 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">splitR</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">num_chains</span><span class="p">,</span> <span class="n">superchain_size</span><span class="p">,</span> <span class="n">func_for_splitR</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">square</span><span class="p">):</span>
-    <span class="c1"># combine the chains in super-chains to compute expectation values</span>
-    <span class="n">func_mk</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">func_for_splitR</span><span class="p">)(</span><span class="n">position</span><span class="p">)</span>  <span class="c1"># shape = (# chains, # func)</span>
-    <span class="n">func_mk</span> <span class="o">=</span> <span class="n">func_mk</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span>
-        <span class="n">num_chains</span> <span class="o">//</span> <span class="n">superchain_size</span><span class="p">,</span> <span class="n">superchain_size</span><span class="p">,</span> <span class="n">func_mk</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
-    <span class="p">)</span>  <span class="c1"># shape = (# superchains, # chains in superchain, # func)</span>
-    <span class="n">func_k</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">average</span><span class="p">(</span><span class="n">func_mk</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># shape = (# superchains, # func)</span>
-    <span class="n">func_sq_k</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">average</span><span class="p">(</span>
-        <span class="n">jnp</span><span class="o">.</span><span class="n">square</span><span class="p">(</span><span class="n">func_mk</span><span class="p">),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span>
-    <span class="p">)</span>  <span class="c1"># shape = (# superchains, # func)</span>
-    <span class="n">W_k</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="p">(</span><span class="n">func_sq_k</span> <span class="o">-</span> <span class="n">jnp</span><span class="o">.</span><span class="n">square</span><span class="p">(</span><span class="n">func_k</span><span class="p">))</span> <span class="o">*</span> <span class="n">superchain_size</span> <span class="o">/</span> <span class="p">(</span><span class="n">superchain_size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
-    <span class="p">)</span>  <span class="c1"># variance withing k-th superchain</span>
-    <span class="n">W</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">average</span><span class="p">(</span><span class="n">W_k</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>  <span class="c1"># average within superchain variance</span>
-    <span class="n">B</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">var</span><span class="p">(</span><span class="n">func_k</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">ddof</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># between superchain variance</span>
+<span class="w">    </span><span class="sd">""":func:`nested_rhat` of ``func_for_splitR`` at the current position of each chain.</span>
 
-    <span class="n">R</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="p">(</span><span class="n">B</span> <span class="o">/</span> <span class="n">W</span><span class="p">))</span>  <span class="c1"># splitR, shape = (# func)</span>
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    position</span>
+<span class="sd">        Positions of the chains, with a leading axis of length ``num_chains``.</span>
+<span class="sd">        Consecutive chains belong to the same superchain.</span>
+<span class="sd">    num_chains</span>
+<span class="sd">        Total number of chains.</span>
+<span class="sd">    superchain_size</span>
+<span class="sd">        Number of chains per superchain, at least 2.</span>
+<span class="sd">    func_for_splitR</span>
+<span class="sd">        Function of one position, returning a one-dimensional array.</span>
 
-    <span class="k">return</span> <span class="n">R</span>
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    One value per output of ``func_for_splitR``.</span>
+<span class="sd">    """</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">func_for_splitR</span><span class="p">)(</span><span class="n">position</span><span class="p">)</span>  <span class="c1"># shape = (# chains, # func)</span>
+    <span class="n">num_superchains</span> <span class="o">=</span> <span class="n">num_chains</span> <span class="o">//</span> <span class="n">superchain_size</span>
+    <span class="n">draws</span> <span class="o">=</span> <span class="n">values</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">num_superchains</span><span class="p">,</span> <span class="n">superchain_size</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">values</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">nested_rhat</span><span class="p">(</span><span class="n">draws</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_to_standard_axes</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">chain_axis</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">sample_axis</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
