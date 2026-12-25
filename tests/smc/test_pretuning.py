@@ -248,19 +248,24 @@ class PretuningSMCTest(SMCLinearRegressionTestCase):
             positive_parameters=["step_size"],
         )
         particles = jax.random.normal(self.next_key(), (num_particles, 2))
-        state = init(
-            blackjax.tempered_smc.init,
-            particles,
-            dict(
-                inverse_mass_matrix=extend_params(jnp.eye(2)),
-                step_size=jnp.ones(num_particles) * 0.05,
-                num_integration_steps=jnp.ones(num_particles, dtype=int),
-            ),
+        initial_parameters = dict(
+            inverse_mass_matrix=extend_params(jnp.eye(2)),
+            step_size=jnp.ones(num_particles) * 0.05,
+            num_integration_steps=jnp.ones(num_particles, dtype=int),
         )
+        unchanged = dict(initial_parameters)
 
+        # Only the key is traced: jit would pass a copy of a traced state.
         parameters = jax.jit(
-            lambda key, state: pretune(key, state, std_normal_logdensity)
-        )(self.next_key(), state)
+            lambda key: pretune(
+                key,
+                init(blackjax.tempered_smc.init, particles, initial_parameters),
+                std_normal_logdensity,
+            )
+        )(self.next_key())
+
+        for name, value in unchanged.items():
+            assert initial_parameters[name] is value, f"{name} was overwritten"
 
         steps = np.asarray(parameters["num_integration_steps"])
         assert np.all(steps >= 1), f"num_integration_steps below 1: {steps}"

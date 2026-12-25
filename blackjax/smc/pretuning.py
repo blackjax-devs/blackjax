@@ -205,15 +205,8 @@ def build_pretune(
         """
         Updates the parameters that need to be pretuned and returns the rest.
         """
-        new_parameter_distribution, chain_mixing_measurement = pretune(
-            key, state, logposterior
-        )
-        old_parameter_distribution = state.parameter_override
-        updated_parameter_distribution = old_parameter_distribution
-        for k in new_parameter_distribution:
-            updated_parameter_distribution[k] = new_parameter_distribution[k]
-
-        return updated_parameter_distribution
+        new_parameter_distribution, _ = pretune(key, state, logposterior)
+        return state.parameter_override | new_parameter_distribution
 
     return pretune_and_update
 
