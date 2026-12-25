@@ -59,6 +59,36 @@ class ChEESAdaptationState(NamedTuple):
     step: int
 
 
+@jax.tree_util.register_pytree_node_class
+class _AdaptationInfoWithFloorFlag:
+    """What ``adaptation_info_fn`` returned, plus ``floor_clipped_by_cap``.
+
+    ``adaptation_info_fn`` may return any pytree. Attributes and unpacking are
+    those of its result.
+    """
+
+    def __init__(self, wrapped_info, floor_clipped_by_cap):
+        self._wrapped_info = wrapped_info
+        self.floor_clipped_by_cap = floor_clipped_by_cap
+
+    def __getattr__(self, name):
+        # Unpickling looks up attributes before the instance has any.
+        if name == "_wrapped_info":
+            raise AttributeError(name)
+        return getattr(self._wrapped_info, name)
+
+    def __iter__(self):
+        return iter(self._wrapped_info)
+
+    def tree_flatten(self):
+        return (self._wrapped_info, self.floor_clipped_by_cap), None
+
+    @classmethod
+    def tree_unflatten(cls, aux_data, children):
+        del aux_data
+        return cls(*children)
+
+
 def _mass_matrix_engagement_threshold(num_dim: int) -> int:
     """Minimum pooled Welford sample count before ``mass_matrix_estimation``'s
     diagonal estimate engages (see ``chees_adaptation``'s docstring).
@@ -1016,22 +1046,9 @@ def chees_adaptation(
             "integration_steps_params": (num_leapfrog_steps,),
         }
 
-        # Attach floor_clipped_by_cap diagnostic to final info via a transparent
-        # wrapper that delegates to the original info but adds the diagnostic flag
-        # as an additional attribute. This ensures the flag is accessible without
-        # breaking the existing API.
-        class _AdaptationInfoWrapper:
-            """Transparent wrapper for adaptation info with floor diagnostic flag."""
-
-            def __init__(self, info_obj, floor_flag):
-                self._wrapped_info = info_obj
-                self.floor_clipped_by_cap = floor_flag
-
-            def __getattr__(self, name):
-                return getattr(self._wrapped_info, name)
-
-        enriched_info = _AdaptationInfoWrapper(info, floor_clipped_by_cap)
-
-        return AdaptationResults(last_states, parameters), enriched_info
+        return (
+            AdaptationResults(last_states, parameters),
+            _AdaptationInfoWithFloorFlag(info, floor_clipped_by_cap),
+        )
 
     return AdaptationAlgorithm(run)  # type: ignore[arg-type]
