@@ -372,6 +372,21 @@ class TestStagedAdaptationWiring(BlackJAXTest):
             )
             self.assertIs(resolved, expected)
 
+    def test_explicit_schedule_is_used_for_any_number_of_chains(self):
+        calls = []
+
+        def schedule_fn(num_steps):
+            calls.append(num_steps)
+            return build_schedule(num_steps)
+
+        for n_chains, position in ((1, jnp.zeros(3)), (8, jnp.zeros((8, 3)))):
+            calls.clear()
+            warmup = _auto_warmup(
+                max_grad_budget=50_000, n_chains=n_chains, schedule_fn=schedule_fn
+            )
+            _trace(warmup, position, num_steps=100)
+            self.assertIn(100, calls, f"schedule_fn was ignored, {n_chains=}")
+
     def test_num_steps_is_derived_from_the_budget(self):
         """20 gradients per step; the chains share the budget."""
         self.assertEqual(

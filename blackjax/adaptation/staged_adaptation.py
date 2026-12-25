@@ -729,7 +729,8 @@ def staged_adaptation(
         ``None`` (default) to use the path-appropriate default.
         When ``None`` and ``metric="auto"``, the default is
         :func:`~blackjax.adaptation.low_rank_adaptation.build_growing_window_schedule`
-        (nutpie's proportional-to-tune, 1.5×-growing-window schedule).
+        (nutpie's proportional-to-tune, 1.5×-growing-window schedule); with
+        ``n_chains > 1`` its windows are sized on the draws of all chains.
         When ``None`` and any other ``metric``, the default is
         :func:`build_schedule` (Stan's fixed-absolute, 2×-doubling schedule).
         An explicit callable is always honored regardless of ``metric``.
@@ -969,8 +970,9 @@ def _build_staged_run(
             else:
                 num_steps = 1000
 
-        # Default effective schedule is the resolved one; overridden for the
-        # multi-chain metric="auto" path inside the block below (BLOCKER-1 fix).
+        # Default effective schedule is the resolved one; without an explicit
+        # schedule_fn it is overridden for the multi-chain metric="auto" path
+        # inside the block below (BLOCKER-1 fix).
         _eff_schedule_fn = _resolved_schedule_fn
 
         # For metric="auto": warn when the largest warmup window is below the
@@ -1000,14 +1002,12 @@ def _build_staged_run(
             # making escalation structurally impossible.  The MC schedule starts at
             # n1 = ceil(min_n_proj / M) so every window ≥ n1 is escalation-eligible
             # when pooled (n_pool = M * per_chain_n ≥ min_n_proj).
-            if _is_multi_chain:
+            if _is_multi_chain and schedule_fn is None:
                 from blackjax.adaptation.meta._schedule import _build_mc_window_schedule
 
                 _eff_schedule_fn = lambda _ns: _build_mc_window_schedule(
                     _ns, _n_chains, _actual_rank
                 )
-            else:
-                _eff_schedule_fn = _resolved_schedule_fn
 
             # The schedule is static even when run() is traced by an outer jit.
             with jax.ensure_compile_time_eval():
