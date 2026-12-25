@@ -238,9 +238,9 @@ def _apply_length_floor(
 
 
 def weighted_empirical_mean(x, w):
-    # x: (num_chains, dim), w: (num_chains,)
+    # x: (num_chains, *parameter_shape), w: (num_chains,)
     x_safe = jnp.where(jnp.isfinite(x), x, 0.0)
-    w = jnp.where(jnp.isfinite(x).all(axis=-1), w, 0.0)
+    w = jnp.where(jnp.isfinite(x).all(axis=tuple(range(1, x.ndim))), w, 0.0)
 
     w_exp = w.reshape((w.shape[0],) + (1,) * (x.ndim - 1))
     num = jnp.sum(w_exp * x_safe, axis=0)
