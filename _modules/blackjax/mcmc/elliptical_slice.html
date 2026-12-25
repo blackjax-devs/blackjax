@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gdf35e4565" />
+  <meta name="docsearch:version" content="0.1.dev1+g4db40ea19" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -738,8 +738,21 @@
             <span class="n">subiter</span> <span class="o">+=</span> <span class="mi">1</span>
             <span class="k">return</span> <span class="n">logdensity</span><span class="p">,</span> <span class="n">subiter</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">theta_min</span><span class="p">,</span> <span class="n">theta_max</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">m</span>
 
+        <span class="c1"># NaN fails every comparison, so test for it explicitly: such a proposal is</span>
+        <span class="c1"># outside the slice. From a non-finite state the bracket may shrink to a</span>
+        <span class="c1"># point that is never accepted, so there NaN still ends the loop.</span>
+        <span class="n">reject_nan</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">logdensity</span><span class="p">)</span>
+        <span class="c1"># A bracket this narrow means that every proposal is NaN, e.g. because the</span>
+        <span class="c1"># covariance is not positive definite. End the loop and return the NaN.</span>
+        <span class="n">min_width</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">finfo</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">eps</span> <span class="o">**</span> <span class="mi">2</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">is_outside_slice</span><span class="p">(</span><span class="n">vals</span><span class="p">):</span>
+            <span class="n">logdensity</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">theta_min</span><span class="p">,</span> <span class="n">theta_max</span><span class="p">,</span> <span class="o">*</span><span class="n">_</span> <span class="o">=</span> <span class="n">vals</span>
+            <span class="n">is_open</span> <span class="o">=</span> <span class="n">theta_max</span> <span class="o">-</span> <span class="n">theta_min</span> <span class="o">&gt;</span> <span class="n">min_width</span>
+            <span class="k">return</span> <span class="p">(</span><span class="n">logdensity</span> <span class="o">&lt;=</span> <span class="n">logy</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">reject_nan</span> <span class="o">&amp;</span> <span class="n">jnp</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">logdensity</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">is_open</span><span class="p">)</span>
+
         <span class="n">logdensity</span><span class="p">,</span> <span class="n">subiter</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="o">*</span><span class="n">_</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">momentum</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">while_loop</span><span class="p">(</span>
-            <span class="k">lambda</span> <span class="n">vals</span><span class="p">:</span> <span class="n">vals</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="n">logy</span><span class="p">,</span>
+            <span class="n">is_outside_slice</span><span class="p">,</span>
             <span class="n">slice_fn</span><span class="p">,</span>
             <span class="p">(</span><span class="n">logdensity</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">theta_min</span><span class="p">,</span> <span class="n">theta_max</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">m</span><span class="p">),</span>
         <span class="p">)</span>
