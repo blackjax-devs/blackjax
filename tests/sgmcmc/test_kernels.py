@@ -73,7 +73,7 @@ class SGHMCKernelTest(BlackJAXTest):
 
     def test_momentum_refresh_scales_with_temperature(self):
         """One step moves by step_size * momentum, with momentum ~ N(0, temperature)."""
-        position = jnp.zeros(3)
+        position = jnp.zeros(1000)
 
         def momentum(temperature):
             new_position = sghmc.build_kernel()(
@@ -87,6 +87,8 @@ class SGHMCKernelTest(BlackJAXTest):
             )
             return new_position / 0.1
 
+        # The ratios below hold for a zero momentum too. The standard error is 0.02.
+        np.testing.assert_allclose(jnp.std(momentum(1.0)), 1.0, atol=0.1)
         for temperature in (0.25, 4.0):
             np.testing.assert_allclose(
                 momentum(temperature), temperature**0.5 * momentum(1.0), rtol=1e-5
