@@ -21,11 +21,31 @@ same algorithms.
 """
 
 import inspect
+import sys
+from unittest import mock
 
 import pytest
 
 from blackjax.base import InitFn, SamplingAlgorithm
 from tests.fixtures import MCMC_ALGORITHMS, make_mcmc_algorithm
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "adaptation.meta_adaptation",
+        "mcmc.gist",
+        "mcmc.gist_step_size",
+        "mcmc.gist_trajectory_length",
+    ],
+)
+def test_moved_module_warns_at_the_line_that_imports_it(name):
+    """Python shows a DeprecationWarning only if it points at the user's code."""
+    with mock.patch.dict(sys.modules):
+        sys.modules.pop(f"blackjax.{name}", None)
+        with pytest.warns(DeprecationWarning, match="import from blackjax") as record:
+            exec(compile(f"import blackjax.{name}", __file__, "exec"), {})
+    assert [warning.filename for warning in record] == [__file__]
 
 
 def test_init_protocol_default_matches_hmc_init():
