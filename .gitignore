@@ -119,3 +119,6 @@ GEMINI.md
 # Lives at ../.agent_logs/ (parent dir, outside this repo) — these patterns
 # defend against future structural changes that move .agent_logs/ inside.
 .agent_logs/
+
+# Written by the benchmark workflow
+output.json
