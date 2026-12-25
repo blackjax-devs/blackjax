@@ -415,12 +415,12 @@ class MetricRecipe:
             persistence).  Forwarded to
             :func:`~blackjax.adaptation.mass_matrix.mass_matrix_adaptation`.
             Not supported for ``"fisher_diag"`` or the low-rank recipes
-            (``ValueError`` there per ``mass_matrix_adaptation``'s validation).
+            (``ValueError``).
         initial_inverse_mass_matrix
             Optional seed array for the initial inverse mass matrix.  ``None``
             (default) uses the standard identity initialisation (``ones(d)``
-            for diagonal, ``identity(d)`` for dense).  Ignored for the
-            low-rank estimators (``"fisher_low_rank"``, ``"sample_cov_low_rank"``).
+            for diagonal, ``identity(d)`` for dense).  Not supported for the
+            low-rank recipes (``ValueError``).
         buffer_size
             Required for low-rank recipes (``"fisher_low_rank"`` and
             ``"sample_cov_low_rank"``).  Size of the circular draw/gradient
@@ -440,9 +440,18 @@ class MetricRecipe:
         Raises
         ------
         ValueError
-            If the estimator tag is not supported, or if ``buffer_size`` is
-            ``None`` for a low-rank estimator.
+            If the estimator tag is not supported, if ``buffer_size`` is
+            ``None`` for a low-rank estimator, or if an argument is not
+            supported by the estimator.
         """
+        if self.representation == "low_rank" and (
+            imm_shrinkage_to_previous != 0.0 or initial_inverse_mass_matrix is not None
+        ):
+            raise ValueError(
+                "MetricRecipe.build_core: imm_shrinkage_to_previous and "
+                "initial_inverse_mass_matrix are not supported for the "
+                f"{self.estimator!r} estimator."
+            )
         if self.estimator == "welford":
             is_diagonal = self.representation == "diag"
             return _build_welford_core(
@@ -452,6 +461,7 @@ class MetricRecipe:
             )
         elif self.estimator == "fisher_diag":
             return _build_fisher_diag_core(
+                imm_shrinkage_to_previous=imm_shrinkage_to_previous,
                 initial_inverse_mass_matrix=initial_inverse_mass_matrix,
             )
         elif self.estimator == "fisher_low_rank":
@@ -553,6 +563,7 @@ def _build_welford_core(
 
 def _build_fisher_diag_core(
     *,
+    imm_shrinkage_to_previous: float,
     initial_inverse_mass_matrix: Array | None,
 ) -> MetricCore:
     """Build a MetricCore wrapping the Fisher-diagonal estimator path.
@@ -566,12 +577,14 @@ def _build_fisher_diag_core(
 
     Parameters
     ----------
+    imm_shrinkage_to_previous
+        Must be 0; ``mass_matrix_adaptation`` rejects another value.
     initial_inverse_mass_matrix
         Optional seed IMM; closed over in ``init``.
     """
     mm_init, mm_update, mm_final = mass_matrix_adaptation(
         is_diagonal_matrix=True,
-        imm_shrinkage_to_previous=0.0,
+        imm_shrinkage_to_previous=imm_shrinkage_to_previous,
         diagonal_estimator="fisher",
     )
 

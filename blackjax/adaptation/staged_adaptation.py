@@ -527,8 +527,8 @@ def _resolve_metric_and_schedule(
     max_grad_budget
         Required when ``metric="auto"``; ignored otherwise.
     imm_shrinkage_to_previous, initial_inverse_mass_matrix
-        Forwarded to ``recipe.build_core`` for recipe-based metrics; ignored when
-        ``metric`` is already a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
+        Forwarded to ``recipe.build_core`` for recipe-based metrics; rejected for
+        ``metric="auto"``; ignored when ``metric`` is already a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
 
     Returns
     -------
@@ -541,6 +541,13 @@ def _resolve_metric_and_schedule(
                 "staged_adaptation: max_grad_budget is required when metric='auto'. "
                 "Pass a positive integer, e.g. "
                 "staged_adaptation(nuts, logdensity_fn, metric='auto', max_grad_budget=50_000)."
+            )
+        if imm_shrinkage_to_previous != 0.0 or initial_inverse_mass_matrix is not None:
+            raise ValueError(
+                "staged_adaptation: metric='auto' does not support "
+                "imm_shrinkage_to_previous or initial_inverse_mass_matrix. Its "
+                "controller always starts from the identity and replaces the metric "
+                "at the end of a window."
             )
         if n_chains > 1:
             from blackjax.adaptation.meta import build_multi_chain_meta_core
@@ -688,10 +695,13 @@ def staged_adaptation(
     imm_shrinkage_to_previous
         Pseudo-count controlling shrinkage of the per-window IMM toward the
         previous window's IMM (Bayesian persistence).  Default ``0.0``
-        reproduces Stan's per-window-reset behavior exactly.  Ignored when
-        ``metric`` is a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
+        reproduces Stan's per-window-reset behavior exactly.  Only the Welford
+        recipes support another value; the others and ``"auto"`` raise.  Ignored
+        when ``metric`` is a
+        :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
     initial_inverse_mass_matrix
-        Optional seed array for the initial inverse mass matrix.  Ignored when
+        Optional seed array for the initial inverse mass matrix, for the diagonal
+        and dense recipes; the low-rank ones and ``"auto"`` raise.  Ignored when
         ``metric`` is a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
     initial_step_size
         Step size used to seed the dual-averaging adaptation.

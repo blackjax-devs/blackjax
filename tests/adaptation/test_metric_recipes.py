@@ -309,6 +309,21 @@ class MetricCoreX64Test(BlackJAXTest):
 class MetricCoreBuildCoreParamsTest(BlackJAXTest):
     """build_core() parameter checks."""
 
+    def test_unsupported_arguments_raise(self):
+        """An argument the estimator cannot honor must not be dropped."""
+        shrinkage = {"imm_shrinkage_to_previous": 50.0}
+        seed = {"initial_inverse_mass_matrix": jnp.ones(3)}
+        for name, kwargs in (
+            ("fisher_diag", shrinkage),
+            ("fisher_low_rank", shrinkage),
+            ("fisher_low_rank", seed),
+            ("sample_cov_low_rank", shrinkage),
+            ("sample_cov_low_rank", seed),
+        ):
+            with self.subTest(name=name, argument=next(iter(kwargs))):
+                with self.assertRaisesRegex(ValueError, "not support"):
+                    lookup_recipe(name).build_core(buffer_size=8, **kwargs)
+
     def test_fisher_diag_unknown_estimator_raises(self):
         """build_core should raise for an unknown estimator tag."""
         recipe = MetricRecipe(

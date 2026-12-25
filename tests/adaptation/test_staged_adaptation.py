@@ -161,6 +161,20 @@ class StagedAdaptationMetricArgPathTest(BlackJAXTest):
                     blackjax.nuts, logdensity_fn, initial_step_size=step_size
                 )
 
+    def test_auto_metric_rejects_recipe_arguments(self):
+        for kwargs in (
+            {"imm_shrinkage_to_previous": 5.0},
+            {"initial_inverse_mass_matrix": jnp.ones(3)},
+        ):
+            with self.assertRaisesRegex(ValueError, "not support"):
+                staged_adaptation(
+                    blackjax.nuts,
+                    std_normal_logdensity,
+                    metric="auto",
+                    max_grad_budget=5000,
+                    **kwargs,
+                )
+
     def test_unknown_string_metric_raises(self):
         """An unknown string metric name should raise ValueError."""
 
