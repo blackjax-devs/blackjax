@@ -57,18 +57,13 @@ INTERVALS = [doubling, stepping_out]  # interval procedures are passed as callab
 
 
 class SliceInitTest(chex.TestCase):
-    def test_init_stores_position_and_logdensity(self):
-        position = jnp.array([1.0, 2.0, 3.0])
-        state = init(position, std_normal)
-        np.testing.assert_allclose(state.position, position)
-        np.testing.assert_allclose(float(state.logdensity), float(std_normal(position)))
-
-    def test_init_pytree(self):
+    def test_init_stores_pytree_position_and_logdensity(self):
         logp = lambda p: std_normal(p["a"]) + std_normal(p["b"])
-        position = {"a": jnp.ones(2), "b": jnp.zeros(3)}
+        position = {"a": jnp.array([1.0, 2.0]), "b": jnp.array([3.0, 0.0, -1.0])}
         state = init(position, logp)
         self.assertIsInstance(state, SliceState)
-        chex.assert_trees_all_equal_shapes(state.position, position)
+        chex.assert_trees_all_equal(state.position, position)
+        np.testing.assert_allclose(float(state.logdensity), float(logp(position)))
 
 
 class IntervalProcedureTest(chex.TestCase):
@@ -113,43 +108,57 @@ class IntervalProcedureTest(chex.TestCase):
 
 
 class SingleStepTest(chex.TestCase):
-    @parameterized.parameters(*INTERVALS)
-    def test_multivariate_step_shapes(self, interval):
-        kernel = build_kernel(interval=interval)
-        state = init(jnp.zeros(3), std_normal)
-        new_state, info = kernel(
-            jax.random.key(0), state, std_normal, direction_proposal(), 1.0
-        )
+    def check_step(self, step, dim):
+        state = init(jnp.zeros(dim), std_normal)
+        new_state, info = jax.jit(step)(jax.random.key(0), state)
         self.assertIsInstance(new_state, SliceState)
         self.assertIsInstance(info, SliceInfo)
-        self.assertEqual(new_state.position.shape, (3,))
+        self.assertEqual(new_state.position.shape, (dim,))
+        self.assertTrue(np.all(new_state.position != state.position))
         np.testing.assert_allclose(
             float(new_state.logdensity),
             float(std_normal(new_state.position)),
             atol=1e-6,
         )
+        return info
 
-    @parameterized.parameters(*INTERVALS)
-    def test_coordinate_step_shapes(self, interval):
-        kernel = build_coordinate_kernel(interval=interval)
-        state = init(jnp.zeros(4), std_normal)
-        new_state, info = kernel(jax.random.key(0), state, std_normal)
-        self.assertEqual(new_state.position.shape, (4,))
-        chex.assert_trees_all_equal_shapes(info.bracket_left, new_state.position)
+    def test_multivariate_step(self):
+        kernel = build_kernel()
+        info = self.check_step(
+            lambda key, state: kernel(key, state, std_normal, direction_proposal()), 3
+        )
+        # A single multivariate move: the bracket is a scalar t-offset.
+        self.assertEqual(info.bracket_left.shape, ())
 
-    def test_jit(self):
-        algo = blackjax.slice_sampling(std_normal)
-        state = algo.init(jnp.zeros(3))
-        ns, _ = jax.jit(algo.step)(jax.random.key(0), state)
-        self.assertEqual(ns.position.shape, (3,))
+    def test_coordinate_step(self):
+        kernel = build_coordinate_kernel()
+        info = self.check_step(lambda key, state: kernel(key, state, std_normal), 4)
+        self.assertEqual(info.bracket_left.shape, (4,))
+
+    def test_per_dimension_widths(self):
+        """Each coordinate gets its own width, whatever order visits them.
+
+        Without expansions the bracket keeps its initial width. The moments
+        cannot show a mix-up, since the sampler is valid for any width.
+        """
+        widths = jnp.array([0.5, 2.0, 5.0])
+        kernel = build_coordinate_kernel(
+            initial_widths=widths,
+            max_expansions=0,
+            coordinate_order=lambda rng_key, d: jnp.array([2, 0, 1]),
+        )
+        state = init(jnp.zeros(3), std_normal)
+        _, info = jax.jit(lambda key: kernel(key, state, std_normal))(jax.random.key(0))
+        np.testing.assert_allclose(
+            info.bracket_right - info.bracket_left, widths, rtol=1e-5
+        )
 
 
 class DirectionProposalTest(chex.TestCase):
     """``scale`` (scalar / vector / dense) shapes a unit-norm random direction."""
 
     @parameterized.parameters(
-        (1.0,),  # scalar (isotropic, the default)
-        (2.5,),  # scalar
+        (2.5,),  # scalar (isotropic)
         (np.array([0.5, 2.0, 1.0]),),  # vector (per-coordinate / diagonal)
         (np.array([[2.0, 0.5, 0.0], [0.0, 1.0, 0.3], [0.0, 0.0, 1.5]]),),  # dense
     )
@@ -194,34 +203,27 @@ class MomentRecoveryTest(chex.TestCase):
         np.testing.assert_allclose(s.std(), 1.0, rtol=0.12)
         self.assertTrue(acc.all())
 
-    @parameterized.parameters(*INTERVALS)
-    def test_coordinate_std_normal(self, interval):
-        algo = coordinate_slice(std_normal, interval=interval)
+    @parameterized.parameters((doubling, random_order), (stepping_out, fixed_order))
+    def test_coordinate_std_normal(self, interval, order):
+        algo = coordinate_slice(std_normal, interval=interval, coordinate_order=order)
         pos, acc = run_chain(algo, jnp.zeros(3), jax.random.key(1), 4000)
         s = np.asarray(pos[2000:])
         np.testing.assert_allclose(s.mean(), 0.0, atol=0.1)
         np.testing.assert_allclose(s.std(), 1.0, rtol=0.12)
         self.assertTrue(acc.all())
 
-    @parameterized.parameters(*INTERVALS)
-    def test_multivariate_correlated_gaussian(self, interval):
+    def test_multivariate_correlated_gaussian(self):
         Sigma = jnp.array([[2.0, 1.2], [1.2, 1.0]])
         Sinv = jnp.linalg.inv(Sigma)
         logp = lambda x: -0.5 * x @ Sinv @ x
         # Precondition the direction with a dense scale (Cholesky factor of Sigma).
         scale = jnp.linalg.cholesky(Sigma)
         algo = blackjax.slice_sampling(
-            logp, proposal_generator=direction_proposal(scale), interval=interval
+            logp, proposal_generator=direction_proposal(scale)
         )
         pos, _ = run_chain(algo, jnp.zeros(2), jax.random.key(2), 6000)
         emp = np.cov(np.asarray(pos[3000:]), rowvar=False)
         np.testing.assert_allclose(emp, np.asarray(Sigma), atol=0.45)
-
-    def test_nonzero_mean(self):
-        logp = lambda x: st.norm.logpdf(x - 3.0).sum()
-        algo = blackjax.slice_sampling(logp)
-        pos, _ = run_chain(algo, jnp.full(2, 3.0), jax.random.key(3), 4000)
-        np.testing.assert_allclose(np.asarray(pos[2000:]).mean(), 3.0, atol=0.12)
 
     @parameterized.parameters(*INTERVALS)
     def test_multivariate_skewed_exponential(self, interval):
@@ -301,36 +303,23 @@ class PyTreeTest(chex.TestCase):
         np.testing.assert_allclose(np.asarray(pos["b"])[2000:].mean(), 2.0, atol=0.12)
 
 
-class CoordinateOrderTest(chex.TestCase):
-    @parameterized.parameters(random_order, fixed_order)
-    def test_order_procedures_recover_moments(self, order):
-        algo = coordinate_slice(std_normal, coordinate_order=order)
-        pos, _ = run_chain(algo, jnp.zeros(3), jax.random.key(6), 4000)
-        np.testing.assert_allclose(np.asarray(pos[2000:]).mean(), 0.0, atol=0.1)
-
-    def test_per_dimension_widths(self):
-        algo = coordinate_slice(std_normal, initial_widths=jnp.array([0.5, 2.0, 5.0]))
-        pos, _ = run_chain(algo, jnp.zeros(3), jax.random.key(6), 4000)
-        np.testing.assert_allclose(np.asarray(pos[2000:]).std(), 1.0, rtol=0.15)
-
-
 class TopLevelAPITest(chex.TestCase):
     def test_top_level_is_multivariate(self):
-        # blackjax.slice_sampling is the multivariate slice sampler.
+        # blackjax.slice_sampling is the multivariate slice sampler, and passes
+        # its width on: without expansions the bracket keeps that width.
         algo = blackjax.slice_sampling(
-            std_normal, proposal_generator=direction_proposal(jnp.eye(2)), width=2.0
+            std_normal,
+            proposal_generator=direction_proposal(jnp.eye(2)),
+            width=2.0,
+            max_expansions=0,
         )
         state = algo.init(jnp.zeros(2))
-        _, info = algo.step(jax.random.key(8), state)
+        _, info = jax.jit(algo.step)(jax.random.key(8), state)
         self.assertIsInstance(info, SliceInfo)
-        # A single multivariate move: the bracket is a scalar t-offset.
-        self.assertEqual(np.asarray(info.bracket_left).ndim, 0)
-
-    def test_default_is_isotropic_multivariate(self):
-        # No cov -> isotropic multivariate slice; recovers a standard normal.
-        algo = blackjax.slice_sampling(std_normal)
-        pos, _ = run_chain(algo, jnp.zeros(2), jax.random.key(7), 3000)
-        np.testing.assert_allclose(np.asarray(pos[1500:]).mean(), 0.0, atol=0.15)
+        self.assertEqual(info.bracket_left.shape, ())
+        np.testing.assert_allclose(
+            info.bracket_right - info.bracket_left, 2.0, rtol=1e-5
+        )
 
 
 if __name__ == "__main__":
