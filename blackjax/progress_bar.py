@@ -35,7 +35,6 @@ plain ``pip install blackjax`` install continues to work.
 
 import os
 import threading
-import time
 import warnings
 from contextlib import contextmanager
 
@@ -200,7 +199,7 @@ class ProgressState:
                     bar.n = cur + 1
                     bar.refresh()
                     last = cur
-            time.sleep(0.1)
+            self._stop_event.wait(0.1)
         if bar is not None:
             bar.n = self.n_steps
             bar.refresh()
