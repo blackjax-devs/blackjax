@@ -22,6 +22,7 @@ from blackjax.mcmc.composed import step_size as gist_step_size
 from tests.fixtures import (
     BlackJAXTest,
     assert_funnel_draws_stay_exact,
+    funnel_draws,
     neal_funnel_logdensity,
     run_chain,
     run_from_draws,
@@ -100,10 +101,8 @@ class StationarityTest(BlackJAXTest):
 
     Modeled on ``tests/mcmc/test_barker.py::test_invariance``: a cheaper,
     directly automatable proxy for reversibility than a literal pairwise
-    detailed-balance check. This is exactly the test to catch a bug in the
-    ``j' = j`` reversibility-check reconciliation (section 2.1.3) -- such a
-    bug would show up as population drift even from an exact stationary
-    start.
+    detailed-balance check. A bug in the ``j' = j`` reversibility check
+    (section 2.1.3) shows up as drift on the funnel, not on the Gaussian.
     """
 
     @parameterized.parameters(*CRITERIA)
@@ -135,7 +134,34 @@ class StationarityTest(BlackJAXTest):
                 max_search_steps=20,
             ),
             self.next_key(),
+            # Ignoring the reversibility check drifts slowly: 15 steps miss it.
+            num_steps=200,
         )
+
+    def test_acceptance_rate_is_the_metropolis_ratio(self):
+        """The rate is ``min(1, e^{H - H'})``, or 0 if the search fails or the
+        step size selected at the proposal is another one."""
+        algo = blackjax.gist_step_size(
+            neal_funnel_logdensity,
+            inverse_mass_matrix=jnp.ones(3),
+            initial_step_size=0.3,
+        )
+        states = jax.vmap(algo.init)(funnel_draws(self.next_key(), 500))
+        keys = jax.random.split(self.next_key(), 500)
+        _, info = jax.jit(jax.vmap(algo.step))(keys, states)
+
+        energy = 0.5 * np.sum(info.momentum**2, axis=1) - states.logdensity
+        is_reversible = info.step_index == info.reverse_step_index
+        expected = np.where(
+            is_reversible & ~info.search_exhausted,
+            np.exp(np.minimum(energy - info.energy, 0.0)),
+            0.0,
+        )
+
+        np.testing.assert_allclose(info.acceptance_rate, expected, atol=1e-3)
+        # The draws must exercise both factors.
+        self.assertTrue(np.any(~is_reversible & ~info.search_exhausted))
+        self.assertTrue(np.any((expected > 0.1) & (expected < 0.9)))
 
 
 class MomentRecoveryTest(BlackJAXTest):
@@ -166,7 +192,7 @@ class MomentRecoveryTest(BlackJAXTest):
             inverse_mass_matrix=jnp.ones(2),
             initial_step_size=0.4,
         )
-        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 8000)
+        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 24000)
         s = np.asarray(pos[4000:])
         # The mean/std bounds are the actual reversed-direction/sign-bug
         # detector here (confirmed empirically against a planted direction

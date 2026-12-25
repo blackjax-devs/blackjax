@@ -27,6 +27,7 @@ from blackjax.mcmc.composed import trajectory_length as gist_trajectory_length
 from tests.fixtures import (
     BlackJAXTest,
     assert_funnel_draws_stay_exact,
+    funnel_draws,
     neal_funnel_logdensity,
     run_chain,
     run_from_draws,
@@ -458,7 +459,38 @@ class StationarityTest(BlackJAXTest):
                 max_num_steps=128,
             ),
             self.next_key(),
+            num_steps=15,
         )
+
+    def test_acceptance_rate_is_the_metropolis_ratio(self):
+        """The rate is ``min(1, e^{H - H'} W / W')`` for ``L`` drawn uniformly from
+        ``W`` lengths and one of the ``W'`` lengths at the proposal, else 0."""
+        algo = blackjax.gist_trajectory_length(
+            neal_funnel_logdensity,
+            inverse_mass_matrix=jnp.ones(3),
+            step_size=0.15,
+            max_num_steps=128,
+        )
+        states = jax.vmap(algo.init)(funnel_draws(self.next_key(), 500))
+        keys = jax.random.split(self.next_key(), 500)
+        _, info = jax.jit(jax.vmap(algo.step))(keys, states)
+
+        energy = 0.5 * np.sum(info.momentum**2, axis=1) - states.logdensity
+        longest = np.asarray(info.num_steps_to_uturn_forward)
+        longest_reverse = np.asarray(info.num_steps_to_uturn_reverse)
+        shortest = np.maximum(1, longest // 2)
+        shortest_reverse = np.maximum(1, longest_reverse // 2)
+        width = longest - shortest + 1
+        width_reverse = longest_reverse - shortest_reverse + 1
+        length = np.asarray(info.tuning_parameter)
+        can_return = (length >= shortest_reverse) & (length <= longest_reverse)
+        log_ratio = energy - info.energy + np.log(width / width_reverse)
+        expected = np.where(can_return, np.exp(np.minimum(log_ratio, 0.0)), 0.0)
+
+        np.testing.assert_allclose(info.acceptance_rate, expected, atol=1e-3)
+        # The draws must exercise every factor.
+        self.assertTrue(np.any(~can_return))
+        self.assertTrue(np.any(can_return & (width != width_reverse) & (expected < 1)))
 
 
 class MomentRecoveryTest(BlackJAXTest):
@@ -491,7 +523,7 @@ class MomentRecoveryTest(BlackJAXTest):
         algo = blackjax.gist_trajectory_length(
             smooth_skewed_logdensity, inverse_mass_matrix=jnp.ones(2), step_size=0.3
         )
-        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 6000)
+        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 24000)
         s = np.asarray(pos[3000:])
         # The mean/std bounds are the actual reversed-direction/sign-bug
         # detector here (confirmed empirically against a planted direction

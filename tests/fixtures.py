@@ -220,8 +220,15 @@ def run_from_draws(algorithm, positions, rng_key, num_steps):
     return jax.vmap(one_chain)(positions, keys)
 
 
-def assert_funnel_draws_stay_exact(algorithm, rng_key):
-    """Exact draws from Neal's funnel are still exact after 15 steps.
+def funnel_draws(rng_key, num_draws):
+    """Exact draws from ``neal_funnel_logdensity`` with two funnel coordinates."""
+    z = jax.random.normal(rng_key, (num_draws, 3))
+    neck = 3.0 * z[:, :1]
+    return jnp.concatenate([neck, z[:, 1:] * jnp.exp(neck / 2)], axis=1)
+
+
+def assert_funnel_draws_stay_exact(algorithm, rng_key, num_steps):
+    """Exact draws from Neal's funnel are still exact after ``num_steps`` steps.
 
     ``algorithm`` targets ``neal_funnel_logdensity`` with one neck and two
     funnel coordinates. No single step size fits the funnel, so the tuning
@@ -230,11 +237,9 @@ def assert_funnel_draws_stay_exact(algorithm, rng_key):
     neck, and it is made on whitened, i.e. standard normal, coordinates.
     """
     init_key, step_key = jax.random.split(rng_key)
-    z = jax.random.normal(init_key, (1500, 3))
-    neck = 3.0 * z[:, :1]
-    starts = jnp.concatenate([neck, z[:, 1:] * jnp.exp(neck / 2)], axis=1)
+    starts = funnel_draws(init_key, 1500)
 
-    final, acceptance_rate = run_from_draws(algorithm, starts, step_key, 15)
+    final, acceptance_rate = run_from_draws(algorithm, starts, step_key, num_steps)
 
     neck = final[:, :1]
     whitened = jnp.concatenate([neck / 3.0, final[:, 1:] * jnp.exp(-neck / 2)], axis=1)
