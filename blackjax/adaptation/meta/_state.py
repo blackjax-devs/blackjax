@@ -128,8 +128,8 @@ class MetaAdaptationVerdict(NamedTuple):
     exit_reason: (
         str  # "warmup_complete" | "airm_velocity_converged" | "warmup_budget_exhausted"
     )
-    budget_used_steps: int
-    budget_returned_steps: int  # advisory (see docstring)
+    budget_used_steps: int  # per chain
+    budget_returned_steps: int  # per chain, advisory (see docstring)
     budget_used_grads: int  # -1 if info stream not provided
     r2_final: float
     s_gap_final: float
@@ -172,8 +172,8 @@ class MultiChainMetaAdaptationCoreState(NamedTuple):
     s_gap_curr: Array  # retained for diagnostic compatibility (NaN in multi-chain path)
     r2_latest: Array  # most recent R² from pooled draws
     r2_mode: Array  # _R2_DEFERRED / _R2_PROJECTED / _R2_FULL_AFFINE
-    budget_used: Array  # warmup step evaluations elapsed
-    converged_at_step: Array  # step of first AIRM convergence (<0 = not yet)
+    budget_used: Array  # warmup steps elapsed, summed over the chains
+    converged_at_step: Array  # budget_used at first AIRM convergence (<0 = not yet)
     prev_lam: Array  # (max_rank,); lam from previous window for AIRM velocity
     airm_vel_prev: Array  # AIRM velocity proxy from window before last
     airm_vel_curr: Array  # AIRM velocity proxy from most recent window
@@ -233,8 +233,8 @@ class MultiChainMetaAdaptationTelemetryCoreState(NamedTuple):
     s_gap_curr: Array  # retained for diagnostic compatibility (NaN in multi-chain path)
     r2_latest: Array  # most recent R² from pooled draws
     r2_mode: Array  # _R2_DEFERRED / _R2_PROJECTED / _R2_FULL_AFFINE
-    budget_used: Array  # warmup step evaluations elapsed
-    converged_at_step: Array  # step of first AIRM convergence (<0 = not yet)
+    budget_used: Array  # warmup steps elapsed, summed over the chains
+    converged_at_step: Array  # budget_used at first AIRM convergence (<0 = not yet)
     prev_lam: Array  # (max_rank,); lam from previous window for AIRM velocity
     airm_vel_prev: Array  # AIRM velocity proxy from window before last
     airm_vel_curr: Array  # AIRM velocity proxy from most recent window

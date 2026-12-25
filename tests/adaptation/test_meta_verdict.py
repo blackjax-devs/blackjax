@@ -113,6 +113,18 @@ class TestBudget(BlackJAXTest):
                 self.assertEqual(verdict.budget_used_grads, expected)
 
 
+    def test_steps_of_a_multi_chain_warmup_are_per_chain(self):
+        """The controller adds up the steps of all chains, ``run`` does not."""
+        state = build_multi_chain_meta_core(40000, n_chains=8).init(10)
+        state = state._replace(
+            budget_used=jnp.int32(200 * 8), converged_at_step=jnp.int32(150 * 8)
+        )
+        verdict = extract_multi_chain_verdict(state, 40000, num_warmup_steps=1000)
+        self.assertEqual(verdict.exit_reason, "warmup_complete")
+        self.assertEqual(verdict.budget_used_steps, 200)
+        self.assertEqual(verdict.budget_returned_steps, 850)
+
+
 class TestEvidenceSemantics(BlackJAXTest):
     """Verdicts separate route history, observed disagreement, and exploration."""
 

@@ -202,7 +202,10 @@ def extract_multi_chain_verdict(
     final_state
         Final :class:`~blackjax.adaptation.meta._state.MultiChainMetaAdaptationCoreState` after ``warmup.run()``.
     max_grad_budget, num_warmup_steps, adaptation_info
-        Same semantics as :func:`extract_meta_verdict`.
+        Same semantics as :func:`extract_meta_verdict`.  ``num_warmup_steps`` is
+        the number of steps of each chain, as passed to ``warmup.run()``, and the
+        verdict reports its steps in the same unit.  Gradients are counted over
+        all chains.
     pooled_draws_by_window
         Optional per-window pooled draw array exposed for nested-R̂ diagnostics
         (shape ``(n_chains, n_per_window, d)`` per window).  Not used internally
@@ -222,7 +225,9 @@ def extract_multi_chain_verdict(
     has_esc = bool(np.asarray(final_state.has_escalated))
     nominal_rank = int(np.asarray(final_state.escalation_rank))
     k = nominal_rank
-    budget_used = int(np.asarray(final_state.budget_used))
+    n_chains_actual: int = final_state.draws_buffer.shape[0]  # static
+    # The controller counts the steps of all chains, a warmup those of one chain.
+    budget_used = int(np.asarray(final_state.budget_used)) // n_chains_actual
     # s_gap fields are NaN in multi-chain path (not the primary signal)
     s_gap = float(np.asarray(final_state.s_gap_curr))
     r2 = float(np.asarray(final_state.r2_latest))
@@ -230,12 +235,13 @@ def extract_multi_chain_verdict(
     airm_v_prev = float(np.asarray(final_state.airm_vel_prev))
     airm_v_curr = float(np.asarray(final_state.airm_vel_curr))
     converged_at = int(np.asarray(final_state.converged_at_step))
+    if converged_at >= 0:
+        converged_at //= n_chains_actual
     is_slow = bool(np.asarray(final_state.is_slow_mixing))
     chain_collinearity_raw = float(np.asarray(final_state.chain_collinearity))
     unimodality_passed_raw = bool(np.asarray(final_state.unimodality_passed))
     deferred_raw = bool(np.asarray(final_state.deferred_to_ensemble))
     unimodality_flag_count_raw = int(np.asarray(final_state.unimodality_flag_count))
-    n_chains_actual: int = final_state.draws_buffer.shape[0]  # static
 
     lam_np = np.asarray(final_state.inverse_mass_matrix.lam)
     effective_rank = int(np.sum(np.abs(lam_np - 1.0) > _LAM_NONTRIVIAL_TOL))
