@@ -171,7 +171,13 @@ def build_kernel(
 
         def tempered_logposterior_fn(position: ArrayLikeTree) -> float:
             logprior = logprior_fn(position)
-            tempered_loglikelihood = state.tempering_param * loglikelihood_fn(position)
+            # At temperature 0 the target is the prior, also where the likelihood
+            # is zero: 0 * -inf would be NaN there.
+            tempered_loglikelihood = jnp.where(
+                state.tempering_param == 0,
+                0.0,
+                state.tempering_param * loglikelihood_fn(position),
+            )
             return logprior + tempered_loglikelihood
 
         smc_state, info = update_particles(

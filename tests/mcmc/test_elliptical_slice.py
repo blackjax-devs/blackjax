@@ -208,6 +208,55 @@ class EllipSliceKernelTest(BlackJAXTest):
         with pytest.raises(ValueError, match="wrong number of dimensions"):
             build_kernel(jnp.ones((2, 2, 2)), jnp.zeros(2))
 
+    def test_nan_likelihood_is_rejected(self):
+        """A proposal with a NaN log-likelihood is outside the slice."""
+
+        # NaN for x < 0; with the N(0, 1) prior the posterior is x^2 exp(-x^2 / 2)
+        # on x > 0, whose mean is 2 * sqrt(2 / pi).
+        def loglik_fn(x):
+            return 2 * jnp.log(x[0])
+
+        algo = blackjax.elliptical_slice(loglik_fn, mean=jnp.zeros(1), cov=jnp.ones(1))
+
+        def one_step(state, key):
+            state, _ = algo.step(key, state)
+            return state, state
+
+        def run_chain(key):
+            state = algo.init(jnp.ones(1))
+            return jax.lax.scan(one_step, state, jax.random.split(key, 500))[1]
+
+        states = jax.jit(jax.vmap(run_chain))(jax.random.split(self.next_key(), 100))
+
+        assert jnp.all(jnp.isfinite(states.logdensity))
+        assert jnp.all(states.position > 0)
+        np.testing.assert_allclose(
+            jnp.mean(states.position[:, 50:]), 2 * np.sqrt(2 / np.pi), atol=0.05
+        )
+
+    def test_nan_likelihood_terminates_from_non_finite_state(self):
+        """With only NaN proposals, a step from a non-finite state still ends."""
+
+        def loglik_fn(x):
+            return jnp.nan * x[0]
+
+        kernel = build_kernel(jnp.ones(1), jnp.zeros(1))
+        for logdensity in (jnp.nan, -jnp.inf):
+            state = EllipSliceState(jnp.ones(1), jnp.array(logdensity))
+            _, info = kernel(self.next_key(), state, loglik_fn)
+            self.assertEqual(int(info.subiter), 1)
+
+    def test_invalid_covariance_terminates_with_nan(self):
+        """If every proposal is NaN the step ends and returns the NaN."""
+
+        def loglik_fn(x):
+            return -0.5 * jnp.sum(x**2)
+
+        kernel = build_kernel(jnp.array([1.0, -1e-8]), jnp.zeros(2))
+        state = init(jnp.ones(2), loglik_fn)
+        new_state, _ = kernel(self.next_key(), state, loglik_fn)
+        assert jnp.isnan(new_state.logdensity)
+
 
 # ---------------------------------------------------------------------------
 # Top-level API (via blackjax.elliptical_slice)

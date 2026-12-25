@@ -307,5 +307,53 @@ class NormalizingConstantTest(BlackJAXTest):
         np.testing.assert_allclose(log_likelihood, expected_log_likelihood, rtol=1e-1)
 
 
+class HardConstraintTest(BlackJAXTest):
+    """The likelihood is zero in part of the prior."""
+
+    def test_evidence_with_elliptical_slice(self):
+        """The first pass targets the prior, so it must also visit x < 0."""
+        logprior_fn = lambda x: -0.5 * jnp.sum(x**2)
+        loglikelihood_fn = lambda x: jnp.where(x[0] > 0, 0.0, -jnp.inf)
+
+        # The elliptical slice sampler takes the prior as its Gaussian and must be
+        # given the rest of the tempered posterior.
+        elliptical_slice = blackjax.elliptical_slice.build_kernel(
+            jnp.ones(1), jnp.zeros(1)
+        )
+
+        def without_prior(logposterior_fn):
+            return lambda x: logposterior_fn(x) - logprior_fn(x)
+
+        smc = blackjax.tempered_smc(
+            logprior_fn,
+            loglikelihood_fn,
+            lambda key, state, logdensity_fn: elliptical_slice(
+                key, state, without_prior(logdensity_fn)
+            ),
+            lambda x, logdensity_fn: blackjax.elliptical_slice.init(
+                x, without_prior(logdensity_fn)
+            ),
+            {},
+            resampling.systematic,
+            num_mcmc_steps=5,
+        )
+
+        def step(state, inputs):
+            key, tempering_param = inputs
+            state, info = smc.step(key, state, tempering_param)
+            return state, info.log_likelihood_increment
+
+        particles = jax.random.normal(self.next_key(), (10_000, 1))
+        state, increments = jax.lax.scan(
+            step,
+            smc.init(particles),
+            (jax.random.split(self.next_key(), 3), jnp.array([0.1, 0.5, 1.0])),
+        )
+        np.testing.assert_allclose(increments.sum(), np.log(0.5), atol=0.06)
+        np.testing.assert_allclose(
+            state.particles.mean(), np.sqrt(2 / np.pi), atol=0.05
+        )
+
+
 if __name__ == "__main__":
     absltest.main()

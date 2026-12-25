@@ -236,8 +236,21 @@ def elliptical_proposal(
             subiter += 1
             return logdensity, subiter, theta, theta_min, theta_max, p, m
 
+        # NaN fails every comparison, so test for it explicitly: such a proposal is
+        # outside the slice. From a non-finite state the bracket may shrink to a
+        # point that is never accepted, so there NaN still ends the loop.
+        reject_nan = jnp.isfinite(state.logdensity)
+        # A bracket this narrow means that every proposal is NaN, e.g. because the
+        # covariance is not positive definite. End the loop and return the NaN.
+        min_width = jnp.finfo(dtype).eps ** 2
+
+        def is_outside_slice(vals):
+            logdensity, _, _, theta_min, theta_max, *_ = vals
+            is_open = theta_max - theta_min > min_width
+            return (logdensity <= logy) | (reject_nan & jnp.isnan(logdensity) & is_open)
+
         logdensity, subiter, theta, *_, position, momentum = jax.lax.while_loop(
-            lambda vals: vals[0] <= logy,
+            is_outside_slice,
             slice_fn,
             (logdensity, 1, theta, theta_min, theta_max, p, m),
         )
