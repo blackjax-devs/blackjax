@@ -589,7 +589,12 @@ def _build_fisher_diag_core(
         denom = jnp.maximum(block.count - 1.0, 1.0)
         var_x = block.m2_x / denom  # (d,) Bessel-corrected position variance
         var_g = block.m2_g / denom  # (d,) Bessel-corrected gradient variance
-        new_inverse_mass_matrix = fisher_score_diagonal_from_moments(var_x, var_g)
+        # One draw has no variance: keep the metric in force.
+        new_inverse_mass_matrix = jnp.where(
+            block.count > 1,
+            fisher_score_diagonal_from_moments(var_x, var_g),
+            state.inverse_mass_matrix,
+        )
         # mm_final resets the block for the next window.
         reset_state = mm_final(state)
         return FisherMassMatrixAdaptationState(
@@ -619,6 +624,8 @@ def _build_fisher_low_rank_core(
     3. ``final(state)`` — calls :func:`~blackjax.adaptation.metric_estimators
        ._compute_low_rank_metric` on the buffer, stores new sigma/mu_star/U/lam
        in ``inverse_mass_matrix`` and ``mu_star``, resets the buffer to zeros.
+       With fewer than 3 draws the metric in force is kept, as in the
+       accumulating core.
 
     **Step-size/metric decoupling**: the dual-averaging step-size proxy reads
     only the scalar Metropolis acceptance rate, NOT an eigenvalue quantity of
@@ -680,14 +687,21 @@ def _build_fisher_low_rank_core(
 
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
         # Recompute metric from buffer, then hard-reset for the next window.
-        sigma, mu_star, U, lam = _compute_low_rank_metric(
-            state.draws_buffer,
-            state.grads_buffer,
-            state.buffer_idx,
-            max_rank,
-            gamma,
-            cutoff,
-        )
+        def _recompute():
+            return _compute_low_rank_metric(
+                state.draws_buffer,
+                state.grads_buffer,
+                state.buffer_idx,
+                max_rank,
+                gamma,
+                cutoff,
+            )
+
+        def _keep():
+            imm = state.inverse_mass_matrix
+            return imm.sigma, state.mu_star, imm.U, imm.lam
+
+        sigma, mu_star, U, lam = jax.lax.cond(state.buffer_idx >= 3, _recompute, _keep)
         B, d = state.draws_buffer.shape
         return LowRankMetricCoreState(
             inverse_mass_matrix=LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam),
@@ -948,7 +962,12 @@ def _build_sample_cov_low_rank_core(
         mean = (mask[:, None] * state.draws_buffer).sum(0) / n_safe  # (d,)
         diff = mask[:, None] * (state.draws_buffer - mean[None, :])  # (B, d)
         m2 = diff.T @ diff  # (d, d) accumulated sum of squared deviations
-        new_imm = sample_covariance_eigh_low_rank(m2, n, max_rank)
+        # One draw has no covariance: keep the metric in force.
+        new_imm = jax.tree.map(
+            lambda new, old: jnp.where(n > 1, new, old),
+            sample_covariance_eigh_low_rank(m2, n, max_rank),
+            state.inverse_mass_matrix,
+        )
         return LowRankMetricCoreState(
             inverse_mass_matrix=new_imm,
             mu_star=jnp.zeros(d),  # no optimal translation for this estimator

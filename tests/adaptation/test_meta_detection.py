@@ -51,6 +51,7 @@ from blackjax.adaptation.meta._calibration import (
 )
 from blackjax.adaptation.meta._detection import _compute_pooled_within_spectrum
 from blackjax.adaptation.meta._router import _build_pc_centered_time_major_pool
+from blackjax.adaptation.meta._schedule import _build_mc_window_schedule
 from blackjax.adaptation.meta._signals import _compute_r2_score_linearity
 from blackjax.adaptation.staged_adaptation import _resolve_metric_and_schedule
 from tests.adaptation._meta_fixtures import (
@@ -131,6 +132,7 @@ def _windows():
             "coexistence": [coexistence, coexistence],
             "deep_spread": [deep],
             "deep_spread_nan_row": [(deep[0].at[0, 5].set(jnp.nan), deep[1])],
+            "deep_spread_one_draw": [deep, (deep[0][:, :1], deep[1][:, :1])],
             "multi_spread": [
                 _make_mc_multi_spread(_M, 200, _D, n_dirs=5, lam_within=15.0, seed=13)
             ],
@@ -267,6 +269,28 @@ class TestWBranch(BlackJAXTest):
         state = _windows()["deep_spread_nan_row"][0]
         self.assertTrue(np.isfinite(state.within_lam1), "within_lam1")
         self.assertTrue(np.isfinite(state.chain_consistency_psi), "Ψ")
+
+
+class TestUnusableWindow(BlackJAXTest):
+    """A window without a usable estimate leaves the metric in force."""
+
+    def test_nan_draw_keeps_the_metric(self):
+        state = _windows()["deep_spread_nan_row"][0]
+        np.testing.assert_array_equal(state.inverse_mass_matrix.sigma, 1.0)
+
+    def test_one_draw_keeps_the_metric(self):
+        """The scale of one draw would be the floor 1e-10 of the estimator."""
+        before, after = _windows()["deep_spread_one_draw"]
+        jax.tree.map(
+            np.testing.assert_array_equal,
+            after.inverse_mass_matrix,
+            before.inverse_mass_matrix,
+        )
+
+    def test_multi_chain_schedule_has_no_window_of_one_draw(self):
+        schedule = np.asarray(_build_mc_window_schedule(312, 8, 25))
+        window_ends = np.flatnonzero(schedule[:, 1]) + 1
+        np.testing.assert_array_equal(window_ends, [26, 65, 123, 265])
 
 
 class TestDeferral(BlackJAXTest):

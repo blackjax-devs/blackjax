@@ -373,7 +373,7 @@ def build_growing_window_schedule(
     early_window
         Fraction of ``num_steps`` devoted to the early phase (fixed small
         windows of size ``early_window_size``). Default ``0.3`` matches
-        nutpie's ``early_window``.
+        nutpie's ``early_window``; ``0.0`` starts with the main phase.
     step_size_window
         Fraction of ``num_steps`` devoted to the final step-size-only
         phase (no mass-matrix updates). Default ``0.15`` matches nutpie's
@@ -400,7 +400,7 @@ def build_growing_window_schedule(
 
     final_buffer_size = max(int(round(step_size_window * num_steps)), 1)
     final_buffer_start = num_steps - final_buffer_size
-    early_end = min(max(int(round(early_window * num_steps)), 1), final_buffer_start)
+    early_end = min(int(round(early_window * num_steps)), final_buffer_start)
 
     schedule = []
 

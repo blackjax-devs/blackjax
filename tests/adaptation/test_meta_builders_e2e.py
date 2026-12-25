@@ -110,6 +110,10 @@ def _windows():
     windows["spike_out_of_budget"] = [
         jax.device_get(core.final(fill_metric_buffers(jammed, *fixtures["spike"])))
     ]
+    one_draw = [block[:1] for block in fixtures["spike"]]
+    windows["spike_then_one_draw"] = [
+        jax.device_get(core.final(fill_metric_buffers(windows["spike"][0], *one_draw)))
+    ]
     return windows
 
 
@@ -240,6 +244,14 @@ class TestDeployedMetric(BlackJAXTest):
         )
         np.testing.assert_array_equal(state.inverse_mass_matrix.U, 0.0)
         np.testing.assert_array_equal(state.inverse_mass_matrix.lam, 1.0)
+
+    def test_window_of_one_draw_keeps_the_metric(self):
+        (after,) = _windows()["spike_then_one_draw"]
+        jax.tree.map(
+            np.testing.assert_array_equal,
+            after.inverse_mass_matrix,
+            _windows()["spike"][0].inverse_mass_matrix,
+        )
 
     def test_effective_rank_and_nominal_rank_semantics(self):
         """effective_rank counts the deployed lam; nominal_rank is the stored rank.

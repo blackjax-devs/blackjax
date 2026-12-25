@@ -257,6 +257,27 @@ class MetricCoreContractFisherDiagTest(BlackJAXTest):
         )
 
 
+class MetricCoreOneDrawTest(BlackJAXTest):
+    @parameterized.named_parameters((name, name) for name in sorted(REGISTRY))
+    def test_window_of_one_draw_keeps_the_metric(self, name):
+        """One draw has no variance; growing schedules can end such a window."""
+        n_dims = 12
+        kwargs = {"buffer_size": 8} if "low_rank" in name else {}
+        core = lookup_recipe(name).build_core(**kwargs)
+
+        @jax.jit
+        def run(draw):
+            before = core.init(n_dims)
+            return before, core.final(core.update(before, draw, -draw))
+
+        before, after = run(1.0 + jnp.arange(12.0))
+        jax.tree.map(
+            np.testing.assert_array_equal,
+            after.inverse_mass_matrix,
+            before.inverse_mass_matrix,
+        )
+
+
 class MetricCoreX64Test(BlackJAXTest):
     @parameterized.named_parameters((name, name) for name in sorted(REGISTRY))
     def test_state_is_a_valid_scan_carry(self, name):
