@@ -412,11 +412,22 @@ def build_rmh():
             transition_energy
         )
 
+        def sample_and_keep_proposal(key, log_p_accept, previous, proposed):
+            new_state, info = proposal.static_binomial_sampling(
+                key, log_p_accept, previous, proposed
+            )
+            return (new_state, proposed), info
+
         proposal_generator = rmh_proposal(
-            logdensity_fn, transition_generator, compute_acceptance_ratio
+            logdensity_fn,
+            transition_generator,
+            compute_acceptance_ratio,
+            sample_and_keep_proposal,
         )
-        new_state, do_accept, p_accept = proposal_generator(rng_key, state)
-        return new_state, RWInfo(p_accept, do_accept, new_state)
+        (new_state, proposed_state), do_accept, p_accept = proposal_generator(
+            rng_key, state
+        )
+        return new_state, RWInfo(p_accept, do_accept, proposed_state)
 
     return kernel
 
