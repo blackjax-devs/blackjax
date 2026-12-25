@@ -110,6 +110,41 @@ class SMCEffectiveSampleSizeTest(BlackJAXTest):
             ess_val, target_ess * num_particles, atol=1e-1, rtol=1e-2
         )
 
+    @parameterized.parameters(0.3, 0.8)
+    def test_ess_solver_with_zero_likelihoods(self, fraction_nonzero):
+        """An unreachable target applies to the particles that can survive.
+
+        A zero likelihood removes its particle for every delta > 0. With fewer
+        than ``target_ess`` left, the only solution of the plain target is
+        delta = 0, which leaves the temperature where it is.
+        """
+        num_particles, target_ess = 1000, 0.5
+        num_nonzero = int(fraction_nonzero * num_particles)
+        x = jax.random.normal(self.next_key(), (num_particles,))
+        loglikelihood = jnp.where(
+            jnp.arange(num_particles) < num_nonzero, -50.0 * x**2, -jnp.inf
+        )
+        delta = jax.jit(
+            lambda values: ess.ess_solver(
+                lambda values: values, values, target_ess, 1.0, solver.dichotomy
+            )
+        )(loglikelihood)
+
+        num_available = num_nonzero if fraction_nonzero < target_ess else num_particles
+        np.testing.assert_allclose(
+            ess.ess(delta * loglikelihood[:num_nonzero]),
+            target_ess * num_available,
+            rtol=1e-2,
+        )
+
+    def test_ess_solver_without_any_likelihood_ends_the_schedule(self):
+        """No increment helps; a loop until temperature 1 must still end."""
+        loglikelihood = jnp.full(10, -jnp.inf)
+        delta = ess.ess_solver(
+            lambda values: values, loglikelihood, 0.5, 0.7, solver.dichotomy
+        )
+        np.testing.assert_allclose(delta, 0.7)
+
     def test_ess_solver_asymmetric_loglikelihood(self):
         """The ESS solver's bisection sign must track the correct search direction.
 

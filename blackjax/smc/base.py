@@ -178,6 +178,15 @@ def step(
     )
 
 
+def temper(tempering_param: float | Array, loglikelihood: Array) -> Array:
+    """Multiply a log-likelihood by a tempering parameter or an increment of it.
+
+    A likelihood to the power 0 is 1, also where the likelihood is zero:
+    ``0 * -inf`` would be NaN there.
+    """
+    return jnp.where(tempering_param == 0, 0.0, tempering_param * loglikelihood)
+
+
 def extend_params(params: ArrayLikeTree) -> ArrayTree:
     """Extend parameters to be used for all particles in SMC.
 

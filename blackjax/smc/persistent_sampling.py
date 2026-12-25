@@ -22,7 +22,7 @@ import jax.numpy as jnp
 from jax.scipy.special import logsumexp
 
 from blackjax.base import SamplingAlgorithm
-from blackjax.smc.base import map_fn, update_and_take_last
+from blackjax.smc.base import map_fn, temper, update_and_take_last
 from blackjax.smc.from_mcmc import unshared_parameters_and_step_fn
 from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
 
@@ -313,7 +313,7 @@ def compute_log_persistent_weights(
     # filling with nans
     log_numerator = jnp.where(
         mask,
-        persistent_log_likelihoods * tempering_schedule[iteration],
+        temper(tempering_schedule[iteration], persistent_log_likelihoods),
         jnp.nan,
     )
 
@@ -328,7 +328,7 @@ def compute_log_persistent_weights(
             mask,
             jnp.logaddexp(
                 val,
-                tempering_schedule[i] * persistent_log_likelihoods
+                temper(tempering_schedule[i], persistent_log_likelihoods)
                 - persistent_log_Z[i],
             ),
             jnp.nan,
@@ -675,7 +675,7 @@ def build_kernel(
 
         def logposterior_fn(x: ArrayLikeTree) -> Array:
             """Tempered log-posterior function."""
-            return logprior_fn(x) + lmbda * loglikelihood_fn(x)
+            return logprior_fn(x) + temper(lmbda, loglikelihood_fn(x))
 
         update_fn_wrapper = partial(
             update_fn,

@@ -73,6 +73,8 @@ def ess_solver(
         Current particles of the tempered SMC algorithm.
     target_ess: float | Array
         Target effective sample size (ESS) for the next increment of SMC tempering.
+        When too few particles have a non-zero likelihood to reach it, the
+        target applies to those particles alone.
     max_delta: float | Array
         Maximum acceptable delta increment.
     root_solver: Callable
@@ -88,7 +90,14 @@ def ess_solver(
     """
     logdensity = logdensity_fn(particles)
     n_particles = logdensity.shape[0]
-    target_val = jnp.log(n_particles * target_ess)
+    # Any delta > 0 removes the particles whose likelihood is zero, so the ESS
+    # cannot exceed the number of the others. A higher target has no solution but
+    # delta = 0, and the temperature would never move.
+    n_nonzero = jnp.sum(~jnp.isneginf(logdensity))
+    n_available = jnp.where(
+        n_nonzero > n_particles * target_ess, n_particles, n_nonzero
+    )
+    target_val = jnp.log(n_available * target_ess)
 
     def fun_to_solve(delta: float | Array) -> Array:
         # NOTE: sign must match the SMC weight update in
