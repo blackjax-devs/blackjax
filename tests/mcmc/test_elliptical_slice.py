@@ -246,6 +246,32 @@ class EllipSliceKernelTest(BlackJAXTest):
             _, info = kernel(self.next_key(), state, loglik_fn)
             self.assertEqual(int(info.subiter), 1)
 
+    def test_proposal_on_the_slice_is_accepted(self):
+        """``logy`` often rounds to the log-likelihood when that is large.
+
+        A proposal with that same value is then on the slice. If it were rejected, a
+        step from a maximum of the likelihood would never end. Here it would end
+        near the current position, after many iterations.
+        """
+
+        def loglik_fn(x):
+            return jnp.where(jnp.abs(x[0] - 1.0) < 1e-3, 1.001e6, 1e6)
+
+        kernel = build_kernel(jnp.ones(1), jnp.zeros(1))
+        state = EllipSliceState(jnp.ones(1), jnp.array(1e6))
+        keys = jax.random.split(self.next_key(), 1000)
+        _, info = jax.vmap(lambda key: kernel(key, state, loglik_fn))(keys)
+        np.testing.assert_array_equal(info.subiter, 1)
+
+    def test_step_ends_when_no_proposal_is_accepted(self):
+        """The chain stays in place if the bracket closes on the current position."""
+        kernel = build_kernel(jnp.ones(1), jnp.zeros(1))
+        for logdensity, value in ((0.0, -1e6), (0.0, -jnp.inf), (-jnp.inf, -jnp.inf)):
+            state = EllipSliceState(jnp.ones(1), jnp.array(logdensity))
+            new_state, _ = kernel(self.next_key(), state, lambda x: value + 0.0 * x[0])
+            np.testing.assert_array_equal(new_state.position, state.position)
+            np.testing.assert_array_equal(new_state.logdensity, state.logdensity)
+
     def test_invalid_covariance_terminates_with_nan(self):
         """If every proposal is NaN the step ends and returns the NaN."""
 
