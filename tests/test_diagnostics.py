@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from absl.testing import absltest, parameterized
-from scipy.stats import ks_2samp, kstwobign, norm, rankdata
+from scipy.stats import genpareto, ks_2samp, kstwobign, norm, rankdata
 
 import blackjax
 import blackjax.diagnostics as diagnostics
@@ -649,6 +649,120 @@ class RankNormalizeTiesTest(chex.TestCase):
         np.testing.assert_allclose(mapped, _jitted("ess_bulk")(draws), rtol=1e-6)
 
 
+def _reference_gpdfit(x):
+    """Shape and scale of a generalized Pareto distribution, in NumPy.
+
+    This is the estimator of Zhang and Stephens (2009), in their notation, where the
+    shape has the opposite sign. The last step is the prior of Vehtari et al. (2024),
+    worth 10 observations of a shape of 0.5.
+    """
+    x = np.sort(np.asarray(x, dtype=np.float64))
+    n = len(x)
+    if x[-1] == 0:
+        return 0.0, 0.0
+    first_quartile = x[int(np.floor(n / 4 + 0.5)) - 1]
+    if first_quartile == 0:  # our extension to ties at the threshold
+        first_quartile = x[x > 0][0]
+    m = 30 + int(np.floor(np.sqrt(n)))
+    theta = np.array(
+        [
+            1 / x[-1] + (1 - np.sqrt(m / (j - 0.5))) / (3 * first_quartile)
+            for j in range(1, m + 1)
+        ]
+    )
+    shape = np.array([-np.log(1 - t * x).mean() for t in theta])
+    loglikelihood = n * (np.log(theta / shape) + shape - 1)
+    weights = [1 / np.exp(loglikelihood - value).sum() for value in loglikelihood]
+    theta_hat = theta @ np.array(weights)
+    shape_hat = -np.log(1 - theta_hat * x).mean()
+    return (-n * shape_hat + 10 * 0.5) / (n + 10), shape_hat / theta_hat
+
+
+def _reference_khat(x, tail_size):
+    """Shape of the upper tail of ``x``, above the largest value outside of it."""
+    x = np.sort(x)
+    return _reference_gpdfit(x[-tail_size:] - x[-tail_size - 1])[0]
+
+
+def _reference_psis(log_ratios, tail_size):
+    """Algorithm 1 of Vehtari et al. (2017): log-weights and shape, in NumPy."""
+    ratios = np.exp(log_ratios - log_ratios.max())
+    order = np.argsort(ratios)
+    threshold = ratios[order[-tail_size - 1]]
+    k, sigma = _reference_gpdfit(ratios[order[-tail_size:]] - threshold)
+    if k >= 1 / 3:
+        quantiles = genpareto.ppf((np.arange(tail_size) + 0.5) / tail_size, k)
+        ratios[order[-tail_size:]] = np.minimum(threshold + sigma * quantiles, 1.0)
+    return np.log(ratios / ratios.sum()), k
+
+
+class ParetoFitOracleTest(chex.TestCase):
+    """The Pareto fit and what uses it, against the NumPy references in float64."""
+
+    def setUp(self):
+        super().setUp()
+        self.rng = np.random.default_rng(3)
+
+    @parameterized.parameters("light", "heavy", "bounded", "tied", "single", "zero")
+    def test_gpdfit(self, name):
+        exceedances = {
+            "light": np.abs(self.rng.normal(size=94)),
+            "heavy": self.rng.pareto(1.0, size=94),
+            "bounded": self.rng.uniform(size=33),
+            "tied": np.maximum(self.rng.normal(size=94), 0.0),
+            "single": np.append(np.zeros(32), 2.0),
+            "zero": np.zeros(33),
+        }[name]
+        with jax.enable_x64():
+            actual = _jitted("_gpdfit")(np.sort(exceedances))
+        expected = _reference_gpdfit(exceedances)
+        np.testing.assert_allclose(actual, expected, rtol=1e-9)
+
+    def test_gpinv(self):
+        """The quantile function, including its limit at k = 0."""
+        p = np.array([0.0, 0.01, 0.5, 0.99])
+        for k in (-0.5, 0.0, 1e-9, 0.7):
+            with jax.enable_x64():
+                actual = _jitted("_gpinv")(p, k, 2.0)
+            expected = genpareto.ppf(p, k, scale=2.0)
+            np.testing.assert_allclose(actual, expected, rtol=1e-6, err_msg=f"{k=}")
+
+    @parameterized.parameters((None, 100), (0.05, 50), (0.001, 5))
+    def test_pareto_khat(self, tail_frac, tail_size):
+        """The upper tail is heavy, the lower one light; ``both`` is the maximum."""
+        x = np.append(self.rng.normal(size=500), np.abs(self.rng.standard_cauchy(500)))
+        k_upper, k_lower = (_reference_khat(y, tail_size) for y in (x, -x))
+        self.assertNotAlmostEqual(k_upper, k_lower, places=1)
+        kwargs = {} if tail_frac is None else {"tail_frac": tail_frac}
+        for sign, tail, expected in (
+            (1, "upper", k_upper),
+            (1, "lower", k_lower),
+            (1, "both", max(k_upper, k_lower)),
+            (-1, "both", max(k_upper, k_lower)),
+        ):
+            with jax.enable_x64():
+                actual = _jitted("pareto_khat", tail=tail, **kwargs)(sign * x)
+            np.testing.assert_allclose(actual, expected, rtol=1e-9, err_msg=tail)
+
+    @parameterized.product(
+        scale=[0.1, 1.0, 4.0],
+        # The tail holds 3 * sqrt(n / r_eff) ratios, at least 5, at most n / 5.
+        r_eff_and_tail_size=[(None, 94), (0.25, 189), (0.1, 200), (1e3, 5)],
+    )
+    def test_psis_weights(self, scale, r_eff_and_tail_size):
+        """Lognormal ratios, from nearly uniform to so heavy that they are smoothed."""
+        r_eff, tail_size = r_eff_and_tail_size
+        log_ratios = scale * self.rng.normal(size=1000)
+        expected, expected_k = _reference_psis(log_ratios, tail_size)
+        if tail_size > 5 and scale != 1.0:  # else k is close to 1/3
+            self.assertEqual(expected_k >= 1 / 3, scale == 4.0)
+        kwargs = {} if r_eff is None else {"r_eff": r_eff}
+        with jax.enable_x64():
+            log_weights, k = _jitted("psis_weights", **kwargs)(log_ratios)
+        np.testing.assert_allclose(k, expected_k, rtol=1e-9)
+        np.testing.assert_allclose(log_weights, expected, rtol=1e-9)
+
+
 class ParetoKhatTest(chex.TestCase):
     """Tests for pareto_khat."""
 
@@ -667,31 +781,6 @@ class ParetoKhatTest(chex.TestCase):
         assert k_normal < 0.3, f"normal tails must be light, got k={k_normal}"
         k_cauchy = khat(jax.random.cauchy(self.rng, shape=(20, 50)))
         assert k_cauchy > 0.3, f"Cauchy tails must be heavy, got k={k_cauchy}"
-
-    def test_both_is_max_of_upper_lower(self):
-        """The upper tail is the Cauchy one, then the lower one."""
-        normal, cauchy = (
-            jax.random.normal(self.rng, (500,)),
-            jnp.abs(jax.random.cauchy(self.rng, (500,))),
-        )
-        x = jnp.concatenate([normal, cauchy])
-        k_upper = _jitted("pareto_khat", tail="upper")(x)
-        k_lower = _jitted("pareto_khat", tail="lower")(x)
-        assert k_upper > 0.3 > k_lower, f"upper {k_upper}, lower {k_lower}"
-        for sign in (1.0, -1.0):
-            k_both = _jitted("pareto_khat")(sign * x)
-            np.testing.assert_allclose(k_both, k_upper, rtol=1e-5)
-        k_reflected = _jitted("pareto_khat", tail="lower")(-x)
-        np.testing.assert_allclose(k_reflected, k_upper, rtol=1e-5)
-
-    def test_tail_frac_parameter(self):
-        """Only the largest ``tail_frac`` draws and their threshold enter the fit."""
-        khat = _jitted("pareto_khat", tail="upper", tail_frac=0.05)
-        x = jnp.sort(jax.random.normal(self.rng, shape=(1000,)))
-        k = khat(x)
-        assert np.isfinite(k), f"pareto_khat with tail_frac=0.05 returned {k}"
-        np.testing.assert_allclose(khat(x.at[:949].add(-1.0)), k, rtol=1e-6)
-        assert abs(khat(x.at[950:960].add(-0.01)) - k) > 1e-4
 
     def test_tied_tail_values_do_not_return_nan(self):
         # When >= 25% of tail exceedances are zero (e.g. tied/clamped draws),

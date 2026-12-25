@@ -197,6 +197,11 @@ class PSISWeightsTest(chex.TestCase):
         np.testing.assert_allclose(shifted_log_w, log_w, atol=1e-5)
         np.testing.assert_allclose(shifted_k, k, atol=1e-5)
 
+        # So do the ratios to the smallest one here.
+        log_w, k = self.psis_weights(30.0 * self.log_ratios)
+        assert jnp.isfinite(k), f"the ratios overflowed: k={k}"
+        np.testing.assert_allclose(jnp.exp(log_w).sum(), 1.0, atol=1e-5)
+
     def test_uniform_ratios_give_uniform_weights(self):
         """When p == q (all log-ratios zero) weights should be uniform."""
         log_w, k = self.psis_weights(jnp.zeros(1000))
@@ -217,28 +222,9 @@ class PSISWeightsTest(chex.TestCase):
         """k=inf signals that the tail is too small for a reliable GPD fit."""
         # n=20 gives M = min(max(int(3*sqrt(20)),5), 4) = 4 < 5 → degenerate.
         log_ratios = jr.normal(jr.key(7), (20,))
-        _, k = psis_weights(log_ratios)
+        log_w, k = psis_weights(log_ratios)
         self.assertTrue(jnp.isinf(k))
-
-    def test_r_eff_increases_tail_size(self):
-        """A smaller r_eff fits a larger tail, so more weights are smoothed."""
-        # Heavy enough for k >= 1/3, below which the weights are not smoothed.
-        log_ratios = 4.0 * self.log_ratios
-        raw = log_ratios - jnp.max(log_ratios)
-        num_smoothed = []
-        for r_eff in (1.0, 0.25):
-            log_w, k = jit(partial(psis_weights, r_eff=r_eff))(log_ratios)
-            self.assertGreater(float(k), 1 / 3)
-            # Smoothing replaces the tail by quantiles above the threshold.
-            steps = jnp.diff(log_w[jnp.argsort(raw)])
-            assert jnp.all(steps > -1e-4), "smoothing changed the order of the weights"
-            # The unsmoothed weights keep their ratios to one another.
-            offset = log_w - raw
-            changed = jnp.abs(offset - jnp.median(offset)) > 1e-3
-            num_smoothed.append(int(changed.sum()))
-        # The tail holds 3 * sqrt(n / r_eff) weights: 94 and 189.
-        self.assertLessEqual(num_smoothed[0], 94)
-        self.assertGreater(num_smoothed[1], 94)
+        np.testing.assert_allclose(jnp.exp(log_w).sum(), 1.0, atol=1e-5)
 
 
 class GaussianNoiseDtypeTest(chex.TestCase):
