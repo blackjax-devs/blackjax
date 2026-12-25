@@ -140,7 +140,9 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         # Rarely visited bins decay towards zero, where the log is infinite. The floor
         # is far below 1 so that log-ratios across high energy barriers survive, and
         # above `tiny` so that the update of a bin at the floor does not underflow.
-        finfo = jnp.finfo(energy_pdf.dtype)
+        # It is the same in float64: a lower one allows gradient multipliers so large
+        # that the Euler step diverges.
+        finfo = jnp.finfo(jnp.float32)
         min_pdf = finfo.tiny / finfo.eps
         gradient_multiplier = (
             1.0
@@ -157,7 +159,11 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         position = integrator(
             rng_key,
             position,
-            jax.tree.map(lambda g: gradient_multiplier * g, logprob_grad),
+            # The histogram has JAX's default float dtype, which may be wider than
+            # the position's.
+            jax.tree.map(
+                lambda g: gradient_multiplier.astype(g.dtype) * g, logprob_grad
+            ),
             step_size_diff,
             temperature,
         )
