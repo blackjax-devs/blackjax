@@ -97,6 +97,18 @@ class PersistentSamplingUnitTest(chex.TestCase):
         for state_leaf, input_leaf in zip(state_leaves, input_leaves):
             np.testing.assert_allclose(state_leaf, input_leaf, rtol=1e-5)
 
+    def test_init_keeps_the_dtype_of_the_particles(self) -> None:
+        particles = {
+            "position": jnp.ones((10, 2), jnp.float32),
+            "count": jnp.ones(10, jnp.int32),
+        }
+        with jax.enable_x64():
+            state = jax.eval_shape(
+                lambda x: init(x, lambda x: x["position"].sum(), 3), particles
+            )
+        assert state.persistent_particles["position"].dtype == jnp.float32
+        assert state.persistent_particles["count"].dtype == jnp.int32
+
     def test_remove_padding(self) -> None:
         """Test that remove_padding correctly removes zero-padded arrays."""
         num_particles = 10

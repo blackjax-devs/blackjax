@@ -189,7 +189,8 @@ def init(
         jnp.zeros((n_schedule + 1, num_particles)).at[0].set(_eval_all)
     )
     padded_particles = jax.tree.map(
-        lambda x: jnp.zeros((n_schedule + 1, *x.shape)).at[0].set(x), particles
+        lambda x: jnp.zeros((n_schedule + 1, *x.shape), x.dtype).at[0].set(x),
+        jax.tree.map(jnp.asarray, particles),
     )
 
     return PersistentSMCState(
