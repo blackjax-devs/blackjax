@@ -509,7 +509,7 @@ def step(
     weights = jnp.exp(log_weights)
 
     # resample particles
-    num_particles = state.persistent_weights.shape[1]
+    num_particles = state.num_particles
 
     iteration_particles, resample_idx = resample_from_persistent(
         resampling_key,
@@ -682,7 +682,7 @@ def build_kernel(
             num_mcmc_steps=num_mcmc_steps,
             logposterior_fn=logposterior_fn,
             mcmc_parameters=mcmc_parameters,
-            n_particles=state.persistent_weights.shape[1],
+            n_particles=state.num_particles,
         )
 
         return step(

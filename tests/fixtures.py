@@ -315,6 +315,51 @@ def assert_funnel_draws_stay_exact(algorithm, rng_key, num_steps):
     assert float(jnp.mean(acceptance_rate)) > 0.05
 
 
+def random_walk_step(rng_key, state, logdensity_fn, scale):
+    """Gaussian random walk: a cheap mutation kernel for tests of SMC itself.
+
+    Pair it with ``blackjax.additive_step_random_walk.init``.
+    """
+    return blackjax.additive_step_random_walk.build_kernel()(
+        rng_key,
+        state,
+        logdensity_fn,
+        lambda key, position: scale * jax.random.normal(key, position.shape),
+    )
+
+
+def run_smc_schedule(step, rng_key, initial_state, schedule):
+    """Run ``step(rng_key, state, tempering_param)`` over a fixed schedule."""
+
+    def body(state, inputs):
+        i, tempering_param = inputs
+        state, _ = step(jax.random.fold_in(rng_key, i), state, tempering_param)
+        return state, None
+
+    schedule = jnp.asarray(schedule)
+    inputs = (jnp.arange(len(schedule)), schedule)
+    return jax.lax.scan(body, initial_state, inputs)[0]
+
+
+def run_adaptive_smc(step, rng_key, initial_state):
+    """Run ``step(rng_key, state)`` until the tempering parameter reaches 1.
+
+    Accepts a tempered SMC state, or one wrapped with a parameter override.
+    Returns the final state and the accumulated log evidence.
+    """
+
+    def cond(carry):
+        _, state, _ = carry
+        return getattr(state, "sampler_state", state).tempering_param < 1
+
+    def body(carry):
+        i, state, log_evidence = carry
+        state, info = step(jax.random.fold_in(rng_key, i), state)
+        return i + 1, state, log_evidence + info.log_likelihood_increment
+
+    return jax.lax.while_loop(cond, body, (0, initial_state, 0.0))[1:]
+
+
 MCMC_DIM = 2
 
 # Top-level MCMC algorithms that ``make_mcmc_algorithm`` can build.

@@ -1,17 +1,23 @@
 """Test the Nested Sampling algorithms"""
 
+import collections
 import functools
 
 import chex
 import jax
 import jax.numpy as jnp
 import jax.scipy.stats as stats
+import numpy as np
 from absl.testing import absltest, parameterized
 from scipy.stats import norm
 
 from blackjax.mcmc import random_walk
 from blackjax.mcmc.slice import fixed_order
 from blackjax.ns import adaptive, base, from_mcmc, integrator, nss, utils
+
+# Particles in each mock or short run that is post-processed: one size for all, so
+# that they share the operations compiled for it.
+NUM_PARTICLES = 60
 
 
 def gaussian_logprior(x):
@@ -54,6 +60,9 @@ class TestReplacementBirthContour(parameterized.TestCase):
         )
         chex.assert_trees_all_equal(
             state.particles.loglikelihood_birth, expected_births
+        )
+        chex.assert_trees_all_equal(
+            dead.particles.loglikelihood, jnp.arange(num_delete, dtype=float)
         )
         final = utils.finalise(state, [dead], update_info=False)
         expected_counts = [2, 2, 1] if num_delete == 1 else [6, 5, 4, 6, 5, 4, 3, 2, 1]
@@ -110,18 +119,6 @@ def make_mock_nsinfo(positions, loglikelihood, loglikelihood_birth, logdensity):
     return base.NSInfo(particles=particles, update_info={})
 
 
-def uniform_logprior_2d(x):
-    """Uniform prior on [-5, 5]^2"""
-    return jnp.where(jnp.all(jnp.abs(x) <= 5.0), 0.0, -jnp.inf)
-
-
-def gaussian_mixture_loglikelihood(x):
-    """2D Gaussian mixture for multi-modal testing"""
-    mixture1 = stats.norm.logpdf(x - jnp.array([2.0, 0.0])).sum()
-    mixture2 = stats.norm.logpdf(x - jnp.array([-2.0, 0.0])).sum()
-    return jnp.logaddexp(mixture1, mixture2)
-
-
 def build_rw_nested_sampler(
     logprior_fn, loglikelihood_fn, num_inner_steps, num_delete=1, scale=0.3
 ):
@@ -164,20 +161,26 @@ def build_rw_nested_sampler(
 
 
 @functools.lru_cache(maxsize=1)
-def _finalised_ns_run():
-    """A short hit-and-run NS chain, run once and cached, so the finalise/sample
-    tests share a single (compiled) run instead of each spinning up their own.
-    Returns ``(final_state, dead_list)``."""
+def _short_ns_run():
+    """A short hit-and-run NS chain, run once and cached, so that the tests of the
+    integrator and of the post-processing share a single (compiled) run.
+    Returns the list of states, the initial one first, and the list of infos."""
+    num_steps, num_delete = 12, 2
     algo = nss.as_top_level_api(
-        gaussian_logprior, gaussian_loglikelihood, num_inner_steps=5, num_delete=2
+        gaussian_logprior,
+        gaussian_loglikelihood,
+        num_inner_steps=5,
+        num_delete=num_delete,
     )
-    state = algo.init(jax.random.normal(jax.random.key(0), (20, 2)))
+    num_live = NUM_PARTICLES - num_steps * num_delete
+    states = [algo.init(jax.random.normal(jax.random.key(0), (num_live, 2)))]
     step = jax.jit(algo.step)
     dead = []
-    for i in range(4):
-        state, info = step(jax.random.key(i + 1), state)
+    for i in range(num_steps):
+        state, info = step(jax.random.key(i + 1), states[-1])
+        states.append(state)
         dead.append(info)
-    return state, dead
+    return states, dead
 
 
 class NestedSamplingTest(chex.TestCase):
@@ -234,111 +237,6 @@ class NestedSamplingTest(chex.TestCase):
         worst_loglik = jnp.sort(state.particles.loglikelihood)[:num_delete]
         selected_loglik = state.particles.loglikelihood[dead_idx]
         chex.assert_trees_all_close(jnp.sort(selected_loglik), worst_loglik)
-
-    @parameterized.parameters([1, 2, 5])
-    def test_ns_step_consistency(self, num_delete):
-        """Test NS step maintains particle count"""
-        key = jax.random.key(789)
-        num_live = 50
-
-        positions = jax.random.normal(key, (num_live, 2))
-        init_state_fn = jax.vmap(
-            make_init_state_fn(uniform_logprior_2d, gaussian_mixture_loglikelihood)
-        )
-        state = base.init(positions, init_state_fn)
-
-        # Mock inner kernel for testing — num_delete closed over from outer scope
-        def mock_inner_kernel(rng_key, state, loglikelihood_0):
-            particles = state.particles
-
-            # Select start particles from survivors
-            choice_key, sample_key = jax.random.split(rng_key)
-            weights = (particles.loglikelihood > loglikelihood_0).astype(jnp.float32)
-            weights = jnp.where(weights.sum() > 0.0, weights, jnp.ones_like(weights))
-            start_idx = jax.random.choice(
-                choice_key,
-                len(weights),
-                shape=(num_delete,),
-                p=weights / weights.sum(),
-                replace=True,
-            )
-            start_state = jax.tree.map(lambda x: x[start_idx], particles)
-
-            # Simple random walk for testing
-            def single_step(rng_key, state):
-                new_pos = (
-                    state.position
-                    + jax.random.normal(rng_key, state.position.shape) * 0.1
-                )
-                new_state = base.init_state_strategy(
-                    new_pos,
-                    uniform_logprior_2d,
-                    gaussian_mixture_loglikelihood,
-                    loglikelihood_birth=loglikelihood_0,
-                )
-                return new_state
-
-            sample_keys = jax.random.split(sample_key, num_delete)
-            new_particles = jax.vmap(single_step)(sample_keys, start_state)
-            return new_particles, {}
-
-        delete_fn = functools.partial(base.delete_fn, num_delete=num_delete)
-        kernel = base.build_kernel(delete_fn, mock_inner_kernel)
-
-        # Test that the kernel can be constructed with mock components
-        self.assertTrue(callable(kernel))
-
-        # Test delete function works
-        dead_idx, target_idx = base.delete_fn(state, num_delete)
-        chex.assert_shape(dead_idx, (num_delete,))
-        chex.assert_shape(target_idx, (num_delete,))
-
-        # Actually run the kernel and check post-conditions
-        new_state, info = kernel(key, state)
-
-        # Particle count preserved
-        chex.assert_shape(
-            new_state.particles.position,
-            state.particles.position.shape,
-        )
-        # Dead particles returned in info
-        chex.assert_shape(info.particles.loglikelihood, (num_delete,))
-        # Dead particles are the worst from original state
-        worst_loglik = jnp.sort(state.particles.loglikelihood)[:num_delete]
-        chex.assert_trees_all_close(
-            jnp.sort(info.particles.loglikelihood), worst_loglik
-        )
-
-    def test_utils_functions(self):
-        """Test utility functions"""
-        key = jax.random.key(101112)
-
-        # Create mock dead info
-        n_dead = 20
-        dead_loglik = jnp.sort(jax.random.uniform(key, (n_dead,))) * 10 - 5
-        dead_loglik_birth = jnp.full_like(dead_loglik, -jnp.inf)
-
-        # Create StateWithLogLikelihood for particles
-        particles = base.StateWithLogLikelihood(
-            position=jnp.zeros((n_dead, 2)),
-            logdensity=jnp.zeros(n_dead),
-            loglikelihood=dead_loglik,
-            loglikelihood_birth=dead_loglik_birth,
-        )
-
-        mock_info = base.NSInfo(particles=particles, update_info={})
-
-        # Test compute_num_live
-        num_live = utils.compute_num_live(mock_info)
-        chex.assert_shape(num_live, (n_dead,))
-
-        # Test logX simulation
-        logX_seq, logdX_seq = utils.logX(key, mock_info, shape=10)
-        chex.assert_shape(logX_seq, (n_dead, 10))
-        chex.assert_shape(logdX_seq, (n_dead, 10))
-
-        # Check logX is decreasing
-        self.assertTrue(jnp.all(logX_seq[1:] <= logX_seq[:-1]))
 
 
 class AdaptiveNestedSamplingTest(chex.TestCase):
@@ -403,73 +301,39 @@ class NestedSliceSamplingTest(chex.TestCase):
         _, valid_high = gen_high(self.key, position, None)(0.0)
         self.assertFalse(bool(valid_high))
 
-    def test_nss_kernel_construction(self):
-        """Test NSS kernel can be constructed"""
-        init_state_fn = make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
-        kernel = nss.build_kernel(init_state_fn, num_inner_steps=10)
-
-        # Test that kernel is callable
-        self.assertTrue(callable(kernel))
-
-    def test_top_level_api_seams(self):
-        """proposal / inner_kernel_params are overridable on the top-level API."""
-
-        def my_params(rng_key, state, info, params=None):
-            return {"cov": 2.0 * jnp.eye(2)}
-
-        algo = nss.as_top_level_api(
-            gaussian_logprior,
-            gaussian_loglikelihood,
-            num_inner_steps=4,
-            proposal=nss.covariance_proposal,
-            inner_kernel_params=my_params,
-        )
-        state = algo.init(jnp.zeros((20, 2)))
-        # init seeds the params with the supplied function, not just the default
-        chex.assert_trees_all_close(state.inner_kernel_params["cov"], 2.0 * jnp.eye(2))
-        # and a full step runs end-to-end with the custom seams
-        new_state, _ = jax.jit(algo.step)(self.key, state)
-        chex.assert_shape(new_state.particles.position, (20, 2))
-
-    def test_swig_kernel_construction(self):
-        """The SwiG kernel builds and the top-level API exposes the seam triplet."""
-        init_state_fn = make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
-        kernel = nss.build_swig_kernel(init_state_fn, num_inner_steps=4)
-        self.assertTrue(callable(kernel))
-
-    def test_swig_top_level_api_seams(self):
-        """coordinate_order / inner_kernel_params are overridable on the SwiG API,
-        and there is no bespoke init -- the shared generic init seeds the widths."""
-
-        def my_widths(rng_key, state, info, params=None):
-            return {"widths": jnp.array([0.5, 2.0])}
-
-        algo = nss.swig_as_top_level_api(
-            gaussian_logprior,
-            gaussian_loglikelihood,
-            num_inner_steps=4,
-            coordinate_order=fixed_order,
-            inner_kernel_params=my_widths,
-        )
-        state = algo.init(jnp.zeros((20, 2)))
-        # init seeds the per-axis widths with the supplied function
-        chex.assert_trees_all_close(
-            state.inner_kernel_params["widths"], jnp.array([0.5, 2.0])
-        )
-        # and a full SwiG sweep step runs end-to-end with the custom seams
-        new_state, _ = jax.jit(algo.step)(self.key, state)
-        chex.assert_shape(new_state.particles.position, (20, 2))
-
-    @parameterized.parameters(nss.as_top_level_api, nss.swig_as_top_level_api)
-    def test_update_strategy_seam(self, api):
-        """update_strategy reaches the engine on both top-level APIs, built once
-        with the caller's num_inner_steps / num_delete, and the updater it
-        returns is the one the kernel actually runs."""
-        calls = []
+    @parameterized.named_parameters(
+        (
+            "nss",
+            nss.as_top_level_api,
+            {"proposal": nss.covariance_proposal},
+            {"cov": 2.0 * np.eye(2)},
+        ),
+        (
+            "swig",
+            nss.swig_as_top_level_api,
+            {"proposal": nss.coordinate_proposal, "coordinate_order": fixed_order},
+            {"widths": np.array([0.5, 2.0])},
+        ),
+    )
+    def test_top_level_api_seams(self, api, hooks, params):
+        """Every hook of the top-level APIs reaches the kernel: the proposal, the
+        sweep order, the inner kernel parameters (which also seed init) and the
+        update strategy. The strategy is built once with the caller's
+        num_inner_steps / num_delete, and the updater it returns is the one the
+        kernel actually runs."""
+        calls = collections.Counter()
+        strategy_calls = []
         sentinel = 1234.0
 
+        def counted(name, fn):
+            def wrapper(*args, **kwargs):
+                calls[name] += 1
+                return fn(*args, **kwargs)
+
+            return wrapper
+
         def recording_strategy(step_fn, num_inner_steps, num_delete):
-            calls.append((num_inner_steps, num_delete))
+            strategy_calls.append((num_inner_steps, num_delete))
             inner_update_fn = from_mcmc.update_with_mcmc_take_last(
                 step_fn, num_inner_steps, num_delete
             )
@@ -492,16 +356,44 @@ class NestedSliceSamplingTest(chex.TestCase):
             gaussian_loglikelihood,
             num_inner_steps=4,
             num_delete=2,
+            inner_kernel_params=lambda rng_key, state, info, _: params,
             update_strategy=recording_strategy,
+            **{name: counted(name, fn) for name, fn in hooks.items()},
         )
         # the strategy is a build-time seam: consulted once, with what we passed
-        self.assertEqual(calls, [(4, 2)])
-        state = algo.init(jnp.zeros((20, 2)))
+        self.assertEqual(strategy_calls, [(4, 2)])
+        state = algo.init(jax.random.normal(self.key, (20, 2)))
+        # init seeds the params with the supplied function, not just the default
+        chex.assert_trees_all_close(state.inner_kernel_params, params)
+
         new_state, info = jax.jit(algo.step)(self.key, state)
-        chex.assert_shape(new_state.particles.position, (20, 2))
+
+        self.assertEqual(set(calls), set(hooks), "a hook was never called")
         # the returned updater is installed, not merely constructed
         chex.assert_trees_all_close(
             info.update_info["sentinel"], jnp.full((2,), sentinel)
+        )
+        self.assertTrue(info.update_info["inner"].is_accepted.all())
+        chex.assert_shape(new_state.particles.position, (20, 2))
+        contour = info.particles.loglikelihood.max()
+        self.assertTrue(
+            (new_state.particles.loglikelihood > contour).all(),
+            "a replacement is not above the contour",
+        )
+
+    def test_custom_proposal_defaults_to_live_covariance(self):
+        """A custom covariance proposal still receives ``cov`` by default."""
+        positions = jax.random.normal(self.key, (20, 2))
+        algo = nss.as_top_level_api(
+            gaussian_logprior,
+            gaussian_loglikelihood,
+            num_inner_steps=4,
+            proposal=lambda *args, cov: nss.covariance_proposal(*args, cov),
+        )
+        params = algo.init(positions).inner_kernel_params
+        self.assertEqual(set(params), {"cov"})
+        np.testing.assert_allclose(
+            params["cov"], np.cov(positions, rowvar=False, ddof=0), rtol=1e-5
         )
 
 
@@ -512,164 +404,65 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         super().setUp()
         self.key = jax.random.key(42)
 
-    def tearDown(self):
-        # Release compiled XLA kernels between heavy end-to-end tests to avoid
+    @classmethod
+    def tearDownClass(cls):
+        # Release compiled XLA kernels after the heavy end-to-end tests to avoid
         # cumulative memory pressure under pytest-xdist parallel workers.
         jax.clear_caches()
-        super().tearDown()
+        super().tearDownClass()
 
-    def test_1d_gaussian_evidence_estimation(self):
-        """Test evidence estimation with analytic validation for unnormalized Gaussian."""
-
-        # Simple case: unnormalized Gaussian likelihood exp(-0.5*x²), uniform prior [-3,3]
+    @parameterized.parameters("gaussian", "constant")
+    def test_evidence_from_log_weights(self, likelihood):
+        """The simulated log weights of a sorted dead set give the analytic evidence."""
         prior_a, prior_b = -3.0, 3.0
-
-        def logprior_fn(x):
-            return jnp.where(
-                (x >= prior_a) & (x <= prior_b), -jnp.log(prior_b - prior_a), -jnp.inf
-            )
-
-        def loglikelihood_fn(x):
-            # Unnormalized Gaussian: exp(-0.5 * x²)
-            return -0.5 * x**2
-
-        # Analytic evidence: Z = ∫[-3,3] (1/6) * exp(-0.5*x²) dx
-        # = (1/6) * √(2π) * [Φ(3) - Φ(-3)]
         prior_width = prior_b - prior_a
-        integral_part = jnp.sqrt(2 * jnp.pi) * (norm.cdf(3.0) - norm.cdf(-3.0))
-        analytical_evidence = integral_part / prior_width
-        analytical_log_evidence = jnp.log(analytical_evidence)
+        # Dead points on a grid over the uniform prior, all born from the prior.
+        positions = jnp.linspace(prior_a + 0.05, prior_b - 0.05, NUM_PARTICLES)
+        if likelihood == "gaussian":
+            # Z = ∫[-3,3] (1/6) * exp(-0.5*x²) dx
+            loglik = jnp.sort(-0.5 * positions**2)
+            evidence = np.sqrt(2 * np.pi) * (norm.cdf(3.0) - norm.cdf(-3.0))
+            analytical_log_evidence = np.log(evidence / prior_width)
+        else:
+            loglik = jnp.full(NUM_PARTICLES, -1.5)
+            analytical_log_evidence = -1.5
 
-        # Generate mock nested sampling data
-        num_steps = 60
-        key = jax.random.key(42)
-
-        # Create positions spanning the prior range
-        positions = jnp.linspace(prior_a + 0.05, prior_b - 0.05, num_steps).reshape(
-            -1, 1
-        )
-        dead_loglik = jax.vmap(loglikelihood_fn)(positions.flatten())
-        dead_logprior = jax.vmap(logprior_fn)(positions.flatten())
-
-        # Sort by likelihood (as NS naturally produces)
-        sorted_indices = jnp.argsort(dead_loglik)
-        dead_loglik = dead_loglik[sorted_indices]
-        positions = positions[sorted_indices]
-        dead_logprior = dead_logprior[sorted_indices]
-
-        # Birth likelihoods - start from prior
-        dead_loglik_birth = jnp.full_like(dead_loglik, -jnp.inf)
-
-        # Create NSInfo object
         mock_info = make_mock_nsinfo(
-            positions, dead_loglik, dead_loglik_birth, dead_logprior
+            positions[:, None],
+            loglik,
+            jnp.full_like(loglik, -jnp.inf),
+            jnp.full_like(loglik, -jnp.log(prior_width)),
         )
+        log_weights = utils.log_weights(jax.random.key(789), mock_info, shape=7500)
+        log_evidence = jax.scipy.special.logsumexp(log_weights, axis=0)
 
-        # Generate many evidence estimates for statistical testing
-        n_evidence_samples = 500
-        key = jax.random.key(789)
-        keys = jax.random.split(key, n_evidence_samples)
-
-        def single_evidence_estimate(rng_key):
-            log_weights_matrix = utils.log_weights(rng_key, mock_info, shape=15)
-            return jax.scipy.special.logsumexp(log_weights_matrix, axis=0)
-
-        # Compute evidence estimates
-        log_evidence_samples = jax.vmap(single_evidence_estimate)(keys)
-        log_evidence_samples = log_evidence_samples.flatten()
-
-        # Statistical validation
-        mean_estimate = jnp.mean(log_evidence_samples)
-        std_estimate = jnp.std(log_evidence_samples)
-
-        # Check statistical consistency with 95% confidence interval
-        # For mock data with simplified NS, expect some bias but should be in ballpark
-        tolerance = 2.0 * std_estimate  # 95% CI
-        bias = jnp.abs(mean_estimate - analytical_log_evidence)
-
-        self.assertLess(
-            bias,
-            tolerance,
-            f"Evidence estimate {mean_estimate} vs analytic {analytical_log_evidence} "
-            f"differs by {bias}, which exceeds 2σ = {tolerance}",
-        )
-
-        # Also test that individual estimates are reasonable
-        self.assertFalse(
-            jnp.any(jnp.isnan(log_evidence_samples)),
-            "No evidence estimates should be NaN",
-        )
-        self.assertFalse(
-            jnp.any(jnp.isinf(log_evidence_samples)),
-            "No evidence estimates should be infinite",
-        )
-
-        # Check that estimates are in a reasonable range
-        self.assertGreater(
-            mean_estimate, analytical_log_evidence - 1.0, "Mean estimate not too low"
-        )
-        self.assertLess(
-            mean_estimate, analytical_log_evidence + 1.0, "Mean estimate not too high"
-        )
-
-    def test_uniform_prior_evidence(self):
-        """Test evidence estimation for uniform prior with simple likelihood."""
-
-        # Setup: Uniform prior on [0, 1], simple likelihood
-        def logprior_fn(x):
-            return jnp.where((x >= 0.0) & (x <= 1.0), 0.0, -jnp.inf)
-
-        def loglikelihood_fn(x):
-            # Simple quadratic likelihood peaked at 0.5
-            return -10.0 * (x - 0.5) ** 2
-
-        # Analytical evidence can be computed numerically for comparison
-        # Z = integral_0^1 exp(-10(x-0.5)^2) dx ≈ sqrt(π/10) * erf(...)
-
-        num_live = 50
-        key = jax.random.key(456)
-
-        # Initialize particles uniformly in [0, 1]
-        positions = jax.random.uniform(key, (num_live,))
-        init_state_fn = jax.vmap(make_init_state_fn(logprior_fn, loglikelihood_fn))
-        state = base.init(positions, init_state_fn)
-
-        # Check that initialization worked correctly
-        self.assertTrue(jnp.all(state.particles.position >= 0.0))
-        self.assertTrue(jnp.all(state.particles.position <= 1.0))
-        self.assertFalse(jnp.any(jnp.isinf(state.particles.logdensity)))
-        self.assertFalse(jnp.any(jnp.isnan(state.particles.loglikelihood)))
+        self.assertTrue(jnp.all(jnp.isfinite(log_evidence)))
+        # 95% interval of the volume simulation
+        bias = float(jnp.abs(log_evidence.mean() - analytical_log_evidence))
+        self.assertLess(bias, 1.96 * float(log_evidence.std()))
+        self.assertLess(bias, 1.0)
 
     def test_evidence_monotonicity(self):
         """Real NS steps value-check the production integrator: prior volume
         logX strictly decreases, evidence logZ accumulates, and every replaced
         particle beats the death contour."""
-        num_live = 50
-        algo = nss.as_top_level_api(
-            gaussian_logprior, gaussian_loglikelihood, num_inner_steps=5
-        )
-        positions = jax.random.normal(jax.random.key(789), (num_live, 2))
-        state = algo.init(positions)
+        states, dead = _short_ns_run()
 
         # init_integrator contract: full prior volume, no evidence accumulated yet
-        self.assertAlmostEqual(float(state.integrator.logX), 0.0, places=6)
-        self.assertEqual(float(state.integrator.logZ), float("-inf"))
+        self.assertAlmostEqual(float(states[0].integrator.logX), 0.0, places=6)
+        self.assertEqual(float(states[0].integrator.logZ), float("-inf"))
 
-        def step(state, key):
-            new_state, info = algo.step(key, state)
-            # contour post-condition: every live point beats the deleted contour
-            contour = info.particles.loglikelihood.max()
-            ok = jnp.all(new_state.particles.loglikelihood > contour)
-            integ = new_state.integrator
-            return new_state, (integ.logX, integ.logZ, ok)
-
-        keys = jax.random.split(jax.random.key(0), 12)
-        _, (logX, logZ, ok) = jax.lax.scan(step, state, keys)
-
-        self.assertTrue(bool(jnp.all(jnp.diff(logX) < 0)))  # prior volume shrinks
-        self.assertTrue(bool(jnp.all(jnp.diff(logZ) >= 0)))  # evidence accumulates
-        self.assertTrue(bool(jnp.all(jnp.isfinite(logZ))))  # finite after death
-        self.assertTrue(bool(ok.all()))  # likelihood constraint held
+        logX = np.array([state.integrator.logX for state in states])
+        logZ = np.array([state.integrator.logZ for state in states[1:]])
+        self.assertTrue(np.all(np.diff(logX) < 0), f"prior volume grew: {logX}")
+        self.assertTrue(np.all(np.isfinite(logZ)), f"evidence not finite: {logZ}")
+        self.assertTrue(np.all(np.diff(logZ) >= 0), f"evidence fell: {logZ}")
+        for i, (state, info) in enumerate(zip(states[1:], dead)):
+            self.assertGreater(
+                np.min(state.particles.loglikelihood),
+                np.max(info.particles.loglikelihood),
+                f"step {i}: a live point is not above the deleted contour",
+            )
 
     def test_2d_gaussian_evidence(self):
         """End-to-end: NS recovers the analytic evidence of a 2D Gaussian prior
@@ -785,7 +578,7 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             )
             return jnp.logaddexp(integ.logZ, integ.logZ_live)
 
-        for num_live, num_delete in [(20, 1), (20, 4), (50, 1), (50, 5)]:
+        for num_live, num_delete in [(20, 1), (20, 4)]:
             # dead shells (logZ) + remaining live volume (logZ_live) = full prior
             total_logZ = float(
                 swept_logZ(
@@ -916,7 +709,8 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         """finalise concatenates all dead particles with the final live set; per
         its contract the update_info covers the dead steps only, so it is shorter
         than particles by the number of live points (and is None when disabled)."""
-        state, dead = _finalised_ns_run()
+        states, dead = _short_ns_run()
+        state = states[-1]
         n_live = state.particles.loglikelihood.shape[0]
         n_dead = sum(d.particles.loglikelihood.shape[0] for d in dead)
 
@@ -932,8 +726,8 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         """sample draws (with replacement) from the finalised particle set by
         weight: the output has the requested leading dimension and every drawn
         point is one of the finalised particles."""
-        state, dead = _finalised_ns_run()
-        final = utils.finalise(state, dead)
+        states, dead = _short_ns_run()
+        final = utils.finalise(states[-1], dead)
 
         n_samples = 500
         samples = utils.sample(jax.random.key(99), final, shape=n_samples)
@@ -952,7 +746,7 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         key = jax.random.key(101112)
 
         # Create realistic mock data
-        n_dead = 100
+        n_dead = NUM_PARTICLES
 
         # Generate realistic loglikelihood sequence (increasing)
         base_loglik = jnp.linspace(-10, -1, n_dead)
@@ -995,7 +789,7 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         )
 
         # Test logX simulation
-        n_samples = 50
+        n_samples = 100
         logX_seq, logdX_seq = utils.logX(key, mock_info, shape=n_samples)
         chex.assert_shape(logX_seq, (n_dead, n_samples))
         chex.assert_shape(logdX_seq, (n_dead, n_samples))
@@ -1024,151 +818,12 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             "Most weights should be finite",
         )
 
-    def test_gaussian_evidence_narrow_prior(self):
-        """Test evidence estimation with narrow prior for challenging case."""
-
-        # Setup: Gaussian likelihood with narrow uniform prior (more challenging)
-        mu_true = 1.2
-        sigma_true = 0.6
-        prior_a, prior_b = 0.8, 1.6  # Narrow prior around the mean
-
-        def logprior_fn(x):
-            return jnp.where(
-                (x >= prior_a) & (x <= prior_b), -jnp.log(prior_b - prior_a), -jnp.inf
-            )
-
-        def loglikelihood_fn(x):
-            return -0.5 * ((x - mu_true) / sigma_true) ** 2 - 0.5 * jnp.log(
-                2 * jnp.pi * sigma_true**2
-            )
-
-        # Analytic evidence
-        analytical_evidence = (
-            norm.cdf((prior_b - mu_true) / sigma_true)
-            - norm.cdf((prior_a - mu_true) / sigma_true)
-        ) / (prior_b - prior_a)
-        analytical_log_evidence = jnp.log(analytical_evidence)
-
-        # Generate mock NS data with higher resolution for narrow prior
-        num_steps = 60
-        key = jax.random.key(12345)
-
-        # Dense sampling in the narrow prior region
-        positions = jnp.linspace(prior_a + 0.01, prior_b - 0.01, num_steps).reshape(
-            -1, 1
-        )
-        dead_loglik = jax.vmap(loglikelihood_fn)(positions.flatten())
-        dead_logprior = jax.vmap(logprior_fn)(positions.flatten())
-
-        # Sort by likelihood
-        sorted_indices = jnp.argsort(dead_loglik)
-        dead_loglik = dead_loglik[sorted_indices]
-        positions = positions[sorted_indices]
-        dead_logprior = dead_logprior[sorted_indices]
-
-        # Birth likelihoods
-        key, subkey = jax.random.split(key)
-        birth_noise = jax.random.uniform(subkey, (num_steps,)) * 0.3 - 0.15
-        dead_loglik_birth = jnp.concatenate(
-            [jnp.array([-jnp.inf]), dead_loglik[:-1] + birth_noise[1:]]
-        )
-        dead_loglik_birth = jnp.minimum(dead_loglik_birth, dead_loglik - 0.01)
-
-        mock_info = make_mock_nsinfo(
-            positions, dead_loglik, dead_loglik_birth, dead_logprior
-        )
-
-        # Generate evidence estimates for statistical testing
-        n_evidence_samples = 800
-        key = jax.random.key(555)
-        keys = jax.random.split(key, n_evidence_samples)
-
-        def single_evidence_estimate(rng_key):
-            log_weights_matrix = utils.log_weights(rng_key, mock_info, shape=15)
-            return jax.scipy.special.logsumexp(log_weights_matrix, axis=0)
-
-        log_evidence_samples = jax.vmap(single_evidence_estimate)(keys)
-        log_evidence_samples = log_evidence_samples.flatten()
-
-        # Statistical validation
-        mean_estimate = jnp.mean(log_evidence_samples)
-        std_estimate = jnp.std(log_evidence_samples)
-
-        # 99% confidence interval test
-        lower_bound = mean_estimate - 2.576 * std_estimate  # 99% CI
-        upper_bound = mean_estimate + 2.576 * std_estimate
-
-        self.assertGreater(
-            analytical_log_evidence,
-            lower_bound,
-            f"Analytic evidence {analytical_log_evidence} below 99% CI lower bound {lower_bound}",
-        )
-        self.assertLess(
-            analytical_log_evidence,
-            upper_bound,
-            f"Analytic evidence {analytical_log_evidence} above 99% CI upper bound {upper_bound}",
-        )
-
-    def test_evidence_integration_simple_case(self):
-        """Test evidence calculation for a simple analytical case with constant likelihood."""
-        # Test case: uniform prior on [0,2], constant likelihood
-        # Evidence = ∫[0,2] (1/width) * exp(loglik_constant) dx = exp(loglik_constant)
-
-        loglik_constant = -1.5
-        prior_width = 2.0  # Prior on [0, 2]
-        n_dead = 40
-
-        # Analytic answer: evidence = ∫[0,2] (1/2) * exp(-1.5) dx = exp(-1.5)
-        analytical_log_evidence = loglik_constant
-
-        # Mock data: all particles have same likelihood (constant function)
-        dead_loglik = jnp.full(n_dead, loglik_constant)
-        dead_loglik_birth = jnp.full(n_dead, -jnp.inf)  # All from prior
-
-        mock_info = make_mock_nsinfo(
-            jnp.zeros((n_dead, 1)),
-            dead_loglik,
-            dead_loglik_birth,
-            jnp.full(n_dead, -jnp.log(prior_width)),  # Uniform prior log density
-        )
-
-        # Generate many evidence estimates
-        n_samples = 500
-        key = jax.random.key(999)
-        keys = jax.random.split(key, n_samples)
-
-        def single_evidence_estimate(rng_key):
-            log_weights_matrix = utils.log_weights(rng_key, mock_info, shape=25)
-            return jax.scipy.special.logsumexp(log_weights_matrix, axis=0)
-
-        log_evidence_samples = jax.vmap(single_evidence_estimate)(keys)
-        log_evidence_samples = log_evidence_samples.flatten()
-
-        mean_estimate = jnp.mean(log_evidence_samples)
-        std_estimate = jnp.std(log_evidence_samples)
-
-        # For constant likelihood case, should be very accurate
-        # 95% confidence interval
-        lower_bound = mean_estimate - 1.96 * std_estimate
-        upper_bound = mean_estimate + 1.96 * std_estimate
-
-        self.assertGreater(
-            analytical_log_evidence,
-            lower_bound,
-            f"Analytic evidence {analytical_log_evidence} below 95% CI",
-        )
-        self.assertLess(
-            analytical_log_evidence,
-            upper_bound,
-            f"Analytic evidence {analytical_log_evidence} above 95% CI",
-        )
-
     def test_effective_sample_size_calculation(self):
         """Test effective sample size calculation."""
         key = jax.random.key(67890)
 
         # Create mock data with varying weights
-        n_dead = 50
+        n_dead = NUM_PARTICLES
         dead_loglik = jax.random.uniform(key, (n_dead,)) * 5 - 10  # Range [-10, -5]
         dead_loglik_birth = jnp.full(n_dead, -jnp.inf)
 

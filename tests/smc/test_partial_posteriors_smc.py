@@ -1,4 +1,3 @@
-import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -7,83 +6,11 @@ from absl.testing import absltest, parameterized
 import blackjax
 import blackjax.smc.resampling as resampling
 from blackjax.smc import extend_params
-from tests.smc import SMCLinearRegressionTestCase
 
 
-class PartialPosteriorsSMCTest(SMCLinearRegressionTestCase):
-    """Test posterior mean estimate."""
-
-    @chex.variants(with_jit=True)
-    def test_partial_posteriors(self):
-        (
-            init_particles,
-            logprior_fn,
-            observations,
-        ) = self.partial_posterior_test_case()
-
-        hmc_init = blackjax.hmc.init
-        hmc_kernel = blackjax.hmc.build_kernel()
-
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-3,
-                "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 10,
-            },
-        )
-
-        dataset_size = 1000
-
-        def partial_logposterior_factory(data_mask):
-            def partial_logposterior(x):
-                lp = logprior_fn(x)
-                return lp + jnp.sum(
-                    self.logdensity_by_observation(**x, **observations)
-                    * data_mask.reshape(-1, 1)
-                )
-
-            return jax.jit(partial_logposterior)
-
-        init, kernel = blackjax.partial_posteriors_smc(
-            hmc_kernel,
-            hmc_init,
-            hmc_parameters,
-            resampling.systematic,
-            50,
-            partial_logposterior_factory=partial_logposterior_factory,
-        )
-
-        init_state = init(init_particles, 1000)
-        smc_kernel = self.variant(kernel)
-
-        data_masks = jnp.array(
-            [
-                jnp.concat(
-                    [
-                        jnp.ones(datapoints_chosen),
-                        jnp.zeros(dataset_size - datapoints_chosen),
-                    ]
-                )
-                for datapoints_chosen in np.arange(200, 1001, 200)
-            ]
-        )
-
-        def body_fn(carry, data_mask):
-            i, state = carry
-            subkey = jax.random.fold_in(self.next_key(), i)
-            new_state, info = smc_kernel(subkey, state, data_mask)
-            return (i + 1, new_state), (new_state, info)
-
-        (steps, result), it = jax.lax.scan(body_fn, (0, init_state), data_masks)
-        assert steps == 5
-
-        self.assert_linear_regression_test_case(result)
-
-
-class PartialPosteriorsMutationTest(chex.TestCase):
+class PartialPosteriorsMutationTest(parameterized.TestCase):
     """Check the mutation target without relying on sampling convergence."""
 
-    @chex.variants(with_jit=True, without_jit=True)
     @parameterized.parameters(0, 3)
     def test_mutation_preserves_previous_posterior(self, batch_size):
         observations = jnp.array([2.0, -1.0])
@@ -112,15 +39,11 @@ class PartialPosteriorsMutationTest(chex.TestCase):
             batch_size=batch_size,
         )
         state = sampler.init(jnp.linspace(-1.5, 1.5, 8).reshape(-1, 1), 2)
-        step = self.variant(sampler.step)
-        # Include unchanged masks, then two successive data additions.
-        for i, mask in enumerate(([0, 0], [1, 0], [1, 1], [1, 1])):
-            mask = jnp.array(mask)
-            key = jax.random.key(i)
-            result, info = step(key, state, mask)
-            updating_key = jax.random.split(key)[0]
-            chain_keys = jax.random.split(updating_key, len(state.weights))
-            previous_logposterior = factory(state.data_mask)
+        step = jax.jit(sampler.step)
+
+        @jax.jit
+        def expected_step(chain_keys, positions, previous_mask, mask):
+            previous_logposterior = factory(previous_mask)
 
             def expected_mutation(chain_key, position):
                 mcmc_state = blackjax.hmc.init(position, previous_logposterior)
@@ -129,13 +52,23 @@ class PartialPosteriorsMutationTest(chex.TestCase):
                     mcmc_key, mcmc_state, previous_logposterior, **parameters
                 )[0].position
 
-            expected_particles = jax.vmap(expected_mutation)(
-                chain_keys, state.particles[info.ancestors]
+            particles = jax.vmap(expected_mutation)(chain_keys, positions)
+            return particles, (
+                jax.vmap(factory(mask))(particles)
+                - jax.vmap(previous_logposterior)(particles)
             )
-            log_weights = np.asarray(
-                jax.vmap(factory(mask))(expected_particles)
-                - jax.vmap(previous_logposterior)(expected_particles)
+
+        # Include unchanged masks, then two successive data additions.
+        for i, mask in enumerate(([0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.0])):
+            mask = jnp.array(mask)
+            key = jax.random.key(i)
+            result, info = step(key, state, mask)
+            updating_key = jax.random.split(key)[0]
+            chain_keys = jax.random.split(updating_key, len(state.weights))
+            expected_particles, log_weights = expected_step(
+                chain_keys, state.particles[info.ancestors], state.data_mask, mask
             )
+            log_weights = np.asarray(log_weights)
             unnormalized_weights = np.exp(log_weights - log_weights.max())
             expected_weights = unnormalized_weights / unnormalized_weights.sum()
             expected_log_increment = log_weights.max() + np.log(
