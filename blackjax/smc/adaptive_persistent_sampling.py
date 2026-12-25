@@ -96,8 +96,7 @@ def build_kernel(
     def calculate_lambda(state: persistent_sampling.PersistentSMCState) -> Array:
         """Calculate the next tempering parameter based on the target ESS."""
 
-        n_particles = state.persistent_weights.shape[1]
-        target_val = jnp.log(n_particles * target_ess)
+        target_val = jnp.log(state.num_particles * target_ess)
         max_delta = 1 - state.tempering_schedule[state.iteration]  # so that lambda <= 1
 
         def fun_to_solve(delta: Array) -> Array:
