@@ -208,10 +208,10 @@ def _sample(rng_key, mu, rho, num_samples):
     sigma = jax.tree.map(jnp.exp, rho)
     mu_flatten, unravel_fn = jax.flatten_util.ravel_pytree(mu)
     sigma_flat, _ = jax.flatten_util.ravel_pytree(sigma)
-    flatten_sample = (
-        jax.random.normal(rng_key, (num_samples,) + mu_flatten.shape) * sigma_flat
-        + mu_flatten
+    eps = jax.random.normal(
+        rng_key, (num_samples,) + mu_flatten.shape, mu_flatten.dtype
     )
+    flatten_sample = eps * sigma_flat + mu_flatten
     return jax.vmap(unravel_fn)(flatten_sample)
 
 

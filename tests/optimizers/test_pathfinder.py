@@ -34,6 +34,17 @@ class PathfinderTest(chex.TestCase):
         kl = (log_q - log_p).mean()
         self.assertAlmostEqual(kl, 0.0, delta=0.1)
 
+    def test_float32_position_stays_float32_under_x64(self):
+        pathfinder = blackjax.pathfinder(lambda x: -0.5 * jnp.sum(x**2))
+
+        def run():
+            state, _ = pathfinder.init(self.key, jnp.ones(2, jnp.float32), 5)
+            return state, pathfinder.sample(self.key, state, 5)
+
+        with jax.enable_x64():
+            for array in jax.tree.leaves(jax.eval_shape(run)):
+                self.assertEqual(array.dtype, jnp.float32)
+
     def test_bfgs_sample_logdet_finite_large_n(self):
         """Regression pin for the -inf logdet overflow (issue #1007).
 

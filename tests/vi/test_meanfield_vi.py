@@ -60,6 +60,18 @@ class MFVIUnitTest(BlackJAXTest):
         self.assertEqual(actual.shape, ())
         np.testing.assert_allclose(actual, expected, rtol=1e-5)
 
+    def test_float32_position_stays_float32_under_x64(self):
+        algo = blackjax.meanfield_vi(std_normal_logdensity, self.optimizer, 5)
+
+        def run():
+            key = jax.random.key(0)
+            state, _ = algo.step(key, algo.init(jnp.ones(3, jnp.float32)))
+            return state.mu, state.rho, algo.sample(key, state, 10)
+
+        with jax.enable_x64():
+            for array in jax.eval_shape(run):
+                self.assertEqual(array.dtype, jnp.float32)
+
     def test_renyi_objective_through_top_level_api(self):
         """MFVI works with RenyiAlpha(alpha=0.5) when STL is off."""
         algo = blackjax.meanfield_vi(

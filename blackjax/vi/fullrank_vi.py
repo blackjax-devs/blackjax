@@ -79,8 +79,9 @@ def init(
     covariance as the starting approximation.
     """
     mu = jax.tree.map(jnp.zeros_like, position)
-    dim = jax.flatten_util.ravel_pytree(mu)[0].shape[0]
-    chol_params = jnp.zeros(dim * (dim + 1) // 2)
+    mu_flatten, _ = jax.flatten_util.ravel_pytree(mu)
+    dim = mu_flatten.shape[0]
+    chol_params = jnp.zeros(dim * (dim + 1) // 2, mu_flatten.dtype)
     opt_state = optimizer.init((mu, chol_params))
     return FRVIState(mu, chol_params, opt_state)
 
@@ -253,7 +254,7 @@ def _unflatten_cholesky(chol_params, dim):
 
     """
 
-    tril = jnp.zeros((dim, dim))
+    tril = jnp.zeros((dim, dim), chol_params.dtype)
     tril = tril.at[jnp.tril_indices(dim, k=-1)].set(chol_params[dim:])
     # exp ensures positivity of diagonal during unconstrained optimization;
     # its gradient is well-behaved near zero unlike softplus.
@@ -285,7 +286,7 @@ def _sample(rng_key, mu, chol_params, num_samples):
     mu_flatten, unravel_fn = jax.flatten_util.ravel_pytree(mu)
     dim = mu_flatten.size
     chol_factor = _unflatten_cholesky(chol_params, dim)
-    eps = jax.random.normal(rng_key, (num_samples,) + (dim,))
+    eps = jax.random.normal(rng_key, (num_samples, dim), mu_flatten.dtype)
     flatten_sample = eps @ chol_factor.T + mu_flatten
     return jax.vmap(unravel_fn)(flatten_sample)
 

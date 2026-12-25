@@ -366,7 +366,7 @@ def lbfgs_inverse_hessian_factors(S, Z, alpha):
     """
     param_dims = S.shape[-1]
     StZ = S.T @ Z
-    R = jnp.triu(StZ) + jnp.eye(param_dims) * jnp.finfo(S.dtype).eps
+    R = jnp.triu(StZ) + jnp.eye(param_dims, dtype=S.dtype) * jnp.finfo(S.dtype).eps
 
     eta = jnp.diag(StZ)
 
@@ -376,7 +376,7 @@ def lbfgs_inverse_hessian_factors(S, Z, alpha):
     alphaZ = jnp.sqrt(alpha)[:, None] * Z
     block_dd = minvR.T @ (alphaZ.T @ alphaZ + jnp.diag(eta)) @ minvR
     gamma = jnp.block(
-        [[jnp.zeros((param_dims, param_dims)), minvR], [minvR.T, block_dd]]
+        [[jnp.zeros((param_dims, param_dims), S.dtype), minvR], [minvR.T, block_dd]]
     )
     return beta, gamma
 
@@ -401,9 +401,10 @@ def lbfgs_inverse_hessian_formula_2(alpha, beta, gamma):
     param_dims = alpha.shape[0]
     dsqrt_alpha = jnp.diag(jnp.sqrt(alpha))
     idsqrt_alpha = jnp.diag(1 / jnp.sqrt(alpha))
+    Id = jnp.eye(param_dims, dtype=alpha.dtype)
     return (
         dsqrt_alpha
-        @ (jnp.eye(param_dims) + idsqrt_alpha @ beta @ gamma @ beta.T @ idsqrt_alpha)
+        @ (Id + idsqrt_alpha @ beta @ gamma @ beta.T @ idsqrt_alpha)
         @ dsqrt_alpha
     )
 
@@ -421,13 +422,13 @@ def bfgs_sample(rng_key, num_samples, position, grad_position, alpha, beta, gamm
 
     Q, R = jnp.linalg.qr(beta / jnp.sqrt(alpha)[:, None], mode="reduced")
     param_dims = beta.shape[0]
-    Id = jnp.identity(R.shape[0])
+    Id = jnp.identity(R.shape[0], R.dtype)
     L = jnp.linalg.cholesky(Id + R @ gamma @ R.T)
 
     logdet = jnp.sum(jnp.log(alpha)) + 2.0 * jnp.sum(jnp.log(jnp.diag(L)))
     mu = position + alpha * grad_position + beta @ (gamma @ (beta.T @ grad_position))
 
-    u = jax.random.normal(rng_key, num_samples + (param_dims, 1))
+    u = jax.random.normal(rng_key, num_samples + (param_dims, 1), position.dtype)
     phi = mu[..., None] + jnp.sqrt(alpha)[:, None] * (Q @ (L - Id) @ (Q.T @ u) + u)
 
     logdensity = -0.5 * (
