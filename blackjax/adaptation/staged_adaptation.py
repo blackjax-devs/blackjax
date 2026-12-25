@@ -47,7 +47,12 @@ import jax.numpy as jnp
 
 import blackjax.mcmc as mcmc
 from blackjax.adaptation.base import AdaptationResults, return_all_adapt_info
-from blackjax.adaptation.metric_recipes import MetricCore, MetricRecipe, lookup_recipe
+from blackjax.adaptation.metric_recipes import (
+    MetricCore,
+    MetricRecipe,
+    lookup_recipe,
+    window_buffer_size,
+)
 from blackjax.adaptation.step_size import (
     DualAveragingAdaptationState,
     dual_averaging_adaptation,
@@ -676,9 +681,12 @@ def staged_adaptation(
              for production efficiency claims.  A multi-chain escalation
              trigger (planned for v2) is expected to make the decision robust.
         - **str** — a registry name (``"welford_diag"`` (default),
-          ``"welford_dense"``, ``"fisher_diag"``); looked up via
+          ``"welford_dense"``, ``"fisher_diag"``, ``"fisher_low_rank"``,
+          ``"sample_cov_low_rank"``); looked up via
           :func:`~blackjax.adaptation.metric_recipes.lookup_recipe` and built
           with ``imm_shrinkage_to_previous`` and ``initial_inverse_mass_matrix``.
+          The buffer of a low-rank recipe is sized by
+          :func:`~blackjax.adaptation.metric_recipes.window_buffer_size`.
         - :class:`~blackjax.adaptation.metric_recipes.MetricRecipe` — built
           with ``imm_shrinkage_to_previous`` and ``initial_inverse_mass_matrix``.
         - :class:`~blackjax.adaptation.metric_recipes.MetricCore` — used
@@ -864,6 +872,43 @@ def _build_staged_run(
             "staged_adaptation: telemetry_full_matrices=True requires "
             "metric_telemetry=True; there is no record to attach the matrices to."
         )
+    recipe = (
+        lookup_recipe(metric)
+        if isinstance(metric, str) and metric != "auto"
+        else metric
+    )
+    if isinstance(recipe, MetricRecipe) and recipe.representation == "low_rank":
+        build_core = partial(
+            recipe.build_core,
+            imm_shrinkage_to_previous=imm_shrinkage_to_previous,
+            initial_inverse_mass_matrix=initial_inverse_mass_matrix,
+        )
+        build_core(buffer_size=1)  # reports unsupported arguments right away
+
+        def run_low_rank(
+            rng_key: PRNGKey, position: ArrayLikeTree, num_steps: int | None = None
+        ):
+            # The length of the warmup sizes the buffer, so the core is built here.
+            num_steps = 1000 if num_steps is None else num_steps
+            return _build_staged_run(
+                algorithm,
+                logdensity_fn,
+                build_core(buffer_size=window_buffer_size(num_steps)),
+                max_grad_budget=max_grad_budget,
+                n_chains=n_chains,
+                initial_step_size=initial_step_size,
+                target_acceptance_rate=target_acceptance_rate,
+                adaptation_info_fn=adaptation_info_fn,
+                integrator=integrator,
+                schedule_fn=schedule_fn,
+                initial_metric_state=initial_metric_state,
+                metric_telemetry=metric_telemetry,
+                telemetry_full_matrices=telemetry_full_matrices,
+                **extra_parameters,
+            )(rng_key, position, num_steps)
+
+        return run_low_rank
+
     metric_core, _resolved_schedule_fn = _resolve_metric_and_schedule(
         metric,
         schedule_fn,

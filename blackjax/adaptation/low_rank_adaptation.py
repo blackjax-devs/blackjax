@@ -103,6 +103,7 @@ from blackjax.adaptation.metric_recipes import (
     _build_fisher_low_rank_accumulating_core,
     _build_fisher_low_rank_core,
     seed_low_rank_sigma_from_grad,
+    window_buffer_size,
 )
 from blackjax.adaptation.staged_adaptation import (
     StagedAdaptationState,
@@ -604,15 +605,9 @@ def window_adaptation_low_rank(
                 recompute_every=recompute_every,
             )
         else:
-            # Size the buffer to the expected largest slow window rather than
-            # the full warmup length.  Modular indexing in the core's update()
-            # keeps only the most recent buffer_size draws when a window exceeds
-            # buffer_size -- avoiding O(num_steps × d) allocations for large d.
-            typical_window = max(num_steps // 5, 128)
-            buffer_size = min(typical_window * 2, max(num_steps, 1))
             _schedule_fn = schedule_fn
             core = _build_fisher_low_rank_core(
-                buffer_size=buffer_size,
+                buffer_size=window_buffer_size(num_steps),
                 max_rank=max_rank,
                 gamma=gamma,
                 cutoff=cutoff,

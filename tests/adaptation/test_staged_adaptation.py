@@ -175,6 +175,20 @@ class StagedAdaptationMetricArgPathTest(BlackJAXTest):
                     **kwargs,
                 )
 
+    def test_every_registered_metric_name_runs(self):
+        """In 3 dimensions, below the ``max_rank=10`` of the low-rank recipes."""
+        for name, recipe in REGISTRY.items():
+            with self.subTest(name):
+                warmup = staged_adaptation(
+                    blackjax.nuts, std_normal_logdensity, metric=name
+                )
+                (_, parameters), _ = jax.eval_shape(
+                    warmup.run, jax.random.key(0), jnp.zeros(3)
+                )
+                metric = parameters["inverse_mass_matrix"]
+                if recipe.representation == "low_rank":
+                    self.assertEqual(metric.U.shape, (3, recipe.max_rank))
+
     def test_unknown_string_metric_raises(self):
         """An unknown string metric name should raise ValueError."""
 

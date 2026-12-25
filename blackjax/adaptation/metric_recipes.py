@@ -25,24 +25,26 @@ Pass any of the following string names as the ``metric=`` argument to
   (situational; requires position *and* gradient samples; see registry
   provenance note for operational guidance).
 - ``"fisher_low_rank"`` — Fisher-divergence-minimising LOW-RANK estimator;
-  requires position *and* gradient samples; needs a ``buffer_size``
-  argument in ``build_core()``.  Algorithm 1 of
+  requires position *and* gradient samples.  Algorithm 1 of
   :cite:p:`seyboldt2026preconditioning` / nutpie's mass-matrix estimator.
 - ``"sample_cov_low_rank"`` — Sample-covariance low-rank estimator (MEADS
-  / Scheme-B form); draws only, no gradients, no regularisation.  Needs a
-  ``buffer_size`` argument in ``build_core()``.
+  / Scheme-B form); draws only, no gradients, no regularisation.
+
+The two low-rank recipes keep raw draws in a buffer.  As a ``metric=`` argument
+its size follows from the length of the warmup (:func:`window_buffer_size`);
+``build_core()`` needs it as ``buffer_size``.
 
 Usage::
 
     # String sugar (registry lookup):
     wu = staged_adaptation(nuts, logdensity_fn, metric="welford_diag")
 
-    # Low-rank: pre-build the core with buffer_size, then pass to engine:
+    # Low-rank with other settings: pre-build the core, then pass to engine:
     from blackjax.adaptation.metric_recipes import REGISTRY, _build_fisher_low_rank_core
     core = _build_fisher_low_rank_core(buffer_size=256, max_rank=10, gamma=1e-5, cutoff=2.0)
     wu = staged_adaptation(nuts, logdensity_fn, metric=core, schedule_fn=my_schedule_fn)
 
-    # Via the recipe (also needs buffer_size):
+    # Via the recipe (build_core also needs buffer_size):
     recipe = REGISTRY["fisher_low_rank"]
     core = recipe.build_core(buffer_size=256)
     wu = staged_adaptation(nuts, logdensity_fn, metric=core)
@@ -111,6 +113,7 @@ __all__ = [
     "REGISTRY",
     "lookup_recipe",
     "seed_low_rank_sigma_from_grad",
+    "window_buffer_size",
 ]
 
 
@@ -291,6 +294,16 @@ def seed_low_rank_sigma_from_grad(
 # ---------------------------------------------------------------------------
 
 
+def window_buffer_size(num_steps: int) -> int:
+    """Number of draws to keep for a warmup that empties its buffer every window.
+
+    This is the size of a typical large window rather than ``num_steps``, which
+    would allocate ``O(num_steps * d)`` memory. The cores keep the most recent
+    draws of a longer window.
+    """
+    return min(2 * max(num_steps // 5, 128), max(num_steps, 1))
+
+
 def _shift_buffer_left(buf: Array, shift: Numeric) -> Array:
     """Drop the first ``shift`` rows of ``buf``, shifting the remainder forward.
 
@@ -424,10 +437,7 @@ class MetricRecipe:
         buffer_size
             Required for low-rank recipes (``"fisher_low_rank"`` and
             ``"sample_cov_low_rank"``).  Size of the circular draw/gradient
-            buffer (number of rows).  Use the schedule-derived heuristic in
-            :func:`~blackjax.adaptation.low_rank_adaptation.window_adaptation_low_rank`
-            or compute it yourself:
-            ``min(2 * max(num_steps // 5, 128), max(num_steps, 1))`` for the
+            buffer (number of rows).  Use :func:`window_buffer_size` for the
             reset policy; :func:`~blackjax.adaptation.low_rank_adaptation
             ._accumulating_buffer_capacity` for the accumulating policy.
             Ignored for diag/dense recipes.
@@ -1123,8 +1133,8 @@ def lookup_recipe(name: str) -> MetricRecipe:
         - ``"welford_diag"`` (default; reproduces ``window_adaptation`` exactly)
         - ``"welford_dense"``
         - ``"fisher_diag"``
-        - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026; needs ``buffer_size``)
-        - ``"sample_cov_low_rank"`` (MEADS/Scheme-B; needs ``buffer_size``)
+        - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026)
+        - ``"sample_cov_low_rank"`` (MEADS/Scheme-B)
 
     Returns
     -------
