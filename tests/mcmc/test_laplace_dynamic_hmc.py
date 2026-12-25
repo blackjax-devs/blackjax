@@ -13,187 +13,114 @@
 # limitations under the License.
 """Tests for laplace_dhmc and laplace_dmhmc."""
 
-import chex
 import jax
 import jax.numpy as jnp
-import jax.scipy.stats as stats
 import numpy as np
 from absl.testing import absltest
 
 import blackjax
-from blackjax.mcmc.hmc import multinomial_hmc_proposal
-from blackjax.mcmc.laplace_dynamic_hmc import LaplaceDynamicHMCState, init
-from blackjax.mcmc.laplace_marginal import LaplaceHMCInfo, laplace_marginal_factory
-from tests.fixtures import BlackJAXTest
+from blackjax.mcmc.laplace_dynamic_hmc import LaplaceDynamicHMCState
+from blackjax.mcmc.laplace_marginal import LaplaceHMCInfo
+from tests.fixtures import BlackJAXTest, gaussian_latent_model
 
 
-def make_gaussian_model(y):
-    def log_joint(theta, log_sigma):
-        sigma = jnp.exp(log_sigma)
-        log_prior_theta = stats.norm.logpdf(theta, 0.0, sigma).sum()
-        log_lik = stats.norm.logpdf(y, theta, 1.0).sum()
-        return log_prior_theta + log_lik
-
-    return log_joint
-
-
-class TestLaplaceDynamicHMCState(BlackJAXTest):
-    """State structure and init."""
-
+class LaplaceDynamicHMCTest(BlackJAXTest):
     def setUp(self):
         super().setUp()
         self.n = 4
         self.y = jax.random.normal(self.next_key(), (self.n,))
-        self.theta_init = jnp.zeros(self.n)
-        self.log_joint = make_gaussian_model(self.y)
-        self.laplace = laplace_marginal_factory(
-            self.log_joint, self.theta_init, maxiter=200
-        )
-
-    def test_init_returns_laplace_dynamic_hmc_state(self):
-        phi = jnp.array(0.0)
-        state = init(phi, self.laplace, self.next_key())
-        self.assertIsInstance(state, LaplaceDynamicHMCState)
-
-    def test_init_all_fields_finite(self):
-        phi = jnp.array(0.0)
-        state = init(phi, self.laplace, self.next_key())
-        self.assertTrue(jnp.isfinite(state.logdensity))
-        self.assertTrue(jnp.isfinite(state.logdensity_grad))
-        self.assertTrue(jnp.all(jnp.isfinite(state.theta_star)))
-        self.assertEqual(state.theta_star.shape, (self.n,))
-        self.assertIsNotNone(
-            state.random_generator_arg
-        )  # shape depends on PRNG key style
-
-    def test_init_theta_star_consistent(self):
-        phi = jnp.array(0.5)
-        state = init(phi, self.laplace, self.next_key())
-        expected = self.laplace.solve_theta(phi)
-        np.testing.assert_allclose(state.theta_star, expected, atol=1e-4)
-
-
-class TestLaplaceDHMCKernel(BlackJAXTest):
-    """Kernel and top-level API tests for laplace_dhmc."""
-
-    def setUp(self):
-        super().setUp()
-        self.n = 4
-        self.y = jax.random.normal(self.next_key(), (self.n,))
-        self.theta_init = jnp.zeros(self.n)
-        self.log_joint = make_gaussian_model(self.y)
+        self.log_joint, self.exact_log_marginal = gaussian_latent_model(self.y)
         self.kwargs = dict(
-            step_size=0.1,
-            inverse_mass_matrix=jnp.ones(1),
-            maxiter=200,
-        )
-        self.sampler = blackjax.laplace_dhmc(
-            self.log_joint, self.theta_init, **self.kwargs
-        )
-        self.state = self.sampler.init(jnp.array(0.0), self.next_key())
-
-    def test_step_returns_laplace_dynamic_hmc_state(self):
-        new_state, _ = self.sampler.step(self.next_key(), self.state)
-        self.assertIsInstance(new_state, LaplaceDynamicHMCState)
-
-    def test_step_returns_laplace_hmc_info(self):
-        """laplace_dhmc kernel returns LaplaceHMCInfo (superset of HMCInfo)."""
-        _, info = self.sampler.step(self.next_key(), self.state)
-        self.assertIsInstance(info, LaplaceHMCInfo)
-        # Backward-compat: all HMCInfo fields are accessible directly.
-        self.assertTrue(jnp.isfinite(info.acceptance_rate))
-        self.assertIn(bool(info.is_divergent), (True, False))
-        # New L-BFGS diagnostic fields.
-        self.assertIn(bool(info.lbfgs_hit_maxiter), (True, False))
-        self.assertGreaterEqual(float(info.lbfgs_error), 0.0)
-
-    def test_step_all_fields_finite(self):
-        new_state, _ = self.sampler.step(self.next_key(), self.state)
-        self.assertTrue(jnp.isfinite(new_state.logdensity))
-        self.assertTrue(jnp.isfinite(new_state.logdensity_grad))
-        self.assertTrue(jnp.all(jnp.isfinite(new_state.theta_star)))
-
-    def test_random_generator_arg_advances(self):
-        """random_generator_arg must change between steps."""
-        new_state, _ = self.sampler.step(self.next_key(), self.state)
-        self.assertFalse(
-            jnp.array_equal(
-                new_state.random_generator_arg, self.state.random_generator_arg
-            )
-        )
-
-    def test_jit_compatible(self):
-        step = jax.jit(self.sampler.step)
-        new_state, info = step(self.next_key(), self.state)
-        self.assertTrue(jnp.isfinite(new_state.logdensity))
-        self.assertTrue(jnp.isfinite(info.acceptance_rate))
-
-    @chex.assert_max_traces(n=2)
-    def test_no_excess_retracing(self):
-        step = jax.jit(self.sampler.step)
-        for _ in range(3):
-            self.state, _ = step(self.next_key(), self.state)
-
-    def test_blackjax_top_level_alias(self):
-        """blackjax.laplace_dhmc exposes .init and .step."""
-        sampler = blackjax.laplace_dhmc(self.log_joint, self.theta_init, **self.kwargs)
-        state = sampler.init(jnp.array(0.0), self.next_key())
-        new_state, info = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertIsInstance(new_state, LaplaceDynamicHMCState)
-        self.assertTrue(jnp.isfinite(info.acceptance_rate))
-
-
-class TestLaplaceDMHMC(BlackJAXTest):
-    """Smoke tests for blackjax.laplace_dmhmc (multinomial variant)."""
-
-    def setUp(self):
-        super().setUp()
-        self.n = 4
-        self.y = jax.random.normal(self.next_key(), (self.n,))
-        self.theta_init = jnp.zeros(self.n)
-        self.log_joint = make_gaussian_model(self.y)
-        self.kwargs = dict(
-            step_size=0.1,
+            theta_init=jnp.zeros(self.n),
+            step_size=0.03,
             inverse_mass_matrix=jnp.ones(1),
             maxiter=200,
         )
 
-    def test_alias_returns_laplace_dynamic_hmc_state(self):
-        sampler = blackjax.laplace_dmhmc(self.log_joint, self.theta_init, **self.kwargs)
-        state = sampler.init(jnp.array(0.0), self.next_key())
+    def assert_state_matches_exact_marginal(self, state):
+        """The model is Gaussian, so marginal, gradient and mode are known."""
         self.assertIsInstance(state, LaplaceDynamicHMCState)
-        new_state, _ = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertIsInstance(new_state, LaplaceDynamicHMCState)
-
-    def test_is_accepted_always_true(self):
-        """Multinomial proposal has no M-H rejection step."""
-        sampler = blackjax.laplace_dmhmc(self.log_joint, self.theta_init, **self.kwargs)
-        state = sampler.init(jnp.array(0.0), self.next_key())
-        _, info = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertTrue(bool(info.is_accepted))
-
-    def test_alias_matches_explicit_build_proposal(self):
-        """laplace_dmhmc produces the same result as
-        laplace_dhmc(build_proposal=multinomial_hmc_proposal)."""
-        sampler_alias = blackjax.laplace_dmhmc(
-            self.log_joint, self.theta_init, **self.kwargs
+        value, grad = jax.value_and_grad(self.exact_log_marginal)(state.position)
+        np.testing.assert_allclose(
+            state.logdensity, value, rtol=1e-4, atol=1e-4, err_msg="log marginal"
         )
-        sampler_explicit = blackjax.laplace_dhmc(
-            self.log_joint,
-            self.theta_init,
-            build_proposal=multinomial_hmc_proposal,
-            **self.kwargs,
+        np.testing.assert_allclose(
+            state.logdensity_grad, grad, rtol=1e-3, atol=1e-3, err_msg="gradient"
         )
+        shrinkage = jax.nn.sigmoid(2.0 * state.position)
+        np.testing.assert_allclose(
+            state.theta_star, shrinkage * self.y, atol=1e-4, err_msg="theta_star"
+        )
+
+    def test_init_and_step_match_exact_marginal(self):
+        """The cached values stay consistent, and the step-count key advances."""
+        num_calls = 0
+
+        def log_joint(theta, phi):
+            nonlocal num_calls
+            num_calls += 1
+            return self.log_joint(theta, phi)
+
+        sampler = blackjax.laplace_dhmc(log_joint, **self.kwargs)
         init_key = self.next_key()
-        state = sampler_alias.init(jnp.array(0.0), init_key)
-        key = self.next_key()
+        state = jax.jit(sampler.init)(jnp.array(0.5), init_key)
+        self.assert_state_matches_exact_marginal(state)
+        self.assertTrue(jnp.array_equal(state.random_generator_arg, init_key))
 
-        new_alias, info_alias = jax.jit(sampler_alias.step)(key, state)
-        new_explicit, info_explicit = jax.jit(sampler_explicit.step)(key, state)
+        # A step must replace theta_star. The solver is also accurate from 0, while
+        # near the mode its relative tolerance on the objective stops it early.
+        state = state._replace(theta_star=jnp.zeros(self.n))
+        step = jax.jit(sampler.step)
+        new_state, info = step(self.next_key(), state)
+        self.assert_state_matches_exact_marginal(new_state)
+        self.assertFalse(
+            jnp.array_equal(new_state.random_generator_arg, state.random_generator_arg),
+            "random_generator_arg did not advance",
+        )
 
-        self.assertEqual(float(new_alias.logdensity), float(new_explicit.logdensity))
+        self.assertIsInstance(info, LaplaceHMCInfo)
         self.assertEqual(
-            float(info_alias.acceptance_rate), float(info_explicit.acceptance_rate)
+            int(info.num_integration_steps),
+            int(jax.random.randint(init_key, (), 1, 10)),
+            "the number of steps is not drawn from random_generator_arg",
+        )
+        self.assertFalse(bool(info.is_divergent))
+        self.assertBetween(float(info.acceptance_rate), 0.0, 1.0)
+        self.assertFalse(bool(info.lbfgs_hit_maxiter))
+        self.assertBetween(float(info.lbfgs_error), 0.0, 1e-3)
+
+        num_calls_first_step = num_calls
+        step(self.next_key(), new_state)
+        self.assertEqual(num_calls, num_calls_first_step, "the step was traced again")
+
+    def test_dmhmc_alias_uses_multinomial_proposal(self):
+        """``laplace_dmhmc`` makes the same step as ``dmhmc`` on the exact marginal."""
+        exact = blackjax.dmhmc(
+            self.exact_log_marginal,
+            step_size=self.kwargs["step_size"],
+            inverse_mass_matrix=self.kwargs["inverse_mass_matrix"],
+        )
+        exact_state = exact.init(jnp.array(0.0), self.next_key())
+        state = LaplaceDynamicHMCState(
+            exact_state.position,
+            exact_state.logdensity,
+            exact_state.logdensity_grad,
+            jnp.zeros(self.n),  # stale, the step must replace it
+            exact_state.random_generator_arg,
+        )
+        key = self.next_key()
+        sampler = blackjax.laplace_dmhmc(self.log_joint, **self.kwargs)
+        new_state, info = jax.jit(sampler.step)(key, state)
+        exact_state, exact_info = jax.jit(exact.step)(key, exact_state)
+
+        self.assert_state_matches_exact_marginal(new_state)
+        # The multinomial proposal has no rejection step.
+        self.assertTrue(bool(info.is_accepted))
+        np.testing.assert_allclose(
+            new_state.position, exact_state.position, atol=1e-4, err_msg="position"
+        )
+        np.testing.assert_allclose(
+            info.acceptance_rate, exact_info.acceptance_rate, atol=1e-4
         )
 
 

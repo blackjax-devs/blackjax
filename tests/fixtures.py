@@ -20,6 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.flatten_util import ravel_pytree
+from jax.scipy.stats import norm
 
 import blackjax
 
@@ -124,6 +125,28 @@ def smooth_skewed_logdensity(x):
     1.6449), skewness approx -1.1395 (left-skewed).
     """
     return jnp.sum(x - jnp.exp(x))
+
+
+def gaussian_latent_model(y):
+    """Latent Gaussian model whose Laplace approximation is exact.
+
+    With ``sigma = exp(log_sigma)``, ``theta_i ~ N(0, sigma**2)`` and
+    ``y_i ~ N(theta_i, 1)``. Given ``log_sigma``, ``theta`` has posterior mode
+    ``s * y`` and variance ``s``, where ``s = sigma**2 / (sigma**2 + 1)``.
+
+    Returns ``log_joint(theta, log_sigma)`` and the exact
+    ``log_marginal(log_sigma)``, the log density of ``y``.
+    """
+
+    def log_joint(theta, log_sigma):
+        log_prior_theta = norm.logpdf(theta, 0.0, jnp.exp(log_sigma)).sum()
+        return log_prior_theta + norm.logpdf(y, theta, 1.0).sum()
+
+    def log_marginal(log_sigma):
+        scale = jnp.sqrt(jnp.exp(2.0 * log_sigma) + 1.0)
+        return norm.logpdf(y, 0.0, scale).sum()
+
+    return log_joint, log_marginal
 
 
 def assert_grand_mean_within_robust_tolerance(
