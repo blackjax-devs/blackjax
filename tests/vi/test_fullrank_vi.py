@@ -102,6 +102,17 @@ class FRVIUnitTest(BlackJAXTest):
         _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(2)))
         assert jnp.isfinite(info.elbo)
 
+    def test_elbo_is_a_lower_bound_of_the_log_evidence(self):
+        """The target integrates to exp(-100). At the start q is N(0, s^2) with
+        log s = 0.0, so the ELBO is -100 + log s - (s^2 - 1) / 2."""
+        algo = blackjax.fullrank_vi(
+            lambda x: stats.norm.logpdf(x).sum() - 100.0, self.optimizer, 1000
+        )
+        _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(1)))
+        log_s = 0.0
+        expected = -100.0 + log_s - (np.exp(2 * log_s) - 1) / 2
+        np.testing.assert_allclose(info.elbo, expected, atol=0.2)
+
     def test_renyi_with_stl_raises(self):
         """FRVI should reject STL for RenyiAlpha(alpha != 1)."""
         position = jnp.zeros(2)
