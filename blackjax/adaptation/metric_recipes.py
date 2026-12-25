@@ -218,8 +218,8 @@ class LowRankMetricCoreState(NamedTuple):
     mu_star: Array
     draws_buffer: Array
     grads_buffer: Array
-    buffer_idx: int
-    background_split: int
+    buffer_idx: int | Array
+    background_split: int | Array
     recompute_counter: int
 
 
@@ -841,10 +841,16 @@ def _build_fisher_low_rank_accumulating_core(
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
         # Nutpie's switch(): pop background_split oldest rows, keep the rest
         # as the new background for the next window.
-        shift = state.background_split
-        new_draws = _shift_buffer_left(state.draws_buffer, shift)
-        new_grads = _shift_buffer_left(state.grads_buffer, shift)
-        new_n_valid = state.buffer_idx - shift
+        B = state.draws_buffer.shape[0]
+        n_valid = jnp.minimum(state.buffer_idx, B)
+        # A wrapped buffer has its oldest row at buffer_idx % B, and the rows it
+        # already overwrote were the oldest part of the background.
+        oldest = jnp.where(state.buffer_idx > B, state.buffer_idx % B, 0)
+        n_overwritten = state.buffer_idx - n_valid
+        shift = jnp.maximum(state.background_split - n_overwritten, 0)
+        new_draws = _shift_buffer_left(jnp.roll(state.draws_buffer, -oldest, 0), shift)
+        new_grads = _shift_buffer_left(jnp.roll(state.grads_buffer, -oldest, 0), shift)
+        new_n_valid = n_valid - shift
 
         # Force-recompute from shifted buffer.  Overwrites sigma/mu_star/U/lam
         # unconditionally (including any values written by update()'s spurious
@@ -934,7 +940,7 @@ def _build_sample_cov_low_rank_core(
 
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
         B, d = state.draws_buffer.shape
-        n = state.buffer_idx
+        n = jnp.minimum(state.buffer_idx, B)
         # Compute masked mean and accumulated sum of squared deviations from
         # the buffer (same masking pattern as _compute_low_rank_metric).
         mask = (jnp.arange(B) < n).astype(state.draws_buffer.dtype)

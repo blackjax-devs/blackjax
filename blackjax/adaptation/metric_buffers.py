@@ -77,11 +77,9 @@ Violation consequences differ by policy — see ``push_split`` docstrings.
 sample-covariance estimator path (``sample_covariance_eigh_low_rank``).
 It is NOT a drop-in for the Fisher-score path (``fisher_score_low_rank``),
 which still takes raw draws; that wiring is deliberate follow-up work.
-Additionally, in the current in-tree ``window_adaptation`` the wrap-buffer
-normalizes by the full ``n`` even when ``n > B`` (buffer size); this
-module's accumulate-all semantics is the correct Stan-reset behavior —
-a future consumer swap is behavior-improving (not bit-identical) in
-the wrap regime.
+Additionally, the raw-draw buffers of the in-tree low-rank cores keep only
+the last ``B`` (buffer size) draws of a longer window, whereas this module
+accumulates all of them, so a consumer swap is not bit-identical there.
 
 **Cross-context dtype.** Create buffer state in the same x64 regime you
 sample in.  Calling ``init`` outside a ``jax.enable_x64()`` context and

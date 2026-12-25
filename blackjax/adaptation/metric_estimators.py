@@ -618,7 +618,7 @@ def sample_covariance_eigh_low_rank(
 def _compute_low_rank_metric(
     draws_buffer: Array,
     grads_buffer: Array,
-    n: int,
+    n: int | Array,
     max_rank: int,
     gamma: float,
     cutoff: float,
@@ -636,7 +636,8 @@ def _compute_low_rank_metric(
     grads_buffer
         Shape ``(B, d)``.  Log-density gradients corresponding to each draw.
     n
-        Number of valid samples in the buffer (may be a traced integer).
+        Number of samples written to the buffer (may be a traced integer).  A
+        count above ``B`` means the buffer wrapped: all ``B`` rows are valid.
     max_rank
         Maximum number of eigenvectors to retain.
     gamma
@@ -706,6 +707,7 @@ def _compute_low_rank_metric(
     B, d = draws_buffer.shape
 
     # Mask valid rows
+    n = jnp.minimum(n, B)
     mask = (jnp.arange(B) < n).astype(draws_buffer.dtype)  # (B,)
     n_safe = jnp.maximum(n, 2).astype(draws_buffer.dtype)  # avoid div-by-zero
 

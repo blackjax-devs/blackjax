@@ -169,8 +169,8 @@ class LowRankAdaptationState(NamedTuple):
     step_size: Numeric
     draws_buffer: Array | None
     grads_buffer: Array | None
-    buffer_idx: int
-    background_split: int
+    buffer_idx: int | Array
+    background_split: int | Array
     recompute_counter: int
 
 

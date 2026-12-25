@@ -53,6 +53,7 @@ from blackjax.adaptation.metric_recipes import (
     LowRankMetricCoreState,
     MetricCore,
     MetricRecipe,
+    _build_fisher_low_rank_accumulating_core,
     _build_fisher_low_rank_core,
     _build_sample_cov_low_rank_core,
     _shift_buffer_left,
@@ -171,6 +172,51 @@ class LowRankMetricCoreTest(BlackJAXTest):
         self.assertEqual(int(final_state.buffer_idx), 0)
         np.testing.assert_array_equal(final_state.draws_buffer, 0.0)
         np.testing.assert_array_equal(final_state.grads_buffer, 0.0)
+
+    def test_window_longer_than_the_buffer_uses_the_last_draws(self):
+        """A wrapped buffer holds the last B draws, and must be averaged over B.
+
+        Dividing by the length of the window instead shrinks both means. The
+        accumulating core must also find the oldest rows, its background, in a
+        buffer that no longer starts with them.
+        """
+        d, B = self.n_dims, self.buffer_size
+        fisher = {"buffer_size": B, "max_rank": self.max_rank, "gamma": 1e-5}
+        fisher["cutoff"] = 2.0
+        accumulating = _build_fisher_low_rank_accumulating_core(
+            recompute_every=10**9, **fisher
+        )
+        sample_cov = _build_sample_cov_low_rank_core(
+            buffer_size=B, max_rank=self.max_rank
+        )
+        noise = jax.random.normal(self.next_key(), (45, d))
+        draws, grads = 10.0 + 3.0 * noise, 1.0 - noise
+        # (core, window lengths, draws the last metric must come from)
+        for name, core, windows, n_used in (
+            ("reset", self._fisher_core(), (45,), 30),
+            ("sample_cov", sample_cov, (45,), 30),
+            ("accumulating, background partly overwritten", accumulating, (20, 15), 15),
+            ("accumulating, background gone", accumulating, (10, 35), 30),
+        ):
+            with self.subTest(name):
+                state, start = core.init(d), 0
+                final = jax.jit(core.final)
+                for size in windows:
+                    window = slice(start, start + size)
+                    state = final(
+                        _accumulate(core, state, draws[window], grads[window])
+                    )
+                    start += size
+                x = np.asarray(draws[start - n_used : start], np.float64)
+                g = np.asarray(grads[start - n_used : start], np.float64)
+                if core is sample_cov:
+                    sigma, mu_star = x.std(axis=0, ddof=1), np.zeros(d)
+                else:
+                    sigma = (x.var(axis=0) / g.var(axis=0)) ** 0.25
+                    mu_star = x.mean(axis=0) + sigma**2 * g.mean(axis=0)
+                imm = state.inverse_mass_matrix
+                np.testing.assert_allclose(imm.sigma, sigma, rtol=1e-4)
+                np.testing.assert_allclose(state.mu_star, mu_star, rtol=1e-4)
 
     def test_sample_cov_update_ignores_gradient(self):
         """The draws-only core must not store a gradient, and must accept None."""
