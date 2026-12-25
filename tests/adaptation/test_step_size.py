@@ -7,7 +7,10 @@ import numpy as np
 from absl.testing import absltest
 
 import blackjax.mcmc.hmc as hmc
-from blackjax.adaptation.step_size import find_reasonable_step_size
+from blackjax.adaptation.step_size import (
+    bisection_monotonic_fn,
+    find_reasonable_step_size,
+)
 
 
 class StepSizeTest(chex.TestCase):
@@ -58,6 +61,28 @@ class StepSizeTest(chex.TestCase):
             target_accept=0.05,
         )
         assert not epsilon_2.item == epsilon_1
+
+    @chex.all_variants(with_pmap=False)
+    def test_bisection_keeps_step_size_that_reached_target(self):
+        """With acceptance ``exp(-step_size)``, the frozen step size is on target."""
+        target, tolerance = 0.9, 0.03
+        update = bisection_monotonic_fn(target, tolerance=tolerance)
+
+        @self.variant
+        def run(initial_step_size):
+            def body(carry, _):
+                state, step_size = carry
+                return update(state, step_size, jnp.exp(-step_size)), None
+
+            state = (jnp.array([-jnp.inf, jnp.inf]), False)
+            carry, _ = jax.lax.scan(body, (state, initial_step_size), length=30)
+            return carry
+
+        # on target at once, reached before bracketing, reached by bisection
+        for initial_step_size in [-np.log(target), 0.025, 5.0]:
+            (_, terminated), step_size = run(initial_step_size)
+            self.assertTrue(terminated)
+            self.assertLess(abs(np.exp(-step_size) - target), tolerance)
 
 
 if __name__ == "__main__":
