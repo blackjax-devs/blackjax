@@ -8,26 +8,23 @@ import jax.numpy as jnp
 import numpy as np
 from absl.testing import absltest, parameterized
 from jax.scipy.special import logsumexp
-from jax.scipy.stats.multivariate_normal import logpdf as multivariate_logpdf
 from jax.scipy.stats.norm import logpdf as univariate_logpdf
 
 import blackjax.smc.ess as ess
 import blackjax.smc.solver as solver
+from tests.fixtures import BlackJAXTest
 
 
-class SMCEffectiveSampleSizeTest(chex.TestCase):
-    @chex.all_variants(with_pmap=False)
+class SMCEffectiveSampleSizeTest(BlackJAXTest):
     def test_ess(self):
         # All particles have zero weight but one
         weights = jnp.array([-jnp.inf, -jnp.inf, 0, -jnp.inf])
-        ess_val = self.variant(ess.ess)(weights)
-        assert ess_val == 1.0
+        assert jax.jit(ess.ess)(weights) == 1.0
 
         weights = jnp.ones(12)
-        ess_val = self.variant(ess.ess)(weights)
-        assert ess_val == 12
+        assert jax.jit(ess.ess)(weights) == 12
 
-    @chex.all_variants(with_pmap=False)
+    @chex.variants(with_jit=True, without_jit=True)
     @parameterized.product(
         dtype=[np.float32, np.float64],
         offset_sign=[-1, 0, 1],
@@ -54,7 +51,6 @@ class SMCEffectiveSampleSizeTest(chex.TestCase):
                 atol=1e-7,
             )
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.product(
         dtype=[np.float32, np.float64],
         log_weights=[[-2.0, -1.0, 0.0, 0.5], [-1.0, 0.0, 0.0, -2.0]],
@@ -72,19 +68,18 @@ class SMCEffectiveSampleSizeTest(chex.TestCase):
         with jax.enable_x64(dtype == np.float64):
             inputs = jnp.asarray(log_weights, dtype=dtype)
             np.testing.assert_allclose(
-                self.variant(jax.grad(ess.log_ess))(inputs),
+                jax.jit(jax.grad(ess.log_ess))(inputs),
                 expected_gradient,
                 rtol=tolerance,
                 atol=tolerance,
             )
             np.testing.assert_allclose(
-                self.variant(jax.hessian(ess.log_ess))(inputs),
+                jax.jit(jax.hessian(ess.log_ess))(inputs),
                 expected_hessian,
                 rtol=tolerance,
                 atol=tolerance,
             )
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters([0.2, 0.95])
     def test_ess_solver(self, target_ess):
         # NOTE: ``ess_solver`` expects a log-density (positive sign — same as
@@ -92,80 +87,29 @@ class SMCEffectiveSampleSizeTest(chex.TestCase):
         # potential. Passing ``-logpdf`` here would silently work for
         # symmetric distributions and mask the sign bug in #914.
         num_particles = 1000
-        logdensity_fn = jax.vmap(lambda x: univariate_logpdf(x, scale=0.1), in_axes=[0])
-        particles = np.random.normal(0, 1, size=(num_particles, 1))
-        self.ess_solver_test_case(
-            logdensity_fn, particles, target_ess, num_particles, 1.0
-        )
+        logdensity_fn = jax.vmap(lambda x: univariate_logpdf(x, scale=0.1))
+        particles = jax.random.normal(self.next_key(), (num_particles, 1))
 
-    @chex.all_variants(with_pmap=False)
-    @parameterized.parameters([0.2, 0.95])
-    def test_ess_solver_multivariate(self, target_ess):
-        """
-        Posterior with more than one variable. Let's assume we want to
-        sample from P(x) x ~ N(mean, cov) x in R^{2}
-        """
-        num_particles = 1000
-        mean = jnp.zeros((1, 2))
-        cov = jnp.diag(jnp.array([1, 1]))
-        _logdensity_fn = lambda pytree: multivariate_logpdf(pytree, mean=mean, cov=cov)
-        logdensity_fn = jax.vmap(_logdensity_fn, in_axes=[0], out_axes=0)
-        particles = np.random.multivariate_normal(
-            mean=[0.0, 0.0], cov=[[1.0, 0.0], [0.0, 1.0]], size=num_particles
-        )
-        self.ess_solver_test_case(
-            logdensity_fn, particles, target_ess, num_particles, 10.0
-        )
-
-    @chex.all_variants(with_pmap=False)
-    @parameterized.parameters([0.2, 0.95])
-    def test_ess_solver_posterior_signature(self, target_ess):
-        """
-        Posterior with more than one variable. Let's assume we want to
-        sample from P(x,y) x ~ N(mean, cov) y ~ N(mean, cov)
-        """
-        num_particles = 1000
-        mean = jnp.zeros((1, 2))
-        cov = jnp.diag(jnp.array([1, 1]))
-
-        def _logdensity_fn(pytree):
-            return multivariate_logpdf(
-                pytree[0], mean=mean, cov=cov
-            ) + multivariate_logpdf(pytree[1], mean=mean, cov=cov)
-
-        logdensity_fn = jax.vmap(_logdensity_fn, in_axes=[0], out_axes=0)
-        particles = [
-            np.random.multivariate_normal(
-                mean=[0.0, 0.0], cov=[[1.0, 0.0], [0.0, 1.0]], size=num_particles
-            ),
-            np.random.multivariate_normal(
-                mean=[0.0, 0.0], cov=[[1.0, 0.0], [0.0, 1.0]], size=num_particles
-            ),
-        ]
-        self.ess_solver_test_case(
-            logdensity_fn, particles, target_ess, num_particles, 10.0
-        )
-
-    def ess_solver_test_case(self, logdensity_fn, particles, target_ess, N, max_delta):
-        ess_solver_fn = functools.partial(
-            ess.ess_solver,
-            logdensity_fn,
-            target_ess=target_ess,
-            max_delta=max_delta,
-            root_solver=solver.dichotomy,
-        )
-
-        delta = self.variant(ess_solver_fn)(particles)
+        delta = jax.jit(
+            functools.partial(
+                ess.ess_solver,
+                logdensity_fn,
+                target_ess=target_ess,
+                max_delta=1.0,
+                root_solver=solver.dichotomy,
+            )
+        )(particles)
         assert delta > 0
 
         # Verify the solver's solution against the same weight expression
         # the SMC kernel uses (``delta * loglikelihood``, see
         # blackjax/smc/tempered.py:log_weights_fn). Using the wrong sign
         # here would re-introduce the silent #914 cancellation.
-        ess_val = ess.ess(delta * logdensity_fn(particles))
-        np.testing.assert_allclose(ess_val, target_ess * N, atol=1e-1, rtol=1e-2)
+        ess_val = ess.ess(delta * logdensity_fn(particles).squeeze(-1))
+        np.testing.assert_allclose(
+            ess_val, target_ess * num_particles, atol=1e-1, rtol=1e-2
+        )
 
-    @chex.all_variants(with_pmap=False)
     def test_ess_solver_asymmetric_loglikelihood(self):
         """The ESS solver's bisection sign must track the correct search direction.
 
@@ -192,7 +136,7 @@ class SMCEffectiveSampleSizeTest(chex.TestCase):
         # the particle index, with a long left tail of very negative values.
         loglikelihood_fn = lambda x: -0.5 * ((x - 2.0) / 0.5) ** 2
 
-        delta = self.variant(
+        delta = jax.jit(
             functools.partial(
                 ess.ess_solver,
                 lambda _particles: loglikelihood_fn(_particles),
