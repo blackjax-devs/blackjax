@@ -36,7 +36,7 @@ from blackjax.mcmc.integrators import (
     isokinetic_mclachlan,
     isokinetic_velocity_verlet,
 )
-from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel
+from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel, handle_high_energy
 from blackjax.mcmc.mclmc import handle_nans as kernel_handle_nans
 from blackjax.mcmc.mclmc import init as mclmc_init
 
@@ -196,6 +196,21 @@ def test_kernel_handle_nans_catches_nan_kinetic_change_with_finite_state():
     assert not bool(new_info.nonans)
     assert jnp.isfinite(new_info.energy_change)
     assert jnp.isfinite(new_info.kinetic_change)
+
+
+@pytest.mark.parametrize("cutoff", [1.0, jnp.inf])
+def test_infinite_energy_change_is_a_divergence_for_any_cutoff(cutoff):
+    """A finite cutoff reverts the state first; the flag must survive that."""
+    state, key = _finite_state(), jax.random.key(0)
+    for energy_change, nonans in ((100.0, True), (jnp.inf, False)):
+        info = MCLMCInfo(-1.0, energy_change, energy_change, nonans=True)
+        new_state, new_info = handle_high_energy(
+            state, state._replace(position=jnp.ones(_DIM)), info, key, cutoff
+        )
+        new_state, new_info = kernel_handle_nans(state, new_state, new_info, key)
+        assert bool(new_info.nonans) == nonans, energy_change
+        is_reverted = bool(jnp.all(new_state.position == state.position))
+        assert is_reverted == (energy_change > cutoff or not nonans)
 
 
 # ---------------------------------------------------------------------------

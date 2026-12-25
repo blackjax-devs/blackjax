@@ -47,6 +47,9 @@ class MCLMCInfo(NamedTuple):
         The difference in kinetic energy between the current and previous step.
     energy_change
         The difference in energy between the current and previous step.
+    nonans
+        False if the step diverged, i.e. gave a value that is not finite. The chain
+        then stays where it was, with a new momentum.
     """
 
     logdensity: float
@@ -267,6 +270,9 @@ def handle_nans(previous_state, next_state, info, key):
 
 def handle_high_energy(previous_state, next_state, info, key, cutoff):
     new_momentum = generate_unit_vector(key, previous_state.position)
+    # An infinite change is a divergence, which `handle_nans` can no longer see in
+    # a reverted state.
+    info = info._replace(nonans=info.nonans & jnp.isfinite(info.energy_change))
 
     state, info = jax.lax.cond(
         jnp.abs(info.energy_change) > cutoff,
