@@ -197,7 +197,9 @@ def build_kernel(cov_svd: CovarianceSVD):
 
         # Propose a new y
         temp = Gamma_1 * (U_x / (0.5 * delta) + U_grad_x)
-        temp = temp + jnp.sqrt(Gamma_2) * jax.random.normal(y_key, position_flat.shape)
+        temp = temp + jnp.sqrt(Gamma_2) * jax.random.normal(
+            y_key, position_flat.shape, position_flat.dtype
+        )
         y = unravel_fn(U @ temp)
 
         # Bookkeeping
