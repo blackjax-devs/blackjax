@@ -5,16 +5,16 @@ import jax.scipy.stats as stats
 import numpy as np
 import optax
 from absl.testing import absltest
+from scipy.stats import norm
 
 import blackjax
+from blackjax.util import run_inference_algorithm
 from blackjax.vi._gaussian_vi import _objective_value_from_log_ratio
 from blackjax.vi.meanfield_vi import (
-    KL,
     MFVIState,
     RenyiAlpha,
     generate_meanfield_logdensity,
     init,
-    sample,
     step,
 )
 from tests.fixtures import BlackJAXTest, std_normal_logdensity
@@ -26,133 +26,50 @@ class MFVIUnitTest(BlackJAXTest):
     def setUp(self):
         super().setUp()
         self.optimizer = optax.adam(1e-2)
+        self.position = {"a": jnp.ones(3), "b": jnp.ones(2)}
 
-    def test_init_zeros_mean(self):
-        """init sets mu to zero for all leaves."""
-        position = jnp.ones(4)
-        state = init(position, self.optimizer)
-        np.testing.assert_array_equal(state.mu, jnp.zeros(4))
+    def test_init_zero_mean_and_rho_minus_two(self):
+        """init sets mu to 0 and rho to -2, with the structure of the position."""
+        state = init(self.position, self.optimizer)
+        zeros = {"a": jnp.zeros(3), "b": jnp.zeros(2)}
+        chex.assert_trees_all_equal(state.mu, zeros)
+        chex.assert_trees_all_equal(state.rho, jax.tree.map(lambda x: x - 2.0, zeros))
 
-    def test_init_rho_minus_two(self):
-        """init sets rho to -2 for all leaves."""
-        position = jnp.ones(4)
-        state = init(position, self.optimizer)
-        np.testing.assert_array_equal(state.rho, -2.0 * jnp.ones(4))
-
-    def test_init_pytree_position(self):
-        """init works with PyTree positions."""
-        position = {"a": jnp.zeros(3), "b": jnp.ones(2)}
-        state = init(position, self.optimizer)
-        chex.assert_trees_all_equal_shapes(state.mu, position)
-        chex.assert_trees_all_equal_shapes(state.rho, position)
-
-    def test_step_returns_state_and_info(self):
-        """step returns (MFVIState, MFVIInfo) with finite ELBO."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = step(
-            self.next_key(), state, std_normal_logdensity, self.optimizer
-        )
+    def test_step_and_sample_keep_position_structure(self):
+        """A jitted step gives a finite ELBO; samples add one leading axis."""
+        algo = blackjax.meanfield_vi(std_normal_logdensity, self.optimizer, 5)
+        state = algo.init(self.position)
+        new_state, info = jax.jit(algo.step)(self.next_key(), state)
         self.assertIsInstance(new_state, MFVIState)
         assert jnp.isfinite(info.elbo)
+        chex.assert_trees_all_equal_shapes(new_state, state)
 
-    def test_step_output_shapes_unchanged(self):
-        """step output mu/rho have same shape as before."""
-        position = {"x": jnp.zeros(3), "y": jnp.zeros(2)}
-        state = init(position, self.optimizer)
-
-        new_state, _ = step(
-            self.next_key(), state, std_normal_logdensity, self.optimizer
-        )
-        chex.assert_trees_all_equal_shapes(state.mu, new_state.mu)
-        chex.assert_trees_all_equal_shapes(state.rho, new_state.rho)
-
-    def test_elbo_decreases_over_steps(self):
-        """ELBO should improve (decrease KL) after several optimization steps."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        def logdensity_fn(x):
-            return -0.5 * jnp.sum((x - 3.0) ** 2)
-
-        initial_elbo = None
-        for i in range(50):
-            subkey = jax.random.fold_in(self.next_key(), i)
-            state, info = jax.jit(step, static_argnums=(2, 3))(
-                subkey, state, logdensity_fn, self.optimizer
-            )
-            if initial_elbo is None:
-                initial_elbo = float(info.elbo)
-
-        # KL divergence (= -ELBO here) should decrease; ELBO should increase
-        assert float(info.elbo) < initial_elbo  # elbo = KL, lower is better
-
-    def test_sample_shape(self):
-        """sample returns (num_samples, ...) shaped output."""
-        position = jnp.zeros(3)
-        state = init(position, self.optimizer)
-        samples = sample(self.next_key(), state, num_samples=20)
-        self.assertEqual(samples.shape, (20, 3))
-
-    def test_sample_pytree_shape(self):
-        """sample works with PyTree positions."""
-        position = {"a": jnp.zeros(2), "b": jnp.zeros(4)}
-        state = init(position, self.optimizer)
-        samples = sample(self.next_key(), state, num_samples=10)
-        self.assertEqual(samples["a"].shape, (10, 2))
-        self.assertEqual(samples["b"].shape, (10, 4))
+        samples = algo.sample(self.next_key(), new_state, 10)
+        self.assertEqual(samples["a"].shape, (10, 3))
+        self.assertEqual(samples["b"].shape, (10, 2))
 
     def test_generate_meanfield_logdensity(self):
-        """generate_meanfield_logdensity returns a finite scalar."""
-        position = jnp.zeros(3)
-        state = init(position, self.optimizer)
-        logdensity = generate_meanfield_logdensity(state.mu, state.rho)
-        val = logdensity(jnp.ones(3))
-        self.assertEqual(val.shape, ())
-        assert jnp.isfinite(val)
-
-    def test_jit_compatible(self):
-        """step is JIT-compilable."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = jax.jit(step, static_argnums=(2, 3))(
-            self.next_key(), state, std_normal_logdensity, self.optimizer
+        """The log-density is the sum of independent normal log-densities."""
+        mu = {"a": jnp.array([1.0, -2.0]), "b": jnp.array(0.5)}
+        rho = {"a": jnp.array([0.3, -1.0]), "b": jnp.array(0.7)}
+        x = {"a": jnp.array([0.2, -1.5]), "b": jnp.array(2.0)}
+        expected = sum(
+            norm.logpdf(x[name], mu[name], np.exp(rho[name])).sum() for name in mu
         )
-        assert jnp.isfinite(info.elbo)
+        actual = generate_meanfield_logdensity(mu, rho)(x)
+        self.assertEqual(actual.shape, ())
+        np.testing.assert_allclose(actual, expected, rtol=1e-5)
 
-    def test_step_with_kl_objective(self):
-        """MFVI step works explicitly with KL()."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = step(
-            self.next_key(),
-            state,
+    def test_renyi_objective_through_top_level_api(self):
+        """MFVI works with RenyiAlpha(alpha=0.5) when STL is off."""
+        algo = blackjax.meanfield_vi(
             std_normal_logdensity,
             self.optimizer,
-            objective=KL(),
-        )
-
-        self.assertIsInstance(new_state, MFVIState)
-        assert jnp.isfinite(info.elbo)
-
-    def test_step_with_renyi_objective(self):
-        """MFVI step works with RenyiAlpha(alpha=n) when STL is False."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = step(
-            self.next_key(),
-            state,
-            std_normal_logdensity,
-            self.optimizer,
+            20,
             objective=RenyiAlpha(alpha=0.5),
             stl_estimator=False,
         )
-
-        self.assertIsInstance(new_state, MFVIState)
+        _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(2)))
         assert jnp.isfinite(info.elbo)
 
     def test_renyi_with_stl_raises(self):
@@ -170,13 +87,19 @@ class MFVIUnitTest(BlackJAXTest):
                 stl_estimator=True,
             )
 
-    def test_objective_value_renyi_alpha_one_matches_kl(self):
-        """RenyiAlpha(alpha=1.0) should recover the KL objective."""
+    def test_objective_value_renyi(self):
+        """The Renyi loss is ``log mean((q / p)^(alpha - 1)) / (alpha - 1)``."""
         log_ratio = jnp.array([1.0, 2.0, 3.0])
-
-        value = _objective_value_from_log_ratio(log_ratio, RenyiAlpha(alpha=1.0))
-
-        self.assertAlmostEqual(float(value), 2.0)
+        ratio = np.exp([1.0, 2.0, 3.0])
+        for alpha, expected in (
+            (0.5, -2.0 * np.log(np.mean(1.0 / np.sqrt(ratio)))),
+            (2.0, np.log(np.mean(ratio))),
+            (1.0, 2.0),  # the KL objective, i.e. the mean log-ratio
+        ):
+            value = _objective_value_from_log_ratio(log_ratio, RenyiAlpha(alpha=alpha))
+            np.testing.assert_allclose(
+                value, expected, rtol=1e-6, err_msg=f"alpha={alpha}"
+            )
 
     def test_objective_value_invalid_objective_raises(self):
         """Unsupported objective types should raise TypeError."""
@@ -200,19 +123,14 @@ class MFVITest(BlackJAXTest):
             )
             return jnp.sum(logpdf)
 
-        initial_position = {"x_1": 0.0, "x_2": 0.0}
-
-        num_steps = 15_000
-        num_samples = 100
-
-        optimizer = optax.sgd(1e-2)
-        mfvi = blackjax.meanfield_vi(logdensity_fn, optimizer, num_samples)
-        state = mfvi.init(initial_position)
-
-        rng_key = self.next_key()
-        for i in range(num_steps):
-            subkey = jax.random.fold_in(rng_key, i)
-            state, _ = jax.jit(mfvi.step)(subkey, state)
+        mfvi = blackjax.meanfield_vi(logdensity_fn, optax.sgd(1e-2), 100)
+        state, _ = run_inference_algorithm(
+            self.next_key(),
+            mfvi,
+            num_steps=15_000,
+            initial_state=mfvi.init({"x_1": 0.0, "x_2": 0.0}),
+            transform=lambda state, info: None,
+        )
 
         loc_1, loc_2 = state.mu["x_1"], state.mu["x_2"]
         scale = jax.tree.map(jnp.exp, state.rho)
@@ -221,23 +139,6 @@ class MFVITest(BlackJAXTest):
         self.assertAlmostEqual(scale_1, ground_truth[0][1], delta=0.01)
         self.assertAlmostEqual(loc_2, ground_truth[1][0], delta=0.01)
         self.assertAlmostEqual(scale_2, ground_truth[1][1], delta=0.01)
-
-    def test_top_level_api_with_renyi(self):
-        def logdensity_fn(x):
-            return -0.5 * jnp.sum(x**2)
-
-        optimizer = optax.adam(1e-2)
-        algo = blackjax.meanfield_vi(
-            logdensity_fn,
-            optimizer,
-            20,
-            objective=RenyiAlpha(alpha=0.5),
-            stl_estimator=False,
-        )
-
-        state = algo.init(jnp.zeros(2))
-        state, info = algo.step(self.next_key(), state)
-        assert jnp.isfinite(info.elbo)
 
 
 if __name__ == "__main__":

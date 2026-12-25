@@ -7,6 +7,7 @@ import numpy as np
 from absl.testing import absltest
 
 import blackjax
+from blackjax.vi.multipathfinder import MultipathfinderState
 from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
 
@@ -25,35 +26,44 @@ class MultipathfinderTest(BlackJAXTest):
         initial_positions = jax.random.normal(key_init, (n_paths, ndim))
 
         algo = blackjax.multipathfinder(logdensity_fn)
-        state, info = algo.init(key_run, initial_positions, num_samples=100)
+        init = jax.jit(lambda key, x: algo.init(key, x, num_samples=1000))
+        state, _ = init(key_run, initial_positions)
 
         # State should have one PathfinderState per path.
-        assert jax.tree.leaves(state.path_states.position)[0].shape[0] == n_paths
+        assert state.path_states.position.shape == (n_paths, ndim)
 
         # samples, logp, logq should have shape (n_paths, num_samples, ...).
-        assert state.samples.shape == (n_paths, 100, ndim)
-        assert state.logp.shape == (n_paths, 100)
-        assert state.logq.shape == (n_paths, 100)
+        assert state.samples.shape == (n_paths, 1000, ndim)
+        assert state.logp.shape == (n_paths, 1000)
+        assert state.logq.shape == (n_paths, 1000)
+        expected_logp = jax.vmap(jax.vmap(logdensity_fn))(state.samples)
+        np.testing.assert_allclose(state.logp, expected_logp, rtol=1e-4)
 
         # Draw samples and check that the mean is close to true_mean.
         samples = algo.sample(key_sample, state, 2000)
         np.testing.assert_allclose(samples.mean(0), true_mean, atol=0.2)
 
-    def test_step_is_noop(self):
-        """The step function should return the same state unchanged."""
-        ndim = 2
-        n_paths = 2
-
-        key_init, key_run, key_step = jax.random.split(self.next_key(), 3)
-        initial_positions = jax.random.normal(key_init, (n_paths, ndim))
-
-        algo = blackjax.multipathfinder(std_normal_logdensity)
-        state, _ = algo.init(key_run, initial_positions, num_samples=20)
-        new_state, info = algo.step(key_step, state)
-
-        # State should be identical after step.
-        np.testing.assert_array_equal(state.logp, new_state.logp)
+        # The algorithm is one-shot: a step returns the state unchanged.
+        new_state, info = algo.step(key_sample, state)
+        assert new_state is state, "step changed the state"
         assert info is None
+
+    def test_sample_follows_importance_weights(self):
+        """Draws come from the pool of all paths, in proportion to ``p / q``."""
+        path_of_draw = jnp.broadcast_to(jnp.arange(3.0)[:, None], (3, 20))
+        # Path 1 holds all the mass, as its approximation is far too thin there.
+        logq = jnp.array([1.0, -2.0, 0.0])[:, None] * jnp.ones((3, 20))
+        state = MultipathfinderState(
+            path_states=None,
+            samples={"path": path_of_draw, "column": jnp.tile(jnp.arange(20), (3, 1))},
+            logp=logq + 30.0 * (path_of_draw == 1),
+            logq=logq,
+        )
+        algo = blackjax.multipathfinder(std_normal_logdensity)
+        samples = algo.sample(self.next_key(), state, 200)
+        np.testing.assert_array_equal(samples["path"], np.ones(200))
+        # Its 20 draws have equal weights, so that all of them show up.
+        assert len(np.unique(samples["column"])) > 10
 
 
 if __name__ == "__main__":

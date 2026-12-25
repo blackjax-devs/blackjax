@@ -20,6 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.flatten_util import ravel_pytree
+from jax.scipy.stats import multivariate_normal
 
 import blackjax
 
@@ -192,6 +193,27 @@ def assert_grand_mean_within_robust_tolerance(
         f"(difference {abs(grand_mean - expected_mean):.6f} >= threshold {threshold:.6f}). "
         f"atol_floor={atol_floor:.3f}, robust_se={robust_se:.6f}, n_chains={n_chains:d}."
     )
+
+
+def normal_mean_model(rng_key, true_mean, true_cov, num_observations):
+    """Posterior of a Gaussian mean, with a standard normal prior and known covariance.
+
+    Returns the unnormalized log density, the exact posterior mean and the exact
+    posterior covariance, given ``num_observations`` simulated observations.
+    """
+    observed = jax.random.multivariate_normal(
+        rng_key, true_mean, true_cov, shape=(num_observations,)
+    )
+    prior_mean, prior_cov = jnp.zeros_like(true_cov[0]), jnp.eye(len(true_cov))
+    precision = jnp.linalg.inv(true_cov)
+    posterior_cov = jnp.linalg.inv(prior_cov + num_observations * precision)
+    posterior_mean = posterior_cov @ precision @ observed.sum(0)
+
+    def logdensity(x):
+        logprior = multivariate_normal.logpdf(x, prior_mean, prior_cov)
+        return logprior + multivariate_normal.logpdf(observed, x, true_cov).sum()
+
+    return logdensity, posterior_mean, posterior_cov
 
 
 MCMC_DIM = 2

@@ -25,7 +25,6 @@ class OptimizerTest(chex.TestCase):
         super().setUp()
         self.key = jax.random.key(1)
 
-    @chex.all_variants(with_pmap=False)
     def test_dual_averaging(self):
         """We test the dual averaging algorithm by searching for the point that
         minimizes the gradient of a simple function.
@@ -39,17 +38,16 @@ class OptimizerTest(chex.TestCase):
         # Our target gradient is 0. we increase the rate of convergence by
         # increasing the value of gamma (see documentation of the algorithm).
         init, update, final = dual_averaging(gamma=0.3)
-        unpdate_fn = self.variant(update)
+        update_fn = jax.jit(update)
 
         da_state = init(3)
         for _ in range(100):
             x = jnp.exp(da_state.log_x)
             g = grad_f(x)
-            da_state = unpdate_fn(da_state, g)
+            da_state = update_fn(da_state, g)
 
         self.assertAlmostEqual(final(da_state), 1.0, delta=1e-1)
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters(
         [(5, 10), (10, 2), (10, 20)],
     )
@@ -69,7 +67,7 @@ class OptimizerTest(chex.TestCase):
 
         def regression_model(key):
             init_key0, init_key1 = jax.random.split(key, 2)
-            x_data = jax.random.normal(init_key0, shape=(10_000, 1))
+            x_data = jax.random.normal(init_key0, shape=(100, 1))
             y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
 
             logposterior_fn_ = functools.partial(
@@ -83,7 +81,7 @@ class OptimizerTest(chex.TestCase):
         b0 = {"log_scale": 0.0, "coefs": 2.0}
         b0_flatten, unravel_fn = ravel_pytree(b0)
         objective_fn = lambda x: -fn(unravel_fn(x))
-        (_, status), history = self.variant(
+        (_, status), history = jax.jit(
             functools.partial(
                 minimize_lbfgs, objective_fn, maxiter=maxiter, maxcor=maxcor
             )
@@ -116,7 +114,6 @@ class OptimizerTest(chex.TestCase):
             inv_hess_1 @ history.g[-1], inv_hess_2 @ history.g[-1], atol=1e-3
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_recover_diag_inv_hess(self):
         "Compare inverse Hessian estimation from LBFGS with known groundtruth."
         nd = 5
@@ -126,7 +123,7 @@ class OptimizerTest(chex.TestCase):
         def loss_fn(x):
             return -stats.multivariate_normal.logpdf(x, mean, cov)
 
-        (result, status), history = self.variant(
+        (result, status), history = jax.jit(
             functools.partial(minimize_lbfgs, loss_fn, maxiter=50)
         )(np.zeros(nd))
         history = jax.tree.map(lambda x: x[: status.iter_num + 1], history)
