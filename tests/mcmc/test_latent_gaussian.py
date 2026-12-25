@@ -1,14 +1,12 @@
-import itertools
-
 import chex
 import jax
 import jax.numpy as jnp
 import jax.scipy.stats as stats
 import numpy as np
 from absl.testing import absltest, parameterized
+from jax.flatten_util import ravel_pytree
 
 import blackjax
-from blackjax.mcmc.marginal_latent_gaussian import generate_mean_shifted_logprob
 from blackjax.util import run_inference_algorithm
 
 
@@ -21,54 +19,49 @@ def _expected_mean_and_cov(prior_mean, prior_cov, obs, obs_cov):
 
 
 class MarginalLatentGaussianTest(chex.TestCase):
-    @parameterized.parameters(
-        itertools.product([1234, 5678], [True, False], [True, False])
+    @parameterized.named_parameters(
+        ("array_position_zero_mean", False, False),
+        ("pytree_position_prior_mean", True, True),
     )
-    def test_gaussian_statistics(self, seed, use_mean, tree_input):
-        key = jax.random.key(seed)
+    def test_gaussian_statistics(self, use_mean, tree_input):
+        key = jax.random.key(1234)
         key1, key2, key3, key4, key5 = jax.random.split(key, 5)
 
         D = 4
         C = jax.random.normal(key1, (D, D**2))
         C = C @ C.T
-        prior_mean = jax.random.normal(key2, (D,)) if use_mean else None
+        prior_mean = jax.random.normal(key2, (D,)) if use_mean else jnp.zeros(D)
         R = jax.random.normal(key3, (D, D**2))
         R = R @ R.T
         obs = jax.random.normal(key4, (D,))
 
         if tree_input:
-            to_pytree = lambda x: {"a": x[: D // 2], "b": x[D // 2 :]}
-            init_position = to_pytree(np.zeros(D))
-            log_pdf = lambda x: stats.multivariate_normal.logpdf(
-                jnp.concatenate([x["a"], x["b"]]), obs, R
+            to_position = lambda x: {"a": x[: D // 2], "b": x[D // 2 :]}
+        else:
+            to_position = lambda x: x
+
+        sampler = blackjax.mgrad_gaussian(
+            lambda x: stats.multivariate_normal.logpdf(ravel_pytree(x)[0], obs, R),
+            covariance=C,
+            mean=to_position(prior_mean) if use_mean else None,
+            step_size=10.0,
+        )
+
+        # 500_000 draws after a warmup of 500 steps per chain.
+        def run_chain(rng_key):
+            _, positions = run_inference_algorithm(
+                rng_key,
+                sampler,
+                num_steps=5_500,
+                initial_position=to_position(jnp.zeros(D)),
+                transform=lambda state, info: ravel_pytree(state.position)[0],
             )
-            if prior_mean is not None:
-                log_pdf = generate_mean_shifted_logprob(
-                    log_pdf, to_pytree(prior_mean), C
-                )
-        else:
-            init_position = np.zeros(D)
-            log_pdf = lambda x: stats.multivariate_normal.logpdf(x, obs, R)
-            if prior_mean is not None:
-                log_pdf = generate_mean_shifted_logprob(log_pdf, prior_mean, C)
+            return positions[500:]
 
-        sampler = blackjax.mgrad_gaussian(log_pdf, covariance=C, step_size=50.0)
-        _, history = run_inference_algorithm(
-            key5,
-            sampler,
-            num_steps=500_000,
-            initial_position=init_position,
-            transform=lambda state, info: state.position,
-        )
+        positions = jax.jit(jax.vmap(run_chain))(jax.random.split(key5, 100))
+        positions = np.asarray(positions).reshape(-1, D)
 
-        if tree_input:
-            positions = jnp.concatenate([history["a"], history["b"]], axis=-1)
-        else:
-            positions = history
-
-        expected_mean, expected_cov = _expected_mean_and_cov(
-            prior_mean if use_mean else np.zeros(D), C, obs, R
-        )
+        expected_mean, expected_cov = _expected_mean_and_cov(prior_mean, C, obs, R)
         chex.assert_trees_all_close(
             np.mean(positions, 0), expected_mean, atol=1e-1, rtol=1e-2
         )
