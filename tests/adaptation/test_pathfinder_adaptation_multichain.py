@@ -164,6 +164,16 @@ def test_counts_below_one_raise(name, value):
         )
 
 
+def test_unknown_imm_estimator_raises():
+    with pytest.raises(ValueError, match="lbfgs_psis_mixtrue"):
+        blackjax.pathfinder_adaptation(
+            blackjax.hmc,
+            std_normal_logdensity,
+            n_paths=2,
+            imm_estimator="lbfgs_psis_mixtrue",
+        )
+
+
 def test_imm_estimator_warns_on_single_path():
     """Passing imm_estimator='psis_empirical' on single-path dispatch raises UserWarning."""
     with pytest.warns(UserWarning, match="imm_estimator"):

@@ -418,6 +418,11 @@ def pathfinder_adaptation(
         raise ValueError(f"num_chains must be >= 1, got {num_chains}")
     if n_paths is not None and n_paths < 1:
         raise ValueError(f"n_paths must be >= 1 or None, got {n_paths}")
+    if imm_estimator not in ("lbfgs_psis_mixture", "psis_empirical"):
+        raise ValueError(
+            "imm_estimator must be 'lbfgs_psis_mixture' or 'psis_empirical', "
+            f"got {imm_estimator!r}"
+        )
 
     effective_n_paths = n_paths if n_paths is not None else num_chains
 
