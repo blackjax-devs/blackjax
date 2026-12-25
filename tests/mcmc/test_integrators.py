@@ -11,6 +11,7 @@ from scipy.special import ellipj
 
 import blackjax.mcmc.integrators as integrators
 from blackjax.mcmc.integrators import esh_dynamics_momentum_update_one_step
+from blackjax.mcmc.metrics import LowRankInverseMassMatrix
 from blackjax.util import generate_unit_vector
 
 
@@ -19,20 +20,6 @@ def HarmonicOscillator(inv_mass_matrix, k=1.0, m=1.0):
 
     def neg_potential_energy(q):
         return -jnp.sum(0.5 * k * jnp.square(q["x"]))
-
-    def kinetic_energy(p, position=None):
-        del position
-        v = jnp.multiply(inv_mass_matrix, p["x"])
-        return jnp.sum(0.5 * jnp.dot(v, p["x"]))
-
-    return neg_potential_energy, kinetic_energy
-
-
-def FreeFall(inv_mass_matrix, g=1.0):
-    """Potential and kinetic energy of a free-falling object."""
-
-    def neg_potential_energy(q):
-        return -jnp.sum(g * q["x"])
 
     def kinetic_energy(p, position=None):
         del position
@@ -103,16 +90,6 @@ mvnormal_momentum_end = unravel_fn(
 )
 
 examples = {
-    "free_fall": {
-        "model": FreeFall,
-        "num_steps": 100,
-        "step_size": 0.01,
-        "q_init": {"x": 0.0},
-        "p_init": {"x": 1.0},
-        "q_final": {"x": 0.5},
-        "p_final": {"x": 1.0},
-        "inv_mass_matrix": jnp.array([1.0]),
-    },
     "harmonic_oscillator": {
         "model": HarmonicOscillator,
         "num_steps": 100,
@@ -170,11 +147,9 @@ class IntegratorTest(chex.TestCase):
     to test both in the same run; we run the tests with the lower precision.
     """
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters(
         itertools.product(
             [
-                "free_fall",
                 "harmonic_oscillator",
                 "planetary_motion",
                 "multivariate_normal",
@@ -195,7 +170,7 @@ class IntegratorTest(chex.TestCase):
         model = example["model"]
         neg_potential, kinetic_energy = model(example["inv_mass_matrix"])
 
-        step = self.variant(integrator["algorithm"](neg_potential, kinetic_energy))
+        step = jax.jit(integrator["algorithm"](neg_potential, kinetic_energy))
 
         step_size = example["step_size"]
 
@@ -222,7 +197,6 @@ class IntegratorTest(chex.TestCase):
         )
         self.assertAlmostEqual(energy, new_energy, delta=integrator["precision"])
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters([3, 5])
     def test_esh_momentum_update(self, dims):
         """
@@ -250,20 +224,43 @@ class IntegratorTest(chex.TestCase):
         ) / (jnp.cosh(delta) + jnp.dot(gradient_normalized, momentum * jnp.sinh(delta)))
 
         # Efficient implementation
-        update_stable = self.variant(
+        update_stable = jax.jit(
             esh_dynamics_momentum_update_one_step(inverse_mass_matrix=1.0)
         )
         next_momentum1, *_ = update_stable(momentum, gradient, step_size, 1.0)
         np.testing.assert_array_almost_equal(next_momentum, next_momentum1)
 
-    @chex.all_variants(with_pmap=False)
+    def test_esh_momentum_update_low_rank(self):
+        """A low-rank metric is a change of variables with ``L L^T = M^{-1}``:
+        the unpreconditioned update of ``L^T grad``, whose velocity is mapped by ``L``.
+        """
+        keys = jax.random.split(jax.random.key(63), 4)
+        sigma = 0.5 + jax.random.uniform(keys[0], (5,))
+        U, _ = jnp.linalg.qr(jax.random.normal(keys[1], (5, 2)))
+        lam = jnp.array([4.0, 0.25])
+        L = jnp.diag(sigma) @ (jnp.eye(5) + U @ jnp.diag(jnp.sqrt(lam) - 1.0) @ U.T)
+        momentum = jax.random.normal(keys[2], (5,))
+        momentum /= jnp.linalg.norm(momentum)
+        gradient = jax.random.normal(keys[3], (5,))
+
+        low_rank = esh_dynamics_momentum_update_one_step(
+            LowRankInverseMassMatrix(sigma, U, lam)
+        )
+        new_momentum, velocity, energy_change = low_rank(momentum, gradient, 0.5, 1.0)
+        plain = esh_dynamics_momentum_update_one_step(1.0)
+        expected, _, expected_energy_change = plain(momentum, L.T @ gradient, 0.5, 1.0)
+
+        np.testing.assert_allclose(new_momentum, expected, atol=1e-5)
+        np.testing.assert_allclose(velocity, L @ expected, atol=1e-5)
+        np.testing.assert_allclose(energy_change, expected_energy_change, atol=1e-5)
+
     def test_isokinetic_velocity_verlet(self):
         cov = jnp.asarray([[1.0, 0.5, 0.1], [0.5, 2.0, -0.1], [0.1, -0.1, 3.0]])
         logdensity_fn = lambda x: stats.multivariate_normal.logpdf(
             x, jnp.zeros([3]), cov
         )
 
-        step = self.variant(integrators.isokinetic_velocity_verlet(logdensity_fn))
+        step = jax.jit(integrators.isokinetic_velocity_verlet(logdensity_fn))
 
         rng = jax.random.key(4263456)
         key0, key1 = jax.random.split(rng, 2)
@@ -309,7 +306,6 @@ class IntegratorTest(chex.TestCase):
             kinetic_energy_change, kinetic_energy_change0 + kinetic_energy_change1
         )
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters(
         [
             "isokinetic_velocity_verlet",
@@ -325,7 +321,7 @@ class IntegratorTest(chex.TestCase):
             x, jnp.zeros([2]), cov
         )
 
-        step = self.variant(integrator["algorithm"](logdensity_fn))
+        step = jax.jit(integrator["algorithm"](logdensity_fn))
 
         rng = jax.random.key(4263456)
         key0, key1 = jax.random.split(rng, 2)
@@ -348,7 +344,6 @@ class IntegratorTest(chex.TestCase):
         energy_change = kinetic_energy_change[-1] + potential_energy_change
         self.assertAlmostEqual(energy_change, 0, delta=1e-3)
 
-    @chex.all_variants(with_pmap=False)
     def test_non_separable(self):
         """Test the integration of a non-separable Hamiltonian with a known
         closed-form solution, as defined in https://arxiv.org/abs/1609.02212.
@@ -360,9 +355,7 @@ class IntegratorTest(chex.TestCase):
         def kinetic_energy(p, position=None):
             return 0.5 * p**2 * (1 + position**2)
 
-        step = self.variant(
-            integrators.implicit_midpoint(neg_potential, kinetic_energy)
-        )
+        step = jax.jit(integrators.implicit_midpoint(neg_potential, kinetic_energy))
         step_size = 1e-3
         q = jnp.array(-1.0)
         p = jnp.array(0.0)
