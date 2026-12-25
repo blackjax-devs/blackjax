@@ -324,16 +324,22 @@ def test_structural_noop_gaussian(integrator, name):
 
 
 def test_laps_eps_halving_fires_on_divergence():
-    """LAPS eps-halving safety fires on a divergent step."""
+    """A divergent LAPS step keeps the position, refreshes the momentum and
+    halves the step size."""
     adap_state, adaptation = _adaptation_state(step_size=100.0)
     laps_kernel = laps_build_kernel(_bounded_target, ndims=_DIM)
 
     init_key, kernel_key = jax.random.split(jax.random.key(42))
     init_state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
-    _, stats = laps_kernel(kernel_key, init_state, adap_state)
+    new_state, stats = laps_kernel(kernel_key, init_state, adap_state)
     assert float(stats["nans"]) > 0.0, (
         f"LAPS nans must be >0 at ss=100 (got {stats['nans']})"
     )
+
+    assert jnp.all(new_state.position == init_state.position)
+    # With the old momentum, and no noise in the first step, the next step from
+    # this position would diverge in the same way.
+    assert jnp.all(new_state.momentum != init_state.momentum)
 
     new_adap_state, _ = adaptation.update(
         adap_state, _etheta(rejection_rate_nans=stats["nans"])
