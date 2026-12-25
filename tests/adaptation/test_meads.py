@@ -125,6 +125,12 @@ class TestMEADSAdaptation(BlackJAXTest):
         with pytest.raises(ValueError, match="divisible"):
             blackjax.meads_adaptation(make_logdensity(), num_chains=10, num_folds=4)
 
+    def test_one_chain_per_fold_raises(self):
+        """Its variance is zero, so every adapted parameter was NaN."""
+        warmup = blackjax.meads_adaptation(make_logdensity(), num_chains=4, num_folds=4)
+        with pytest.raises(ValueError, match="2 chains per fold"):
+            warmup.run(self.next_key(), jnp.eye(4, 2), num_steps=2)
+
     def test_invalid_num_folds(self):
         """Should raise if num_folds < 1."""
         with pytest.raises(ValueError, match="num_folds"):

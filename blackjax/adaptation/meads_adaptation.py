@@ -342,7 +342,8 @@ def meads_adaptation(
     logdensity_fn
         The log density probability density function from which we wish to sample.
     num_chains
-        Total number of chains. Must be divisible by ``num_folds``.
+        Total number of chains. Must be divisible by ``num_folds``, with at
+        least 2 chains per fold.
     num_folds
         Number of folds K to split chains into. Default is 4 as in the paper.
     step_size_multiplier
@@ -808,11 +809,16 @@ def maximum_eigenvalue(matrix: ArrayLikeTree) -> Array:
         A PyTree with equal batch shape as the first dimension of every leaf.
         The PyTree for each batch is flattened into a one dimensional array and
         these arrays are stacked vertically, giving a matrix with one row
-        for every batch.
+        for every batch. At least 2 rows are needed.
 
     """
     X = jax.vmap(lambda m: jax.flatten_util.ravel_pytree(m)[0])(matrix)
     n, _ = X.shape
+    if n < 2:
+        raise ValueError(
+            "The largest eigenvalue cannot be estimated from a single row. In MEADS "
+            "the rows are the chains of a fold: use at least 2 chains per fold."
+        )
     S = X @ X.T
     diag_S = jnp.diag(S)
     lamda = jnp.sum(diag_S) / n
