@@ -19,8 +19,11 @@ Coverage:
 - TestEvidenceSemantics: one-sided metric, equilibrium, and exploration evidence.
 """
 
+import types
+
 import jax.numpy as jnp
 
+from blackjax.adaptation.base import AdaptationInfo
 from blackjax.adaptation.meta import (
     build_meta_adaptation_core,
     build_multi_chain_meta_core,
@@ -87,6 +90,27 @@ class TestExtractMultiChainVerdictNewFields(BlackJAXTest):
         self.assertEqual(flags["chain_collinearity"], 0.75)
         self.assertEqual(flags["n_chains"], 8)
         self.assertIs(flags["pooled_draws_by_window"], pooled_draws)
+
+
+class TestBudget(BlackJAXTest):
+    """Steps and gradients spent, in the units of the arguments."""
+
+    def test_gradients_are_counted_from_the_info_of_the_run(self):
+        kernel_info = types.SimpleNamespace(num_integration_steps=jnp.array([3, 7]))
+        single = build_meta_adaptation_core(40000).init(10)
+        multi = build_multi_chain_meta_core(40000, n_chains=8).init(10)
+        for extract, state in (
+            (extract_meta_verdict, single),
+            (extract_multi_chain_verdict, multi),
+        ):
+            for info, expected in (
+                (AdaptationInfo(None, kernel_info, None), 10),
+                (kernel_info, 10),
+                (AdaptationInfo(None, None, None), -1),
+                (None, -1),
+            ):
+                verdict = extract(state, 40000, 1000, info)
+                self.assertEqual(verdict.budget_used_grads, expected)
 
 
 class TestEvidenceSemantics(BlackJAXTest):

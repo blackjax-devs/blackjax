@@ -47,6 +47,20 @@ from blackjax.adaptation.meta._state import (
 )
 
 
+def _count_gradients(adaptation_info: Any) -> int:
+    """Leapfrog steps of the warmup, or -1 if ``adaptation_info`` lacks them.
+
+    By default ``warmup.run()`` returns an ``AdaptationInfo``, which holds the
+    information of the kernel in its ``info`` field.  An ``adaptation_info_fn`` may
+    return that information itself.
+    """
+    import numpy as np
+
+    kernel_info = getattr(adaptation_info, "info", adaptation_info)
+    num_steps = getattr(kernel_info, "num_integration_steps", None)
+    return -1 if num_steps is None else int(np.asarray(num_steps).sum())
+
+
 def extract_meta_verdict(
     final_state: MetaAdaptationCoreState,
     max_grad_budget: int,
@@ -116,16 +130,6 @@ def extract_meta_verdict(
         max(num_warmup_steps - converged_at, 0) if converged_at >= 0 else 0
     )
 
-    # True gradient count from info stream
-    budget_used_grads = -1
-    if adaptation_info is not None:
-        try:
-            budget_used_grads = int(
-                np.asarray(adaptation_info.num_integration_steps).sum()
-            )
-        except AttributeError:
-            pass
-
     # Flags — mode_int is observed from the carry, not inferred.
     high_d_r2_mode = {
         _R2_DEFERRED: "deferred",
@@ -170,7 +174,7 @@ def extract_meta_verdict(
         exit_reason=exit_reason,
         budget_used_steps=budget_used,
         budget_returned_steps=budget_returned,
-        budget_used_grads=budget_used_grads,
+        budget_used_grads=_count_gradients(adaptation_info),
         r2_final=r2,
         s_gap_final=s_gap,
         transient_mixing_class="slow" if is_slow else "fast",
@@ -270,15 +274,6 @@ def extract_multi_chain_verdict(
     budget_returned = (
         max(num_warmup_steps - converged_at, 0) if converged_at >= 0 else 0
     )
-
-    budget_used_grads = -1
-    if adaptation_info is not None:
-        try:
-            budget_used_grads = int(
-                np.asarray(adaptation_info.num_integration_steps).sum()
-            )
-        except AttributeError:
-            pass
 
     high_d_r2_mode = {
         _R2_DEFERRED: "deferred",
@@ -401,7 +396,7 @@ def extract_multi_chain_verdict(
         exit_reason=exit_reason,
         budget_used_steps=budget_used,
         budget_returned_steps=budget_returned,
-        budget_used_grads=budget_used_grads,
+        budget_used_grads=_count_gradients(adaptation_info),
         r2_final=r2,
         s_gap_final=s_gap,
         transient_mixing_class="slow" if is_slow else "fast",
