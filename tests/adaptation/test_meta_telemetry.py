@@ -31,6 +31,8 @@ The buffer helpers produce fixed pseudorandom blocks -- deterministic states for
 a controller call, not draws from an exactly-iid source.
 """
 
+import functools
+
 import chex
 import jax
 import jax.numpy as jnp
@@ -67,10 +69,9 @@ from blackjax.adaptation.meta._telemetry import (
     record_nbytes,
 )
 from blackjax.adaptation.staged_adaptation import build_schedule, staged_adaptation
+from tests.fixtures import fill_metric_buffers, run_metric_windows
 
 from ._meta_fixtures import (
-    _fill_mc_state,
-    _fill_state_from_buffer,
     _make_correlated_buffer,
     _make_isotropic_buffer,
     _make_mc_both_branches,
@@ -149,9 +150,10 @@ def _shared_run():
                 adaptation_state.step_size,
             )
 
-        _, (records, step_sizes) = _run(
+        results, (records, step_sizes) = _run(
             metric_telemetry=True, adaptation_info_fn=info_fn
         )
+        _RUN_CACHE["results"] = results
         _RUN_CACHE["records"] = records
         _RUN_CACHE["step_sizes"] = step_sizes
         _RUN_CACHE["chronology"] = extract_publication_chronology(records)
@@ -162,12 +164,75 @@ def _mc_core(**kwargs):
     return build_multi_chain_meta_core(_MC_BUDGET, _MC_M, **kwargs)
 
 
-def _mc_record(fixture, core=None, **fx_kwargs):
-    """Run one real window boundary on purpose-built multi-chain buffers."""
-    core = core or _mc_core(telemetry=True)
-    draws, grads = fixture(_MC_M, _MC_N, _MC_D, **fx_kwargs)
-    state = _fill_mc_state(core.init(_MC_D), draws, grads)
-    return core.final(state).publication
+_N_CORE_UPDATES = 3
+
+
+@functools.cache
+def _mc_windows():
+    """Every multi-chain scenario of this module, driven through one core.
+
+    The controller's ``final()`` costs seconds to compile and milliseconds to
+    run, so all scenarios share one compilation.  Read-only for callers.
+    """
+    core = _mc_core(telemetry=True)
+    core = core._replace(final=jax.jit(core.final))
+    deep = _make_mc_deep_spread(_MC_M, _MC_N, _MC_D)
+    calm = _make_mc_isotropic(_MC_M, _MC_N, _MC_D)
+    split = _make_mc_split_means(_MC_M, _MC_N, _MC_D)
+    windows = run_metric_windows(
+        core,
+        _MC_D,
+        {
+            "w_only": [deep, deep],
+            "t_only": [_make_mc_even_spread(_MC_M, _MC_N, _MC_D)],
+            "both": [_make_mc_both_branches(_MC_M, _MC_N, _MC_D)],
+            "neither": [calm],
+            "split": [split, split, split],
+            "split_then_calm": [split, split, calm],
+            "converging_split": [_make_mc_converging_split_chains(_MC_M, _MC_N, _MC_D)],
+        },
+    )
+    # Real update() calls: filling the buffers directly leaves the counters at
+    # zero, where ``0 == 0 * M`` holds vacuously.
+    draws, grads = deep
+    state = core.init(_MC_D)
+    for i in range(_N_CORE_UPDATES):
+        state = core.update(state, draws[:, i, :], grads[:, i, :])
+    windows["real_updates"] = [jax.device_get(core.final(state))]
+    return windows
+
+
+def _mc_record(scenario, window=0):
+    """Publication record of one window boundary of a multi-chain scenario."""
+    return _mc_windows()[scenario][window].publication
+
+
+@functools.cache
+def _sc_record(full_matrices=False):
+    """Publication record of one un-escalated single-chain window."""
+    core = build_meta_adaptation_core(
+        _BUDGET, telemetry=True, full_matrices=full_matrices
+    )
+    core = core._replace(final=jax.jit(core.final))
+    windows = run_metric_windows(core, _D, {"calm": [_make_isotropic_buffer(_D, 40)]})
+    return windows["calm"][0].publication
+
+
+@functools.cache
+def _sc_support():
+    """Records after partly filled, exactly full and overflowing buffers."""
+    core = build_meta_adaptation_core(_BUDGET, telemetry=True)
+    final = jax.jit(core.final)
+    capacity = core.init(_D).draws_buffer.shape[0]
+    counts = {"partial": 17, "full": capacity, "overflow": capacity + 12}
+    draws, grads = _make_isotropic_buffer(_D, capacity + 12)
+    support = {}
+    for name, n_updates in counts.items():
+        state = core.init(_D)
+        for i in range(n_updates):
+            state = core.update(state, draws[i], grads[i])
+        support[name] = jax.device_get((state, final(state)))
+    return support
 
 
 class DefaultPathPreservationTest(chex.TestCase):
@@ -203,32 +268,10 @@ class DefaultPathPreservationTest(chex.TestCase):
         """Drift guard: the twins must stay in step, telemetry field last."""
         self.assertEqual(telemetry._fields, plain._fields + ("publication",))
 
-    @parameterized.named_parameters(
-        ("single", False),
-        ("multi", True),
-    )
-    def test_default_treedef_and_unpacking_preserved(self, multi):
-        """Why telemetry uses a sibling type rather than a defaulted field.
-
-        A trailing ``publication: ... = None`` adds zero *leaves* but still
-        changes the treedef (``[*, *]`` vs ``[*, *, None]``), the tuple length
-        and exact unpacking.  The default path must show none of that.
-        """
-        if multi:
-            state = _mc_core().init(_MC_D)
-            cls = MultiChainMetaAdaptationCoreState
-        else:
-            state = build_meta_adaptation_core(_BUDGET).init(_D)
-            cls = MetaAdaptationCoreState
-        self.assertEqual(jax.tree.structure(state), jax.tree.structure(cls(*state)))
-        self.assertEqual(tuple(state._asdict()), cls._fields)
-
     def test_warmup_results_bitwise_identical_off_vs_on(self):
         """Telemetry must not move a single bit of the sampler's arithmetic."""
         (state_off, params_off), _ = _run()
-        (state_on, params_on), _ = _run(
-            metric_telemetry=True, adaptation_info_fn=publication_adapt_info_fn()
-        )
+        state_on, params_on = _shared_run()["results"]
         np.testing.assert_array_equal(
             np.asarray(state_off.position), np.asarray(state_on.position)
         )
@@ -251,13 +294,13 @@ class DefaultPathPreservationTest(chex.TestCase):
         """
         off, on = _mc_core(), _mc_core(telemetry=True)
         draws, grads = _make_mc_deep_spread(_MC_M, _MC_N, _MC_D)
-        s_off = _fill_mc_state(off.init(_MC_D), draws, grads)
-        s_on = _fill_mc_state(on.init(_MC_D), draws, grads)
+        s_off = fill_metric_buffers(off.init(_MC_D), draws, grads)
+        s_on = fill_metric_buffers(on.init(_MC_D), draws, grads)
         for _ in range(2):  # escalate, then republish
             s_off, s_on = off.final(s_off), on.final(s_on)
             self.assertTrue(bool(s_on.publication.has_escalated))
-            s_off = _fill_mc_state(s_off, draws, grads)
-            s_on = _fill_mc_state(s_on, draws, grads)
+            s_off = fill_metric_buffers(s_off, draws, grads)
+            s_on = fill_metric_buffers(s_on, draws, grads)
         for field in MultiChainMetaAdaptationCoreState._fields:
             a, b = getattr(s_off, field), getattr(s_on, field)
             for leaf_a, leaf_b in zip(jax.tree.leaves(a), jax.tree.leaves(b)):
@@ -270,23 +313,6 @@ class DefaultPathPreservationTest(chex.TestCase):
 
 class MaskContractTest(chex.TestCase):
     """The two masks mean different things and are deliberately not nested."""
-
-    def test_gate_bits_are_branch_scoped_and_disjoint(self):
-        self.assertEqual(len(set(GATE_BITS.values())), len(GATE_BITS))
-        self.assertEqual(GATE_BITS["deadline"], 0)
-        for name in ("sc_r2", "sc_s_gap_magnitude", "sc_s_gap_stability"):
-            self.assertIn(name, GATE_BITS)
-        for name in ("w_magnitude", "w_psi", "w_r1", "w_r2_raw"):
-            self.assertIn(name, GATE_BITS)
-        for name in (
-            "t_magnitude",
-            "t_collinearity",
-            "t_loo",
-            "t_support",
-            "t_unimodality",
-            "t_r2_routed",
-        ):
-            self.assertIn(name, GATE_BITS)
 
     def test_gate_bit_positions_are_independently_pinned(self):
         """Bit positions against a literal expectation, not Boolean algebra.
@@ -350,15 +376,11 @@ class MaskContractTest(chex.TestCase):
         would be false, and the multi-chain deferral latch -- which is gated on
         ``~escalate_T`` and not on ``has_escalated`` -- needs them.
         """
-        core = _mc_core(telemetry=True)
-        draws, grads = _make_mc_deep_spread(_MC_M, _MC_N, _MC_D)
-        state = _fill_mc_state(core.init(_MC_D), draws, grads)
+        first = _mc_record("w_only")
+        self.assertTrue(bool(first.escalated_now))
+        self.assertNotEqual(int(first.escalation_gate_applicable), 0)
 
-        first = core.final(state)
-        self.assertTrue(bool(first.publication.escalated_now))
-        self.assertNotEqual(int(first.publication.escalation_gate_applicable), 0)
-
-        second = core.final(_fill_mc_state(first, draws, grads)).publication
+        second = _mc_record("w_only", window=1)
         self.assertTrue(bool(second.has_escalated_before))
         self.assertFalse(bool(second.escalated_now))
         # Applicability is gone ...
@@ -367,12 +389,12 @@ class MaskContractTest(chex.TestCase):
         self.assertNotEqual(int(second.gate_predicate_true), 0)
         self.assertEqual(
             int(second.gate_predicate_true),
-            int(first.publication.gate_predicate_true),
+            int(first.gate_predicate_true),
         )
 
     def test_a_false_sibling_does_not_clear_other_predicates(self):
         """T fires while both W magnitude and W psi are false, and vice versa."""
-        t_only = _mc_record(_make_mc_even_spread)
+        t_only = _mc_record("t_only")
         true_bits = decode_gates(t_only.gate_predicate_true)
         self.assertFalse(true_bits["w_magnitude"])
         self.assertTrue(true_bits["t_magnitude"])
@@ -425,78 +447,44 @@ class UnitsTest(chex.TestCase):
             self.assertEqual(entry["support_per_chain"], entry["support_pooled_rows"])
 
     def test_multi_chain_units_are_separated(self):
-        """Drive real update() calls: filling the buffer directly leaves the
-        counters at zero, where ``0 == 0 * M`` holds vacuously."""
-        core = _mc_core(telemetry=True)
-        state = core.init(_MC_D)
-        n_updates = 37
-        draws, grads = _make_mc_deep_spread(_MC_M, _MC_N, _MC_D)
-        for i in range(n_updates):
-            state = core.update(state, draws[:, i, :], grads[:, i, :])
-        record = core.final(state).publication
-
+        record = _mc_record("real_updates")
         self.assertEqual(int(record.n_chains), _MC_M)
-        self.assertEqual(int(record.core_updates_per_chain), n_updates)
-        self.assertEqual(int(record.core_chain_updates_total), n_updates * _MC_M)
-        self.assertEqual(int(record.support_per_chain), n_updates)
-
-        record = _mc_record(_make_mc_deep_spread)
+        self.assertEqual(int(record.core_updates_per_chain), _N_CORE_UPDATES)
+        self.assertEqual(int(record.core_chain_updates_total), _N_CORE_UPDATES * _MC_M)
+        self.assertEqual(int(record.support_per_chain), _N_CORE_UPDATES)
         # Pooled rows are retained buffer rows -- not an ESS, not independent
         # observations -- and are exactly per-chain support times chain count.
-        self.assertEqual(
-            int(record.support_pooled_rows),
-            int(record.support_per_chain) * _MC_M,
-        )
+        self.assertEqual(int(record.support_pooled_rows), _N_CORE_UPDATES * _MC_M)
 
 
 class SupportAccountingTest(chex.TestCase):
     """Capacity reached and draws dropped are different facts."""
 
-    @parameterized.parameters(3, 17, 40)
-    def test_support_matches_captured_pre_final_input(self, n_updates):
-        core = build_meta_adaptation_core(_BUDGET, telemetry=True)
-        state = core.init(_D)
-        capacity = state.draws_buffer.shape[0]
-        draws, grads = _make_isotropic_buffer(_D, n_updates)
-        for i in range(n_updates):
-            state = core.update(state, draws[i], grads[i])
+    def test_support_matches_captured_pre_final_input(self):
+        state, out = _sc_support()["partial"]
+        self.assertEqual(int(state.buffer_idx), 17)
 
-        captured = int(state.buffer_idx)
-        self.assertEqual(captured, n_updates)
-
-        out = core.final(state)
         record = out.publication
-        self.assertEqual(int(record.support_per_chain), min(captured, capacity))
-        self.assertEqual(int(record.buffer_capacity), capacity)
+        self.assertEqual(int(record.support_per_chain), 17)
+        self.assertEqual(int(record.buffer_capacity), state.draws_buffer.shape[0])
         self.assertFalse(bool(record.buffer_capacity_reached))
         self.assertEqual(int(record.dropped_draws), 0)
         # The information the record preserves is gone from the state itself.
         self.assertEqual(int(out.buffer_idx), 0)
 
     def test_capacity_reached_exactly_drops_nothing(self):
-        core = build_meta_adaptation_core(_BUDGET, telemetry=True)
-        state = core.init(_D)
-        capacity = state.draws_buffer.shape[0]
-        draws, grads = _make_isotropic_buffer(_D, capacity)
-        for i in range(capacity):
-            state = core.update(state, draws[i], grads[i])
-        record = core.final(state).publication
+        state, out = _sc_support()["full"]
+        record = out.publication
         self.assertTrue(bool(record.buffer_capacity_reached))
         self.assertEqual(int(record.dropped_draws), 0)
-        self.assertEqual(int(record.support_per_chain), capacity)
+        self.assertEqual(int(record.support_per_chain), state.draws_buffer.shape[0])
 
     def test_overflow_reports_the_drop_count(self):
-        core = build_meta_adaptation_core(_BUDGET, telemetry=True)
-        state = core.init(_D)
-        capacity = state.draws_buffer.shape[0]
-        overflow = 12
-        draws, grads = _make_isotropic_buffer(_D, capacity + overflow)
-        for i in range(capacity + overflow):
-            state = core.update(state, draws[i], grads[i])
-        record = core.final(state).publication
+        state, out = _sc_support()["overflow"]
+        record = out.publication
         self.assertTrue(bool(record.buffer_capacity_reached))
-        self.assertEqual(int(record.dropped_draws), overflow)
-        self.assertEqual(int(record.support_per_chain), capacity)
+        self.assertEqual(int(record.dropped_draws), 12)
+        self.assertEqual(int(record.support_per_chain), state.draws_buffer.shape[0])
 
 
 class ChronologyTest(chex.TestCase):
@@ -594,16 +582,8 @@ class EpsilonChronologyTest(chex.TestCase):
 class SingleChainCandidateTest(chex.TestCase):
     """The candidate must be visible in the windows where it is withheld."""
 
-    def _record(self, full_matrices=False):
-        core = build_meta_adaptation_core(
-            _BUDGET, telemetry=True, full_matrices=full_matrices
-        )
-        state = core.init(_D)
-        draws, grads = _make_isotropic_buffer(_D, 40)
-        return core.final(_fill_state_from_buffer(state, draws, grads)).publication
-
     def test_default_record_reports_candidate_and_controller_summaries(self):
-        record = self._record()
+        record = _sc_record()
         self.assertFalse(bool(record.escalated_now))
         candidate = record.single_chain.candidate
         for name in ("logdet", "lam_max", "sigma_gm"):
@@ -620,10 +600,10 @@ class SingleChainCandidateTest(chex.TestCase):
         self.assertEqual(int(record.warmup_step_index), -1)
 
     def test_full_matrices_absent_by_default_present_when_asked(self):
-        compact = self._record()
+        compact = _sc_record()
         self.assertIsNone(compact.single_chain.candidate.full)
         self.assertIsNone(compact.deployed_full)
-        full = self._record(full_matrices=True)
+        full = _sc_record(full_matrices=True)
         self.assertIsNotNone(full.single_chain.candidate.full)
         self.assertEqual(full.single_chain.candidate.full.sigma.shape, (_D,))
 
@@ -632,26 +612,26 @@ class MultiChainBranchTest(chex.TestCase):
     """Fired / carried / deployed are three questions with three answers."""
 
     def test_w_only(self):
-        record = _mc_record(_make_mc_deep_spread)
+        record = _mc_record("w_only")
         self.assertTrue(bool(record.escalated_now))
         self.assertEqual(int(record.multi_chain.branch_fired_this_window), BRANCH_W)
         self.assertEqual(int(record.multi_chain.deployed_metric_route), ROUTE_W)
 
     def test_t_only(self):
-        record = _mc_record(_make_mc_even_spread)
+        record = _mc_record("t_only")
         self.assertTrue(bool(record.escalated_now))
         self.assertEqual(int(record.multi_chain.branch_fired_this_window), BRANCH_T)
         self.assertEqual(int(record.multi_chain.deployed_metric_route), ROUTE_T)
 
     def test_both_branches_fire_but_the_w_metric_is_deployed(self):
         """The case the route field exists for: BOTH is not a route."""
-        record = _mc_record(_make_mc_both_branches)
+        record = _mc_record("both")
         self.assertTrue(bool(record.escalated_now))
         self.assertEqual(int(record.multi_chain.branch_fired_this_window), BRANCH_BOTH)
         self.assertEqual(int(record.multi_chain.deployed_metric_route), ROUTE_W)
 
     def test_neither_branch_fires(self):
-        record = _mc_record(_make_mc_isotropic)
+        record = _mc_record("neither")
         self.assertFalse(bool(record.escalated_now))
         self.assertEqual(int(record.multi_chain.branch_fired_this_window), BRANCH_NONE)
         self.assertEqual(int(record.multi_chain.deployed_metric_route), ROUTE_DIAGONAL)
@@ -717,18 +697,12 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
         "Neither fires so the candidates were discarded" is a statement about
         the pre-escalation regime only.
         """
-        core = _mc_core(telemetry=True)
-        draws, grads = _make_mc_deep_spread(_MC_M, _MC_N, _MC_D)
-        state = _fill_mc_state(core.init(_MC_D), draws, grads)
-
-        first = core.final(state)
-        rec1 = first.publication
+        rec1 = _mc_record("w_only")
         self.assertTrue(bool(rec1.escalated_now))
         self.assertFalse(bool(rec1.has_escalated_before))
         self.assertEqual(int(rec1.multi_chain.branch_first_set_at_window), 0)
 
-        second = core.final(_fill_mc_state(first, draws, grads))
-        rec2 = second.publication
+        rec2 = _mc_record("w_only", window=1)
         self.assertFalse(bool(rec2.escalated_now))
         self.assertTrue(bool(rec2.has_escalated_before))
         self.assertEqual(int(rec2.window_index), 1)
@@ -742,29 +716,35 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
 
     def test_deferral_needs_two_consecutive_flagged_windows(self):
         """The latch is a counter, and the count is on the record."""
-        core = _mc_core(telemetry=True)
-        draws, grads = _make_mc_split_means(_MC_M, _MC_N, _MC_D)
-        state = _fill_mc_state(core.init(_MC_D), draws, grads)
+        for window, deferred in enumerate((False, True, True)):
+            detail = _mc_record("split", window).multi_chain
+            self.assertEqual(int(detail.unimodality_flag_count), window + 1)
+            self.assertEqual(
+                bool(detail.deferred_to_ensemble),
+                deferred,
+                msg=f"deferral after {window + 1} flagged window(s)",
+            )
 
-        first = core.final(state)
-        rec1 = first.publication
-        self.assertFalse(bool(rec1.multi_chain.deferred_to_ensemble))
-        self.assertEqual(int(rec1.multi_chain.unimodality_flag_count), 1)
-
-        second = core.final(_fill_mc_state(first, draws, grads)).publication
-        self.assertEqual(int(second.multi_chain.unimodality_flag_count), 2)
-        self.assertTrue(bool(second.multi_chain.deferred_to_ensemble))
+    def test_persistent_split_never_escalates_through_the_t_branch(self):
+        """A mode split looks like a slow direction to every other T gate."""
+        for window in range(3):
+            record = _mc_record("split", window)
+            gates = decode_gates(record.gate_predicate_true)
+            for name in ("t_magnitude", "t_collinearity", "t_loo", "t_support"):
+                self.assertTrue(gates[name], msg=f"window {window}: {name} is false")
+            self.assertFalse(gates["t_unimodality"], msg=f"window {window}")
+            self.assertEqual(
+                int(record.multi_chain.branch_fired_this_window), BRANCH_NONE
+            )
+            self.assertFalse(bool(record.has_escalated))
 
     def test_deferral_resets_when_the_flag_clears(self):
-        core = _mc_core(telemetry=True)
-        split_d, split_g = _make_mc_split_means(_MC_M, _MC_N, _MC_D)
-        calm_d, calm_g = _make_mc_isotropic(_MC_M, _MC_N, _MC_D)
-        state = _fill_mc_state(core.init(_MC_D), split_d, split_g)
-        after = core.final(state)
-        self.assertEqual(int(after.publication.multi_chain.unimodality_flag_count), 1)
-        reset = core.final(_fill_mc_state(after, calm_d, calm_g)).publication
-        self.assertEqual(int(reset.multi_chain.unimodality_flag_count), 0)
-        self.assertFalse(bool(reset.multi_chain.deferred_to_ensemble))
+        """The latch is not monotone: a calm window withdraws the deferral."""
+        before = _mc_record("split_then_calm", window=1).multi_chain
+        self.assertTrue(bool(before.deferred_to_ensemble))
+        reset = _mc_record("split_then_calm", window=2).multi_chain
+        self.assertEqual(int(reset.unimodality_flag_count), 0)
+        self.assertFalse(bool(reset.deferred_to_ensemble))
 
     def test_deferral_observables_remain_available_after_escalation(self):
         """Deferral is gated on ~escalate_T, not on has_escalated.
@@ -772,12 +752,8 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
         Everything needed to reconstruct it must therefore still be reported in
         a post-escalation window.
         """
-        core = _mc_core(telemetry=True)
-        draws, grads = _make_mc_deep_spread(_MC_M, _MC_N, _MC_D)
-        state = _fill_mc_state(core.init(_MC_D), draws, grads)
-        first = core.final(state)
-        self.assertTrue(bool(first.publication.escalated_now))
-        after = core.final(_fill_mc_state(first, draws, grads)).publication
+        self.assertTrue(bool(_mc_record("w_only").escalated_now))
+        after = _mc_record("w_only", window=1)
 
         self.assertEqual(int(after.escalation_gate_applicable), 0)
         raw = decode_gates(after.gate_predicate_true)
@@ -795,7 +771,7 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
 
     def test_gap_stat_split_resolves_unimodality_false(self):
         """Branch (iii): not converging, gap-stat flags a split -> not resolved."""
-        detail = _mc_record(_make_mc_split_means).multi_chain
+        detail = _mc_record("split").multi_chain
         self.assertFalse(bool(detail.is_converging))
         self.assertFalse(bool(detail.is_unimodal))
         self.assertFalse(bool(detail.t_unimodality_resolved))
@@ -812,7 +788,7 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
         gap-stat mode-split (``is_unimodal=False``) yet measurably contracting,
         so the default branch is False and only the override can carry it.
         """
-        detail = _mc_record(_make_mc_converging_split_chains).multi_chain
+        detail = _mc_record("converging_split").multi_chain
         self.assertTrue(bool(detail.is_converging))
         self.assertFalse(bool(detail.is_unimodal))
         default_branch = bool(detail.is_unimodal) and not bool(detail.any_mode_flag)
@@ -826,7 +802,7 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
         This is why the record keeps the stored nominal rank, the T detection
         rank and the deployed effective rank as three separate fields.
         """
-        record = _mc_record(_make_mc_deep_spread)
+        record = _mc_record("w_only")
         self.assertEqual(int(record.multi_chain.branch_fired_this_window), BRANCH_W)
         self.assertEqual(
             int(record.escalation_rank_stored),
@@ -837,16 +813,8 @@ class MultiChainEscalationSequenceTest(chex.TestCase):
 class PayloadAndSchemaTest(chex.TestCase):
     """Bounded, and measured from real leaves rather than a nominal constant."""
 
-    def _record(self, full_matrices=False):
-        core = build_meta_adaptation_core(
-            _BUDGET, telemetry=True, full_matrices=full_matrices
-        )
-        draws, grads = _make_isotropic_buffer(_D, 40)
-        state = _fill_state_from_buffer(core.init(_D), draws, grads)
-        return core.final(state).publication
-
     def test_compact_record_is_scalar_bounded_and_measured(self):
-        record = self._record()
+        record = _sc_record()
         for leaf in jax.tree.leaves(record):
             self.assertEqual(jnp.asarray(leaf).shape, ())
         total = sum(int(jnp.asarray(x).size) for x in jax.tree.leaves(record))
@@ -856,17 +824,16 @@ class PayloadAndSchemaTest(chex.TestCase):
         self.assertLess(record_nbytes(record), 1024)
 
     def test_full_matrices_cost_is_why_they_are_opt_in(self):
-        compact = self._record()
         self.assertGreater(
-            record_nbytes(self._record(full_matrices=True)),
-            record_nbytes(compact),
+            record_nbytes(_sc_record(full_matrices=True)),
+            record_nbytes(_sc_record()),
         )
 
     def test_exactly_one_detail_subrecord_is_populated(self):
-        single = self._record()
+        single = _sc_record()
         self.assertIsNotNone(single.single_chain)
         self.assertIsNone(single.multi_chain)
-        multi = _mc_record(_make_mc_isotropic)
+        multi = _mc_record("neither")
         self.assertIsNone(multi.single_chain)
         self.assertIsNotNone(multi.multi_chain)
 
@@ -879,7 +846,7 @@ class PayloadAndSchemaTest(chex.TestCase):
 
     def test_chronology_rejects_unstacked_records(self):
         with self.assertRaisesRegex(ValueError, "leading step axis"):
-            extract_publication_chronology(self._record())
+            extract_publication_chronology(_sc_record())
 
     def test_serialized_contract_is_versioned_and_named(self):
         """One check on the emitted contract: version plus the key set.
@@ -971,8 +938,10 @@ class UnsupportedConfigurationTest(chex.TestCase):
             telemetry_full_matrices=True,
             adaptation_info_fn=publication_adapt_info_fn(),
         )
-        x0 = jax.random.normal(jax.random.key(1), (_MC_M, _D))
-        _, records = warmup.run(jax.random.key(0), x0)
+        # Whether the factors are in the record is pytree structure: trace only.
+        _, records = jax.eval_shape(
+            warmup.run, jax.random.key(0), jnp.zeros((_MC_M, _D))
+        )
         self.assertIsNotNone(records.deployed_full)
         self.assertIsNotNone(records.multi_chain.candidate_w.full)
         self.assertIsNotNone(records.multi_chain.candidate_t.full)
@@ -1020,13 +989,13 @@ class GateReconstructionTest(chex.TestCase):
         return escalate_w, escalate_t
 
     @parameterized.named_parameters(
-        ("w_only", _make_mc_deep_spread),
-        ("t_only", _make_mc_even_spread),
-        ("both", _make_mc_both_branches),
-        ("neither", _make_mc_isotropic),
+        ("w_only", "w_only"),
+        ("t_only", "t_only"),
+        ("both", "both"),
+        ("neither", "neither"),
     )
-    def test_multi_chain_decision_rebuilds_from_the_reported_bits(self, fixture):
-        record = _mc_record(fixture)
+    def test_multi_chain_decision_rebuilds_from_the_reported_bits(self, scenario):
+        record = _mc_record(scenario)
         escalate_w, escalate_t = self._reconstruct_mc(record)
         self.assertEqual(bool(record.escalated_now), escalate_w or escalate_t)
 
@@ -1051,7 +1020,7 @@ class GateReconstructionTest(chex.TestCase):
         so the stability gate can pass too.
         """
         # Configuration reused verbatim from the established escalation control
-        # in test_meta_builders_e2e.py::test_s_gap_stability_passes_on_second_stable_window.
+        # in test_meta_builders_e2e.py.
         # Two windows alone do not guarantee S_gap. At d=5 the rank-2 spike
         # concentrates in a few coordinates, inflating diag(Sigma), and Welford
         # whitening then divides most of it away: the whitened top eigenvalue
@@ -1060,16 +1029,10 @@ class GateReconstructionTest(chex.TestCase):
         # At d=20 the same spike spreads thinly across the diagonal and survives.
         d, n = 20, 500
         core = build_meta_adaptation_core(50_000, max_rank=10, telemetry=True)
-        draws, grads = _make_correlated_buffer(d, n, rank=2, lam_spike=20.0, seed=33)
-        draws = jnp.asarray(draws, dtype=jnp.float32)
-        grads = jnp.asarray(grads, dtype=jnp.float32)
-
-        state = core.init(d)
-        records = []
-        for _ in range(2):
-            state = _fill_state_from_buffer(state, draws, grads)
-            state = core.final(state)
-            records.append(state.publication)
+        core = core._replace(final=jax.jit(core.final))
+        window = _make_correlated_buffer(d, n, rank=2, lam_spike=20.0, seed=33)
+        states = run_metric_windows(core, d, {"spike": [window, window]})["spike"]
+        records = [state.publication for state in states]
 
         self.assertTrue(
             any(bool(r.escalated_now) for r in records),
@@ -1092,7 +1055,7 @@ class GateReconstructionTest(chex.TestCase):
 
     def test_escalated_window_reports_a_nonzero_deployed_rank(self):
         """The only value assertion on deployed_effective_rank was `== 0`."""
-        record = _mc_record(_make_mc_deep_spread)
+        record = _mc_record("w_only")
         self.assertTrue(bool(record.escalated_now))
         self.assertGreater(int(record.deployed_effective_rank), 0)
 

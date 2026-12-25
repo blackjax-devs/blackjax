@@ -194,6 +194,48 @@ def assert_grand_mean_within_robust_tolerance(
     )
 
 
+def fill_metric_buffers(state, draws, grads):
+    """Load a whole window of draws and gradients into a metric-core state.
+
+    Works for single-chain ``(n, d)`` and multi-chain ``(n_chains, n, d)``
+    blocks, bypassing ``update()``. Rows past the buffer capacity are cut off
+    and unused rows are zero.
+    """
+    capacity = state.draws_buffer.shape[-2]
+    n_fill = min(draws.shape[-2], capacity)
+
+    def pad(block):
+        padding = [(0, 0)] * block.ndim
+        padding[-2] = (0, capacity - n_fill)
+        return jnp.pad(block[..., :n_fill, :], padding)
+
+    return state._replace(
+        draws_buffer=pad(draws),
+        grads_buffer=pad(grads),
+        buffer_idx=jnp.array(n_fill, dtype=jnp.int32),
+    )
+
+
+def run_metric_windows(core, n_dims, scenarios):
+    """Drive a metric core through whole windows, scenario by scenario.
+
+    ``scenarios`` maps a name to its ``(draws, grads)`` windows. Returns, per
+    name, the state after each window's ``final()``, as host arrays that
+    outlive ``jax.clear_caches()``. Compiling ``final()`` dominates the cost, so
+    pass a core with a jitted ``final`` and all scenarios of one shape at once.
+    """
+    initial = core.init(n_dims)
+    outcomes = {}
+    for name, windows in scenarios.items():
+        state = initial
+        history = []
+        for draws, grads in windows:
+            state = core.final(fill_metric_buffers(state, draws, grads))
+            history.append(jax.device_get(state))
+        outcomes[name] = history
+    return outcomes
+
+
 MCMC_DIM = 2
 
 # Top-level MCMC algorithms that ``make_mcmc_algorithm`` can build.
