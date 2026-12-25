@@ -89,7 +89,7 @@ def as_top_level_api(
     .. code::
 
        step = jax.jit(sgld.step)
-       new_position, info = step(rng_key, position, minibatch, step_size)
+       new_position = step(rng_key, position, minibatch, step_size)
 
     Parameters
     ----------

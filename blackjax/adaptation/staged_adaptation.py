@@ -665,7 +665,7 @@ def staged_adaptation(
         The mass-matrix adaptation specification.  Accepts:
 
         - ``"auto"`` — the meta-adaptation controller
-          (:mod:`~blackjax.adaptation.meta_adaptation`). Automatically selects
+          (:mod:`~blackjax.adaptation.meta`). Automatically selects
           the diagonal vs low-rank path and the growing-window schedule.
           Requires ``max_grad_budget`` to be set.  The emitted metric is always
           a :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix` (with
@@ -696,8 +696,8 @@ def staged_adaptation(
         Maximum total gradient budget (leapfrog evaluations).  Required when
         ``metric="auto"``; ignored otherwise.  The meta-adaptation controller
         converts this to a warmup step count via a conservative divisor (see
-        :mod:`~blackjax.adaptation.meta_adaptation`).  Passed as-is; use
-        :func:`~blackjax.adaptation.meta_adaptation.extract_meta_verdict` after
+        :mod:`~blackjax.adaptation.meta`).  Passed as-is; use
+        :func:`~blackjax.adaptation.meta.extract_meta_verdict` after
         ``warmup.run()`` to get the structured routing verdict and true gradient
         counts.
     imm_shrinkage_to_previous

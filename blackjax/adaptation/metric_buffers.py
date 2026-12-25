@@ -245,7 +245,7 @@ class _FisherMomentBlock(NamedTuple):
     """
 
     # `count` is scalar, shape (), ambient float dtype. It shadows
-    # tuple.count (Callable[[Any], int]); see _MomentBlock.
+    # tuple.count (Callable[[Any], int]); see MomentBlock.
     count: Array  # type: ignore[assignment]
     mean_x: Array  # (d,)
     m2_x: Array  # (d,)  diagonal, sum of squared deviations

@@ -101,8 +101,9 @@ def normal(sigma: Array) -> Callable:
     Parameters
     ----------
     sigma
-        Vector or matrix that contains the standard deviation of the centered
-        normal distribution from which we draw the move proposals.
+        Scale of the centered normal distribution from which we draw the move
+        proposals: a vector of standard deviations, or a matrix ``A``, such as a
+        Cholesky factor, for the covariance ``A @ A.T``.
 
     Returns
     -------
@@ -202,7 +203,8 @@ def normal_random_walk(logdensity_fn: Callable, sigma):
     logdensity_fn
         The log density probability density function from which we wish to sample.
     sigma
-        The value of the covariance matrix of the gaussian proposal distribution.
+        The scale of the gaussian proposal distribution, see :func:`normal`: a vector
+        of standard deviations, or a matrix ``A`` for the covariance ``A @ A.T``.
 
     Returns
     -------
@@ -228,11 +230,12 @@ def additive_step_random_walk(
         new_state, info = rw.step(rng_key, state)
 
     The specific case of a Gaussian `random_step` is already implemented, either with independent components
-    when `covariance_matrix` is a one dimensional array or with dependent components if a two dimensional array:
+    when `sigma` is a one dimensional array of standard deviations, or with dependent components if it is a two
+    dimensional array, a square root of the covariance matrix such as its Cholesky factor:
 
     .. code::
 
-        rw_gaussian = blackjax.additive_step_random_walk.normal_random_walk(logdensity_fn, covariance_matrix)
+        rw_gaussian = blackjax.additive_step_random_walk.normal_random_walk(logdensity_fn, sigma)
         state = rw_gaussian.init(position)
         new_state, info = rw_gaussian.step(rng_key, state)
 

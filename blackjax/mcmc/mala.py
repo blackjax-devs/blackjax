@@ -155,7 +155,7 @@ def as_top_level_api(
 
     .. code::
 
-       kernel = blackjax.mala.build_kernel(logdensity_fn)
+       kernel = blackjax.mala.build_kernel()
        state = blackjax.mala.init(position, logdensity_fn)
        state, info = kernel(rng_key, state, logdensity_fn, step_size)
 

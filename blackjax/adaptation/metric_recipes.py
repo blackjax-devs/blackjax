@@ -308,10 +308,7 @@ def _shift_buffer_left(buf: Array, shift: Numeric) -> Array:
     """Drop the first ``shift`` rows of ``buf``, shifting the remainder forward.
 
     Implements nutpie's partial-forget buffer pop under JAX's static-shape
-    constraint.  Canonical source: ``blackjax.adaptation.low_rank_adaptation``
-    ``._shift_buffer_left`` (same logic, defined here to avoid a circular
-    import since ``low_rank_adaptation`` is downstream of ``metric_recipes``
-    in the import chain).
+    constraint.
 
     Used by the accumulating buffer policy's ``final()`` (``slow_switch``
     logic).  Not used by the default ``"reset"`` policy.

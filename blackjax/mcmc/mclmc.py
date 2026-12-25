@@ -177,12 +177,12 @@ def as_top_level_api(
 
     .. code::
 
-        mclmc = blackjax.mcmc.mclmc.mclmc(
+        mclmc = blackjax.mclmc(
             logdensity_fn=logdensity_fn,
             L=L,
             step_size=step_size
         )
-        state = mclmc.init(position)
+        state = mclmc.init(position, rng_key)
         new_state, info = mclmc.step(rng_key, state)
 
     Kernels are not jit-compiled by default so you will need to do it manually:

@@ -81,7 +81,8 @@ class PersistentSMCState(NamedTuple):
     persistent_weights: Array
         Normalized weights for all persistent particles, updated for current iteration.
         Shape is (n_schedule + 1, n_particles), where n_schedule is the number of
-        tempering steps. Normalized such that they sum to iteration * n_particles.
+        tempering steps. Normalized such that they sum to
+        (iteration + 1) * n_particles, the number of persistent particles.
         Calculated using persistent_log_likelihoods, persistent_log_Z,
         tempering_schedule, and iteration.
         NOTE: The weights are calculated on-the-fly, rather than than stored during
@@ -116,7 +117,7 @@ class PersistentSMCState(NamedTuple):
     @property
     def persistent_weights(self) -> Array:
         """Weights for all persistent particles in current iteration, normalized
-        to sum to iteration * n_particles."""
+        to sum to (iteration + 1) * n_particles."""
         return jnp.exp(
             compute_log_persistent_weights(
                 self.persistent_log_likelihoods,
@@ -487,8 +488,8 @@ def step(
         log normalizing constants, and tempering parameters from all iterations.
         Iteration counter is incremented by 1.
     info: PersistentStateInfo
-        Extra information about the transition: ancestors (resampling indices),
-        ess (effective sample size), and update_info from the MCMC update step.
+        Extra information about the transition: ancestors (resampling indices)
+        and update_info from the MCMC update step.
 
     """
 
@@ -551,7 +552,6 @@ def step(
         iteration=iteration,
     )
 
-    # calculate effective sample size
     return new_state, PersistentStateInfo(resample_idx, update_info)
 
 
