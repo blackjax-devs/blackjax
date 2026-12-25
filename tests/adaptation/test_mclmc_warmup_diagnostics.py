@@ -28,7 +28,7 @@ from blackjax.adaptation.mclmc_adaptation import (
     mclmc_find_L_and_step_size,
 )
 from blackjax.mcmc.integrators import isokinetic_mclachlan
-from blackjax.mcmc.mclmc import build_kernel
+from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel
 from blackjax.mcmc.mclmc import init as mclmc_init
 
 # ---------------------------------------------------------------------------
@@ -106,6 +106,24 @@ def test_jaxtap_recipe_fires_on_cliff():
     first_output = output_events[0]
     assert first_output.step == 0, f"unexpected first step index: {first_output.step}"
     assert len(divergent) == 4, "every step diverges on the cliff"
+
+
+def test_reported_number_of_steps_is_the_number_taken():
+    """5 steps for the preconditioner are followed by round(5 / 3) = 2 more."""
+
+    def counting_kernel(
+        rng_key, state, logdensity_fn, inverse_mass_matrix, L, step_size
+    ):
+        del rng_key, logdensity_fn, inverse_mass_matrix, L, step_size
+        state = state._replace(position=state.position + 1.0)
+        return state, MCLMCInfo(state.logdensity, 0.1, 0.1, True)
+
+    target = lambda x: -0.5 * jnp.sum(x**2)
+    state = mclmc_init(jnp.zeros(_DIM), target, jax.random.key(0))
+    state, _, num_steps = mclmc_find_L_and_step_size(
+        counting_kernel, 50, state, jax.random.key(1), target, frac_tune3=0.0
+    )
+    assert num_steps == state.position[0] == 12
 
 
 def test_make_adaptation_l_ignores_degenerate_ess_dims(monkeypatch):
