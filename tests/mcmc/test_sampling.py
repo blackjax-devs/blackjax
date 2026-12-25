@@ -761,11 +761,12 @@ class SGMCMCTest(chex.TestCase):
         return -0.5 * jnp.dot(w, w)
 
     def test_linear_regression_sgld_cv(self):
-        rng_key, data_key = jax.random.split(self.key, 2)
+        """At the centering position control variates remove the minibatch noise:
+        the step on a minibatch is the plain SGLD step on the full data."""
+        step_key, data_key = jax.random.split(self.key, 2)
 
         data_size = 1000
         X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
         centering_position = 1.0
 
         grad_fn = blackjax.sgmcmc.grad_estimator(
@@ -775,14 +776,16 @@ class SGMCMCTest(chex.TestCase):
             grad_fn, centering_position, X_data
         )
 
-        sgld = blackjax.sgld(cv_grad_fn)
+        def step(estimator, data):
+            return blackjax.sgld(estimator).step(
+                step_key, centering_position, data, 1e-3
+            )
 
-        init_position = 1.0
-        init_position = sgld.init(init_position)
-        data_batch = X_data[:100, :]
-        new_position = sgld.step(rng_key, init_position, data_batch, 1e-3)
-        self.assertTrue(bool(jnp.isfinite(new_position)))
-        self.assertNotEqual(float(new_position), init_position)
+        batch = X_data[:100]
+        full_data_step = step(grad_fn, X_data)
+        np.testing.assert_allclose(step(cv_grad_fn, batch), full_data_step, rtol=1e-5)
+        # The minibatch must matter, or the comparison above is empty.
+        self.assertGreater(abs(step(grad_fn, batch) - full_data_step), 1e-3)
 
 
 def rmhmc_static_mass_matrix_fn(position):
@@ -1017,6 +1020,36 @@ class GHMCRichMetricTest(chex.TestCase):
             num_steps=num_steps,
         )
         return states[burnin:], loc, cov
+
+    @parameterized.parameters(
+        # One leapfrog step of size 1 from x=0, p=1 on ``-curvature * x**2``.
+        # H rises by ``curvature**2 / 2``, and a slice of 0.5 allows log(2) = 0.69.
+        # Accepted: the slice is rescaled by the exponential of the rise.
+        (0.5, 1.0, 0.5, 0.5 * np.exp(0.125)),
+        # Rejected: the state stays, and only the momentum is reversed.
+        (1.5, 0.0, -1.0, 0.5),
+    )
+    def test_persistent_momentum_and_slice(self, curvature, position, momentum, slice):
+        """An accepted move keeps its direction and a rejected one reverses it."""
+        state = blackjax.mcmc.ghmc.GHMCState(
+            position=jnp.zeros(1),
+            momentum=jnp.ones(1),
+            logdensity=jnp.asarray(0.0),
+            logdensity_grad=jnp.zeros(1),
+            slice=jnp.asarray(0.5),
+        )
+        # alpha=0 and delta=0: the momentum and the slice are not refreshed.
+        algorithm = blackjax.ghmc(
+            lambda x: -curvature * jnp.sum(x**2),
+            step_size=1.0,
+            momentum_inverse_scale=jnp.ones(1),
+            alpha=0.0,
+            delta=0.0,
+        )
+        new_state, _ = jax.jit(algorithm.step)(self.key, state)
+        np.testing.assert_allclose(new_state.position, position, atol=1e-6)
+        np.testing.assert_allclose(new_state.momentum, momentum, atol=1e-6)
+        np.testing.assert_allclose(new_state.slice, slice, rtol=1e-5)
 
     def test_dense_metric_recovers_moments(self):
         """A dense (d, d) inverse mass matrix recovers mean and covariance."""

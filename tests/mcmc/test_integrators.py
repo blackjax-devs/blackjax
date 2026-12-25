@@ -327,7 +327,7 @@ class IntegratorTest(chex.TestCase):
         key0, key1 = jax.random.split(rng, 2)
         position_init = jax.random.normal(key0, (2,))
         momentum_init = generate_unit_vector(key1, position_init)
-        step_size = 0.0001
+        step_size = 0.1
         initial_state = integrators.new_integrator_state(
             logdensity_fn, position_init, momentum_init
         )
@@ -339,9 +339,10 @@ class IntegratorTest(chex.TestCase):
             length=15,
         )
 
-        # Check the conservation of energy.
-        potential_energy_change = final_state.logdensity - initial_state.logdensity
-        energy_change = kinetic_energy_change[-1] + potential_energy_change
+        # Check the conservation of energy, over a distance where it is not trivial.
+        logdensity_change = final_state.logdensity - initial_state.logdensity
+        self.assertGreater(abs(logdensity_change), 0.1)
+        energy_change = jnp.sum(kinetic_energy_change) - logdensity_change
         self.assertAlmostEqual(energy_change, 0, delta=1e-3)
 
     def test_non_separable(self):
