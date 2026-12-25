@@ -7,7 +7,7 @@ from jax import random
 from jax.flatten_util import ravel_pytree
 from jax.scipy import linalg
 
-from blackjax.mcmc import metrics
+from blackjax.mcmc import integrators, metrics, nuts
 from blackjax.optimizers.lbfgs import (
     lbfgs_inverse_hessian_factors,
     lbfgs_inverse_hessian_formula_1,
@@ -215,6 +215,17 @@ class GaussianRiemannianMetricsTest(chex.TestCase):
             ValueError, "must be called with the position specified"
         ):
             metric.kinetic_energy(x)
+
+    def test_nuts_reports_that_it_does_not_support_it(self):
+        algorithm = nuts.as_top_level_api(
+            lambda x: -0.5 * jnp.sum(x**2),
+            0.1,
+            lambda _: jnp.ones(2),
+            integrator=integrators.implicit_midpoint,
+        )
+        with self.assertRaisesRegex(NotImplementedError, "Riemannian"):
+            state = algorithm.init(jnp.ones(2))
+            jax.eval_shape(algorithm.step, random.key(0), state)
 
     @chex.variants(with_jit=True, without_jit=True)
     def test_gaussian_riemannian_dim_1(self):

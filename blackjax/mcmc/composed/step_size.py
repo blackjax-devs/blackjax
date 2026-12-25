@@ -207,6 +207,8 @@ def step_size_selector(
             symplectic_integrator = integrator(logdensity_fn, metric.kinetic_energy)
             build_trajectory = trajectory.static_integration(symplectic_integrator)
 
+        energy_fn = trajectory.hmc_energy(metric.kinetic_energy)
+
         def log_acceptance_ratio(step_size):
             """``ell(theta, rho, epsilon)`` -- ``-delta_energy`` at one
             trial step size, section 2.1.2. Renamed from the paper's terse
@@ -215,11 +217,7 @@ def step_size_selector(
             """
             end_state = build_trajectory(state, step_size, num_integration_steps)
             end_state = hmc.flip_momentum(end_state)
-            initial_energy = -state.logdensity + metric.kinetic_energy(state.momentum)
-            new_energy = -end_state.logdensity + metric.kinetic_energy(
-                end_state.momentum
-            )
-            return safe_energy_diff(initial_energy, new_energy)
+            return safe_energy_diff(energy_fn(state), energy_fn(end_state))
 
         log_a = jnp.log(a)
         log_b = jnp.log(b)
