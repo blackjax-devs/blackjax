@@ -140,7 +140,7 @@ def build_kernel():
         """Generate a new sample with the Barker kernel."""
         if inverse_mass_matrix is None:
             leaves = jax.tree.leaves(state.position)
-            m = sum(leaf.size for leaf in leaves)
+            m = sum(jnp.size(leaf) for leaf in leaves)
             inverse_mass_matrix = jnp.ones((m,), jnp.result_type(*leaves))
         metric = metrics.default_metric(inverse_mass_matrix)
         grad_fn = jax.value_and_grad(logdensity_fn)
@@ -250,7 +250,7 @@ def _generate_bernoulli(
     keys = jax.random.split(rng_key, len(leaves))
     keys_tree = jax.tree.unflatten(jax.tree.structure(position), keys)
     return jax.tree.map(
-        lambda k, pos, prob: jax.random.bernoulli(k, p=prob, shape=pos.shape),
+        lambda k, pos, prob: jax.random.bernoulli(k, p=prob, shape=jnp.shape(pos)),
         keys_tree,
         position,
         p,
