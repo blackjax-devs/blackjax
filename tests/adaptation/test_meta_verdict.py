@@ -91,6 +91,25 @@ class TestExtractMultiChainVerdictNewFields(BlackJAXTest):
         self.assertEqual(flags["n_chains"], 8)
         self.assertIs(flags["pooled_draws_by_window"], pooled_draws)
 
+    def test_wall_cost_discount_follows_the_deployed_metric(self):
+        """The stored rank is that of the between-chain branch.
+
+        It is 0 when the within-chain branch has selected the metric alone.
+        """
+        state = build_multi_chain_meta_core(40000, n_chains=8).init(10)
+        metric = state.inverse_mass_matrix
+        flags = extract_multi_chain_verdict(
+            state._replace(
+                has_escalated=jnp.bool_(True),
+                detection_branch=jnp.int32(_DETECTION_BRANCH_POOLED_WITHIN),
+                inverse_mass_matrix=metric._replace(lam=metric.lam.at[0].set(5.0)),
+            ),
+            max_grad_budget=40000,
+            num_warmup_steps=1000,
+        ).flags
+        self.assertEqual(flags["nominal_rank"], 0)
+        self.assertTrue(flags["wall_cost_discount"])
+
 
 class TestBudget(BlackJAXTest):
     """Steps and gradients spent, in the units of the arguments."""
@@ -111,7 +130,6 @@ class TestBudget(BlackJAXTest):
             ):
                 verdict = extract(state, 40000, 1000, info)
                 self.assertEqual(verdict.budget_used_grads, expected)
-
 
     def test_steps_of_a_multi_chain_warmup_are_per_chain(self):
         """The controller adds up the steps of all chains, ``run`` does not."""

@@ -79,7 +79,6 @@ def extract_meta_verdict(
 
     has_esc = bool(np.asarray(final_state.has_escalated))
     nominal_rank = int(np.asarray(final_state.escalation_rank))
-    k = nominal_rank  # kept for clarity; not used in escalation decisions
     budget_used = int(np.asarray(final_state.budget_used))
     s_gap = float(np.asarray(final_state.s_gap_curr))
     r2 = float(np.asarray(final_state.r2_latest))
@@ -149,7 +148,7 @@ def extract_meta_verdict(
     flags = {
         "reparam_hint": route == "reparam_suggested",
         "marginal_s_gap": marginal_s_gap,
-        "wall_cost_discount": k > 0,
+        "wall_cost_discount": effective_rank > 0,
         "high_d_r2_mode": high_d_r2_mode,
         "mode_coverage": "single_chain_uncertified",
         "metric_route_status": metric_route_status,
@@ -224,7 +223,6 @@ def extract_multi_chain_verdict(
 
     has_esc = bool(np.asarray(final_state.has_escalated))
     nominal_rank = int(np.asarray(final_state.escalation_rank))
-    k = nominal_rank
     n_chains_actual: int = final_state.draws_buffer.shape[0]  # static
     # The controller counts the steps of all chains, a warmup those of one chain.
     budget_used = int(np.asarray(final_state.budget_used)) // n_chains_actual
@@ -367,7 +365,7 @@ def extract_multi_chain_verdict(
     flags = {
         "reparam_hint": route == "reparam_suggested",
         "marginal_s_gap": False,  # s_gap not primary signal in multi-chain path
-        "wall_cost_discount": k > 0,
+        "wall_cost_discount": effective_rank > 0,
         "high_d_r2_mode": high_d_r2_mode,
         "mode_coverage": mode_coverage,
         "metric_route_status": metric_route_status,
