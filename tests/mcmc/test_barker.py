@@ -139,6 +139,8 @@ class BarkerPreconditioiningTest(chex.TestCase):
 
         We follow the discussion in Appendix G of the Barker 2020 paper.
         """
+        # The two chains only differ by rounding, which float32 makes visible.
+        self.enterContext(jax.enable_x64())
 
         key = jax.random.key(1234)
         init_key, inference_key = jax.random.split(key, 2)
