@@ -25,6 +25,7 @@ Coverage:
 import jax
 import jax.numpy as jnp
 import numpy as np
+from absl.testing import parameterized
 
 from blackjax.adaptation.mass_matrix import (
     FisherMassMatrixAdaptationState,
@@ -107,13 +108,6 @@ class MetricRecipeCouplingContractTest(BlackJAXTest):
 class MetricRecipeRegistryTest(BlackJAXTest):
     """Registry access and error handling."""
 
-    def test_all_slice1_names_present(self):
-        """All three slice-1 registry names must be present."""
-        for name in ("welford_diag", "welford_dense", "fisher_diag"):
-            with self.subTest(name=name):
-                recipe = lookup_recipe(name)
-                self.assertIsInstance(recipe, MetricRecipe)
-
     def test_unknown_name_raises_with_known_names(self):
         """lookup_recipe should raise ValueError and list known names."""
         with self.assertRaisesRegex(ValueError, "Unknown metric recipe"):
@@ -139,141 +133,64 @@ class MetricRecipeRegistryTest(BlackJAXTest):
         self.assertIn("gradients", recipe.needs)
         self.assertIn("positions", recipe.needs)
 
-    def test_registry_values_are_frozen(self):
-        """Registry values are MetricRecipe instances (frozen dataclasses)."""
-        for name, recipe in REGISTRY.items():
-            with self.subTest(name=name):
-                self.assertIsInstance(recipe, MetricRecipe)
 
+class MetricCoreContractWelfordTest(BlackJAXTest):
+    """welford_diag / welford_dense MetricCore: init/update/final contract."""
 
-# ---------------------------------------------------------------------------
-# MetricCore — embeddable-core contract tests
-# ---------------------------------------------------------------------------
-
-
-class MetricCoreContractWelfordDiagTest(BlackJAXTest):
-    """welford_diag MetricCore: init/update/final protocol contract."""
-
-    recipe_name = "welford_diag"
     n_dims = 3
 
-    def _make_core(self, **kwargs):
-        return lookup_recipe(self.recipe_name).build_core(**kwargs)
-
-    def test_core_is_namedtuple_with_three_callables(self):
-        core = self._make_core()
+    @parameterized.parameters("welford_diag", "welford_dense")
+    def test_update_accumulates_positions_only(self, name):
+        """The state starts at the identity; a gradient, if given, is ignored."""
+        core = lookup_recipe(name).build_core()
         self.assertIsInstance(core, MetricCore)
-        self.assertTrue(callable(core.init))
-        self.assertTrue(callable(core.update))
-        self.assertTrue(callable(core.final))
-
-    def test_init_returns_mass_matrix_adaptation_state(self):
-        core = self._make_core()
         state = core.init(self.n_dims)
         self.assertIsInstance(state, MassMatrixAdaptationState)
+        identity = np.ones(3) if name == "welford_diag" else np.eye(3)
+        np.testing.assert_array_equal(state.inverse_mass_matrix, identity)
 
-    def test_init_inverse_mass_matrix_shape(self):
-        """Diagonal IMM should have shape (n_dims,)."""
-        core = self._make_core()
-        state = core.init(self.n_dims)
-        self.assertEqual(state.inverse_mass_matrix.shape, (self.n_dims,))
+        position = jnp.arange(3.0)
+        without = core.update(state, position, grad=None)
+        with_grad = core.update(state, position, jnp.ones(3))
+        self.assertIsInstance(without, MassMatrixAdaptationState)
+        jax.tree.map(np.testing.assert_array_equal, with_grad, without)
+        self.assertEqual(int(without.wc_state.sample_size), 1)
+        np.testing.assert_array_equal(without.wc_state.mean, position)
 
-    def test_update_returns_same_type(self):
-        core = self._make_core()
-        state = core.init(self.n_dims)
-        pos = jnp.ones(self.n_dims)
-        new_state = core.update(state, pos, grad=None)
-        self.assertIsInstance(new_state, MassMatrixAdaptationState)
+    @parameterized.product(
+        name=["welford_diag", "welford_dense"], shrinkage=[None, 20.0]
+    )
+    def test_final_is_the_regularized_covariance(self, name, shrinkage):
+        """final() = (n cov + k previous + 5e-3 I) / (n + 5 + k), then a reset.
 
-    def test_update_with_grad_kwarg_ignored(self):
-        """welford path: passing grad should not cause errors (ignored silently)."""
-        core = self._make_core()
-        state = core.init(self.n_dims)
-        pos = jnp.ones(self.n_dims)
-        grad = jnp.zeros(self.n_dims)
-        new_state = core.update(state, pos, grad)
-        self.assertIsInstance(new_state, MassMatrixAdaptationState)
-
-    def test_final_returns_finite_positive_diag_imm(self):
-        """After accumulating anisotropic samples, final() gives finite+positive IMM."""
-        core = self._make_core()
-        state = core.init(self.n_dims)
-
-        # Anisotropic: dim 0 has scale 5, dim 1 has scale 1, dim 2 has scale 0.2.
-        scales = jnp.array([5.0, 1.0, 0.2])
-        key = self.next_key()
-        positions = jax.random.normal(key, (100, self.n_dims)) * scales
-        grads = jnp.zeros((100, self.n_dims))  # welford ignores grads
-
-        def body(st, xs):
-            pos, g = xs
-            return core.update(st, pos, g), None
-
-        state, _ = jax.lax.scan(body, state, (positions, grads))
-        final_state = core.final(state)
-
-        imm = final_state.inverse_mass_matrix
-        self.assertEqual(imm.shape, (self.n_dims,))
-        self.assertTrue(bool(jnp.all(jnp.isfinite(imm))))
-        self.assertTrue(bool(jnp.all(imm > 0)))
-
-
-class MetricCoreContractWelfordDenseTest(BlackJAXTest):
-    """welford_dense MetricCore: init/update/final protocol contract."""
-
-    recipe_name = "welford_dense"
-    n_dims = 4
-
-    def _make_core(self, **kwargs):
-        return lookup_recipe(self.recipe_name).build_core(**kwargs)
-
-    def test_init_inverse_mass_matrix_shape(self):
-        """Dense IMM should have shape (n_dims, n_dims)."""
-        core = self._make_core()
-        state = core.init(self.n_dims)
-        self.assertEqual(state.inverse_mass_matrix.shape, (self.n_dims, self.n_dims))
-
-    def test_final_returns_genuinely_dense_imm(self):
-        """After accumulating CORRELATED samples, final() must produce a matrix
-        with non-zero off-diagonals — not just the right shape.
-
-        Catch-site: mapping welford_dense→welford_diag via a recipe-name bug
-        would broadcast a 1-D welford estimate to (d,d) via the initial seed,
-        leaving shape correct but off-diagonals zero.  This test detects that.
+        ``None`` leaves out the shrinkage argument: the default k is 0 (Stan), so
+        the seed metric must be gone after one window, however wrong it is.
         """
-        core = self._make_core()
-        state = core.init(self.n_dims)
+        n, k = 30, shrinkage or 0.0
+        seed = jnp.array([[100.0, 7.0, 0.0], [7.0, 50.0, -3.0], [0.0, -3.0, 200.0]])
+        mixing = jnp.array([[1.0, 0.0, 0.0], [0.9, 0.5, 0.0], [0.0, -1.0, 2.0]])
+        draws = 1.0 + jax.random.normal(self.next_key(), (n, 3)) @ mixing.T
+        cov, identity = np.cov(np.asarray(draws, np.float64).T), np.eye(3)
+        if name == "welford_diag":
+            seed, cov, identity = map(np.diag, (seed, cov, identity))
 
-        # Correlated samples: Cholesky factor with rho_{0,1} ≈ 0.87.
-        # Welford dense estimate of the covariance must have imm[0,1] ≠ 0.
-        L = jnp.array(
-            [
-                [1.0, 0.0, 0.0, 0.0],
-                [0.87, 0.49, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ]
+        kwargs = {} if shrinkage is None else {"imm_shrinkage_to_previous": shrinkage}
+        core = lookup_recipe(name).build_core(
+            initial_inverse_mass_matrix=seed, **kwargs
         )
-        key = self.next_key()
-        z = jax.random.normal(key, (200, self.n_dims))
-        positions = z @ L.T  # correlated, shape (200, 4)
-        grads = jnp.zeros((200, self.n_dims))
-
-        def body(st, xs):
-            pos, g = xs
-            return core.update(st, pos, g), None
-
-        state, _ = jax.lax.scan(body, state, (positions, grads))
+        state = core.init(3)
+        np.testing.assert_array_equal(state.inverse_mass_matrix, seed)
+        state, _ = jax.lax.scan(
+            lambda state, draw: (core.update(state, draw), None), state, draws
+        )
         final_state = core.final(state)
 
-        imm = final_state.inverse_mass_matrix
-        self.assertEqual(imm.shape, (self.n_dims, self.n_dims))
-        self.assertTrue(bool(jnp.all(jnp.isfinite(imm))))
-        # Must be genuinely dense: off-diagonal [0,1] must differ from zero.
-        self.assertFalse(
-            bool(jnp.allclose(imm, jnp.diag(jnp.diag(imm)))),
-            "welford_dense IMM should have non-zero off-diagonals with correlated samples",
+        expected = (n * cov + k * seed + 5e-3 * identity) / (n + 5 + k)
+        np.testing.assert_allclose(
+            final_state.inverse_mass_matrix, expected, rtol=1e-5, atol=1e-5
         )
+        for leaf in final_state.wc_state:
+            np.testing.assert_array_equal(leaf, 0, err_msg="window was not reset")
 
 
 class MetricCoreContractFisherDiagTest(BlackJAXTest):
@@ -285,27 +202,22 @@ class MetricCoreContractFisherDiagTest(BlackJAXTest):
     def _make_core(self, **kwargs):
         return lookup_recipe(self.recipe_name).build_core(**kwargs)
 
-    def test_init_returns_fisher_state_type(self):
+    def test_final_survives_zero_gradient_and_resets_window(self):
+        """A window spent at a stationary point must not publish NaN or inf."""
         core = self._make_core()
         state = core.init(self.n_dims)
         self.assertIsInstance(state, FisherMassMatrixAdaptationState)
-
-    def test_update_returns_fisher_state_type(self):
-        core = self._make_core()
-        state = core.init(self.n_dims)
-        pos = jnp.ones(self.n_dims)
-        grad = jnp.ones(self.n_dims)
-        new_state = core.update(state, pos, grad)
-        self.assertIsInstance(new_state, FisherMassMatrixAdaptationState)
-
-    def test_final_resets_block_count(self):
-        """final() must reset the fisher_block count to 0 (memoryless windows)."""
-        core = self._make_core()
-        state = core.init(self.n_dims)
-        state = core.update(state, jnp.ones(self.n_dims), jnp.ones(self.n_dims))
+        for scale in (1.0, 2.0, 4.0):
+            state = core.update(state, scale * jnp.ones(3), jnp.zeros(3))
+        self.assertIsInstance(state, FisherMassMatrixAdaptationState)
+        self.assertEqual(int(state.fisher_block.count), 3)
         final_state = core.final(state)
         self.assertIsInstance(final_state, FisherMassMatrixAdaptationState)
-        self.assertEqual(int(final_state.fisher_block.count), 0)
+        imm = final_state.inverse_mass_matrix
+        # Var[x] = 7/3 over the 1e-10 floor of Var[grad].
+        np.testing.assert_allclose(imm, np.full(3, (7 / 3 * 1e10) ** 0.5), rtol=1e-5)
+        for leaf in final_state.fisher_block:
+            np.testing.assert_array_equal(leaf, 0.0, err_msg="window was not reset")
 
     def test_final_returns_finite_positive_imm(self):
         """After accumulating samples, final() gives finite+positive diagonal IMM.
@@ -345,27 +257,36 @@ class MetricCoreContractFisherDiagTest(BlackJAXTest):
         )
 
 
+class MetricCoreX64Test(BlackJAXTest):
+    @parameterized.named_parameters((name, name) for name in sorted(REGISTRY))
+    def test_state_is_a_valid_scan_carry(self, name):
+        """Under x64, update() and final() must keep every dtype of init().
+
+        ``lax.scan`` and ``lax.cond`` raise while tracing if they do not.
+        """
+        n_dims = 12  # sample_cov_low_rank needs at least its max_rank of 10
+        kwargs = {"buffer_size": 8} if "low_rank" in name else {}
+        core = lookup_recipe(name).build_core(**kwargs)
+
+        def step(state, xs):
+            position, grad, is_window_end = xs
+            state = core.update(state, position, grad)
+            state = jax.lax.cond(is_window_end, core.final, lambda s: s, state)
+            return state, None
+
+        with jax.enable_x64():
+            state = core.init(n_dims)
+            positions = jnp.zeros((4, n_dims))
+            xs = (positions, positions, jnp.zeros(4, dtype=bool))
+            final_state, _ = jax.eval_shape(
+                lambda state, xs: jax.lax.scan(step, state, xs), state, xs
+            )
+        for leaf in jax.tree.leaves(final_state.inverse_mass_matrix):
+            self.assertEqual(leaf.dtype, np.float64)
+
+
 class MetricCoreBuildCoreParamsTest(BlackJAXTest):
-    """build_core() parameter forwarding tests."""
-
-    def test_welford_diag_accepts_imm_shrinkage(self):
-        """build_core with imm_shrinkage_to_previous != 0 should work on welford path."""
-        core = lookup_recipe("welford_diag").build_core(imm_shrinkage_to_previous=5.0)
-        state = core.init(3)
-        self.assertIsInstance(state, MassMatrixAdaptationState)
-
-    def test_welford_diag_accepts_initial_imm(self):
-        """build_core with initial_inverse_mass_matrix should seed the IMM."""
-        seed_imm = jnp.array([2.0, 3.0, 4.0])
-        core = lookup_recipe("welford_diag").build_core(
-            initial_inverse_mass_matrix=seed_imm
-        )
-        state = core.init(3)
-        # The initial IMM (before any updates) should be the seed.
-        np.testing.assert_array_equal(
-            np.asarray(state.inverse_mass_matrix),
-            np.asarray(seed_imm),
-        )
+    """build_core() parameter checks."""
 
     def test_fisher_diag_unknown_estimator_raises(self):
         """build_core should raise for an unknown estimator tag."""
