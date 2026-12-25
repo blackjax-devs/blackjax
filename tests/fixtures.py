@@ -217,6 +217,7 @@ MCMC_ALGORITHMS = [
     "irmh",
     "slice_sampling",
     "coordinate_slice",
+    "nurs",
     "gist_step_size",
     "gist_trajectory_length",
 ]
@@ -325,6 +326,9 @@ def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
         "coordinate_slice": lambda: blackjax.coordinate_slice(
             logdensity_fn,
             max_expansions=5,
+        ),
+        "nurs": lambda: blackjax.nurs(
+            logdensity_fn,
         ),
         "gist_step_size": lambda: blackjax.gist_step_size(
             logdensity_fn,

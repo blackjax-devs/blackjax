@@ -140,6 +140,7 @@ slice_sampling = generate_top_level_api_from(_slice)
 coordinate_slice = GenerateSamplingAPI(
     _slice.coordinate_slice, _slice.init, _slice.build_coordinate_kernel
 )
+nurs = GenerateSamplingAPI(_slice.nurs, _slice.init, _slice.build_nurs_kernel)
 ghmc = generate_top_level_api_from(_ghmc)
 barker = generate_top_level_api_from(_barker)
 barker_proposal = barker  # backwards-compatible alias
@@ -215,8 +216,11 @@ nss = generate_top_level_api_from(_nss)
 nsswig = GenerateSamplingAPI(
     _nss.swig_as_top_level_api, _nss.init, _nss.build_swig_kernel
 )
+nnurs = GenerateSamplingAPI(
+    _nss.nurs_as_top_level_api, _nss.init, _nss.build_nurs_kernel
+)
 
-ns_family = [nss, nsswig]
+ns_family = [nss, nsswig, nnurs]
 
 # stochastic gradient mcmc
 sgld = generate_top_level_api_from(_sgld)
@@ -269,6 +273,7 @@ __all__ = [
     "elliptical_slice",
     "slice_sampling",
     "coordinate_slice",
+    "nurs",
     "gist_step_size",
     "gist_trajectory_length",
     "mclmc",
@@ -302,6 +307,9 @@ __all__ = [
     "partial_posteriors_smc",
     "pretuning",
     "inner_kernel_tuning",
+    "nss",  # ns
+    "nsswig",
+    "nnurs",
     "sgld",  # sgmcmc
     "sghmc",
     "sgnht",
