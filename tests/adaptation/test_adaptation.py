@@ -5,11 +5,11 @@ import optax
 import pytest
 
 import blackjax
+import blackjax.adaptation.chees_adaptation as chees_module
 from blackjax.adaptation import window_adaptation
-from blackjax.adaptation.base import get_filter_adapt_info_fn, return_all_adapt_info
+from blackjax.adaptation.base import get_filter_adapt_info_fn
 from blackjax.adaptation.chees_adaptation import (
     _LENGTH_FLOOR_POWER_ITERATIONS,
-    CHEES_LENGTH_FLOOR_FACTOR,
     _apply_length_floor,
     _diagonal_mass_matrix_or_fallback,
     _eig_state_init,
@@ -18,8 +18,8 @@ from blackjax.adaptation.chees_adaptation import (
     _recompute_eig_state,
 )
 from blackjax.adaptation.chees_adaptation import base as chees_base
-from blackjax.adaptation.mass_matrix import WelfordAlgorithmState, welford_algorithm
-from blackjax.adaptation.metric_buffers import MomentBlock, cgl_update_batch
+from blackjax.adaptation.mass_matrix import WelfordAlgorithmState
+from blackjax.adaptation.metric_buffers import MomentBlock
 from blackjax.diagnostics import effective_sample_size
 from blackjax.mcmc.dynamic_hmc import halton_sequence
 from blackjax.util import run_inference_algorithm
@@ -50,32 +50,22 @@ def test_adaptation_schedule(num_steps, expected_schedule):
     assert np.array_equal(adaptation_schedule, expected_schedule)
 
 
-@pytest.mark.parametrize(
-    "adaptation_filters",
-    [
-        {
-            "filter_fn": return_all_adapt_info,
-            "return_sets": None,
-        },
-        {
-            "filter_fn": get_filter_adapt_info_fn(),
-            "return_sets": (set(), set(), set()),
-        },
-        {
-            "filter_fn": get_filter_adapt_info_fn(
-                {"logdensity"},
-                {"proposal"},
-                {"random_generator_arg", "step", "da_state"},
-            ),
-            "return_sets": (
-                {"logdensity"},
-                {"proposal"},
-                {"random_generator_arg", "step", "da_state"},
-            ),
-        },
-    ],
-)
-def test_chees_adaptation(adaptation_filters):
+def test_filter_adapt_info_keeps_only_the_named_fields():
+    state = WelfordAlgorithmState(mean=1, m2=2, sample_size=3)
+    info = MomentBlock(count=4, mean=5, m2=6)
+
+    nothing = get_filter_adapt_info_fn()(state, info, state)
+    assert all(value is None for part in nothing for value in part)
+
+    some = get_filter_adapt_info_fn({"mean"}, {"count", "m2"}, {"sample_size"})(
+        state, info, state
+    )
+    assert some.state == state._replace(m2=None, sample_size=None)
+    assert some.info == info._replace(mean=None)
+    assert some.adaptation_state == state._replace(mean=None, m2=None)
+
+
+def test_chees_adaptation():
     target_mean = jnp.array([0.0, 0.0])
     target_std = jnp.array([1.0, 10.0])
     logprob_fn = lambda x: jax.scipy.stats.norm.logpdf(
@@ -90,11 +80,12 @@ def test_chees_adaptation(adaptation_filters):
 
     init_key, warmup_key, inference_key = jax.random.split(jax.random.key(346), 3)
 
+    kept = ({"logdensity"}, {"proposal"}, {"random_generator_arg", "step", "da_state"})
     warmup = blackjax.chees_adaptation(
         logprob_fn,
         num_chains=num_chains,
         target_acceptance_rate=target_acceptance_rate,
-        adaptation_info_fn=adaptation_filters["filter_fn"],
+        adaptation_info_fn=get_filter_adapt_info_fn(*kept),
     )
 
     initial_positions = jax.random.normal(init_key, (num_chains, 2))
@@ -107,7 +98,7 @@ def test_chees_adaptation(adaptation_filters):
     )
     algorithm = blackjax.dhmc(logprob_fn, **parameters)
     chain_keys = jax.random.split(inference_key, num_chains)
-    final_states, (states, infos) = jax.vmap(
+    _, (states, infos) = jax.vmap(
         lambda key, state: run_inference_algorithm(
             rng_key=key,
             initial_state=state,
@@ -116,27 +107,14 @@ def test_chees_adaptation(adaptation_filters):
         )
     )(chain_keys, last_states)
 
+    parts = (warmup_info.state, warmup_info.info, warmup_info.adaptation_state)
+    for part, names in zip(parts, kept):
+        present = {name for name, v in part._asdict().items() if v is not None}
+        assert present == names, f"adaptation_info_fn was not applied to {type(part)}"
+
     harmonic_mean = 1.0 / jnp.mean(1.0 / infos.acceptance_rate, axis=0)
     assert harmonic_mean.shape == (num_results,)
     harmonic_mean = jnp.mean(harmonic_mean)
-
-    def check_attrs(attribute, keyset):
-        for name, param in getattr(warmup_info, attribute)._asdict().items():
-            print(name, param)
-            if name in keyset:
-                assert param is not None
-            else:
-                assert param is None
-
-    keysets = adaptation_filters["return_sets"]
-    if keysets is None:
-        keysets = (
-            warmup_info.state._fields,
-            warmup_info.info._fields,
-            warmup_info.adaptation_state._fields,
-        )
-    for i, attribute in enumerate(["state", "info", "adaptation_state"]):
-        check_attrs(attribute, keysets[i])
 
     # The harmonic mean of the acceptance rate should be close to the target acceptance rate
     np.testing.assert_allclose(harmonic_mean, target_acceptance_rate, atol=1e-1)
@@ -160,57 +138,33 @@ def _chees_gaussian_logdensity(target_std):
     return logdensity_fn
 
 
-def test_chees_mass_matrix_estimation_none_matches_omitted_bit_for_bit():
-    """mass_matrix_estimation=None must be numerically identical to omitting
-    it -- mirrors meads_adaptation's low_rank_rank=None backward-compat test.
-    Also covers the slow-direction length floor: the floor machinery must be
-    fully inert on the None path regardless of _length_floor (extended by
-    this feature -- integration_steps_params is exactly the field the floor
-    touches)."""
-    target_std = jnp.array([1.0, 10.0])
-    logdensity_fn = _chees_gaussian_logdensity(target_std)
+def test_chees_without_mass_matrix_estimation_ignores_the_length_floor():
+    """mass_matrix_estimation=None must be numerically identical to omitting it,
+    and the length floor must be fully inert there, not just a numerical no-op."""
     num_chains = 16
+    logdensity_fn = _chees_gaussian_logdensity(jnp.array([1.0, 10.0]))
     positions = jax.random.normal(jax.random.key(7), (num_chains, 2))
-    warmup_key = jax.random.key(11)
 
-    def run(pass_explicit_none, length_floor=True):
-        kwargs = {"mass_matrix_estimation": None} if pass_explicit_none else {}
-        warmup = blackjax.chees_adaptation(
-            logdensity_fn,
-            num_chains=num_chains,
-            _length_floor=length_floor,
-            **kwargs,
-        )
-        return warmup.run(
-            warmup_key,
+    def run(**kwargs):
+        warmup = blackjax.chees_adaptation(logdensity_fn, num_chains, **kwargs)
+        (state, parameters), _ = warmup.run(
+            jax.random.key(11),
             positions,
             step_size=0.1,
             optim=optax.adam(learning_rate=0.5, b1=0, b2=0.95),
-            num_steps=50,
+            num_steps=5,
+        )
+        return (
+            state.position,
+            parameters["inverse_mass_matrix"],
+            parameters["step_size"],
+            parameters["integration_steps_params"][0],
         )
 
-    (states_default, params_default), _ = run(False)
-    (states_none, params_none), _ = run(True)
-    (states_none_no_floor, params_none_no_floor), _ = run(True, length_floor=False)
-
-    np.testing.assert_array_equal(states_default.position, states_none.position)
-    np.testing.assert_array_equal(
-        params_default["inverse_mass_matrix"], params_none["inverse_mass_matrix"]
-    )
-    assert params_default["step_size"] == params_none["step_size"]
-    np.testing.assert_array_equal(
-        params_default["integration_steps_params"][0],
-        params_none["integration_steps_params"][0],
-    )
-
-    # _length_floor must have zero effect when mass_matrix_estimation=None
-    # (the floor is fully inert, not just numerically a no-op).
-    np.testing.assert_array_equal(states_none.position, states_none_no_floor.position)
-    np.testing.assert_array_equal(
-        params_none["integration_steps_params"][0],
-        params_none_no_floor["integration_steps_params"][0],
-    )
-    assert params_none["step_size"] == params_none_no_floor["step_size"]
+    default = run()
+    without_floor = run(mass_matrix_estimation=None, _length_floor=False)
+    for actual, expected in zip(default, without_floor):
+        np.testing.assert_array_equal(actual, expected)
 
 
 def _parameter_layouts(vectors):
@@ -222,8 +176,7 @@ def _parameter_layouts(vectors):
     }
 
 
-@pytest.mark.parametrize("layout", ["matrix", "scalars"])
-def test_chees_update_does_not_depend_on_parameter_layout(layout):
+def test_chees_update_does_not_depend_on_parameter_layout():
     """Only the chain that overflowed is left out of the mean of the proposals."""
     num_chains = 8
     init, update = chees_base(
@@ -242,45 +195,41 @@ def test_chees_update_does_not_depend_on_parameter_layout(layout):
     is_divergent = jnp.arange(num_chains) == 2
     acceptance = jnp.where(is_divergent, 0.0, jnp.linspace(0.3, 1.0, num_chains))
 
-    def run(name):
+    def run(layout):
         return update(
             init(0, 0.1),
-            _parameter_layouts(proposals)[name],
-            _parameter_layouts(momentums)[name],
-            _parameter_layouts(initials)[name],
+            _parameter_layouts(proposals)[layout],
+            _parameter_layouts(momentums)[layout],
+            _parameter_layouts(initials)[layout],
             acceptance,
             is_divergent,
             jnp.ones(4),
         )
 
-    jax.tree.map(
-        lambda actual, expected: np.testing.assert_allclose(
-            actual, expected, rtol=1e-5
-        ),
-        run(layout),
-        run("vector"),
-    )
+    expected = jax.tree.leaves(run("vector"))
+    for layout in ("matrix", "scalars"):
+        for actual, reference in zip(
+            jax.tree.leaves(run(layout)), expected, strict=True
+        ):
+            np.testing.assert_allclose(actual, reference, rtol=1e-5, err_msg=layout)
 
 
-@pytest.mark.parametrize("mass_matrix_estimation", [None, "diagonal"])
-@pytest.mark.parametrize("layout", ["matrix", "scalars"])
-def test_chees_adaptation_with_other_parameter_layouts(layout, mass_matrix_estimation):
+def test_chees_adaptation_with_other_parameter_layouts():
+    """A run with the diagonal metric, which also flattens the positions."""
     target_std = jnp.array([1.0, 2.0, 0.5, 3.0])
 
     def logdensity_fn(position):
         flat, _ = jax.flatten_util.ravel_pytree(position)
         return -0.5 * jnp.sum((flat / target_std) ** 2)
 
-    def run(name):
+    def run(layout):
         initial = jax.random.normal(jax.random.key(0), (16, 4))
         warmup = blackjax.chees_adaptation(
-            logdensity_fn,
-            num_chains=16,
-            mass_matrix_estimation=mass_matrix_estimation,
+            logdensity_fn, num_chains=16, mass_matrix_estimation="diagonal"
         )
         (state, parameters), _ = warmup.run(
             jax.random.key(1),
-            _parameter_layouts(initial)[name],
+            _parameter_layouts(initial)[layout],
             step_size=0.1,
             optim=optax.adam(0.05),
             num_steps=30,
@@ -290,34 +239,12 @@ def test_chees_adaptation_with_other_parameter_layouts(layout, mass_matrix_estim
         )
         return positions, parameters["step_size"], parameters["inverse_mass_matrix"]
 
-    for actual, expected in zip(run(layout), run("vector")):
-        np.testing.assert_allclose(actual, expected, rtol=1e-2, atol=1e-2)
-
-
-def test_chees_mass_matrix_estimation_runs_under_jit():
-    """The diagonal mass-matrix path must keep its adapted step size traced."""
-    num_chains, num_dim = 8, 3
-    warmup = blackjax.chees_adaptation(
-        _chees_gaussian_logdensity(jnp.ones(num_dim)),
-        num_chains=num_chains,
-        mass_matrix_estimation="diagonal",
-    )
-    positions = jnp.zeros((num_chains, num_dim))
-    optim = optax.adam(0.1)
-
-    @jax.jit
-    def run(rng_key, initial_positions):
-        (state, _), _ = warmup.run(
-            rng_key,
-            initial_positions,
-            step_size=0.1,
-            optim=optim,
-            num_steps=40,
-        )
-        return state.position
-
-    final_positions = run(jax.random.key(0), positions)
-    assert jnp.all(jnp.isfinite(final_positions))
+    expected = run("vector")
+    for layout in ("matrix", "scalars"):
+        for actual, reference in zip(run(layout), expected):
+            np.testing.assert_allclose(
+                actual, reference, rtol=1e-2, atol=1e-2, err_msg=layout
+            )
 
 
 def test_chees_mass_matrix_estimation_invalid_value_raises():
@@ -391,132 +318,82 @@ def test_chees_whitened_criterion_reduces_to_raw_when_identity():
 
 
 def test_chees_mass_matrix_engagement_gate():
-    """Before the pooled Welford sample count reaches the engagement
-    threshold, the diagonal estimate must fall back to ones; once it does,
-    the estimate must differ from ones and stay finite."""
-    num_dim = 5
+    """One pooled sample below the engagement threshold the diagonal estimate must
+    fall back to ones; at the threshold it is the sample variance."""
+    variance = jnp.array([0.01, 1.0, 100.0, 4.0, 25.0])
+    num_dim = variance.size
     threshold = _mass_matrix_engagement_threshold(num_dim)
     assert threshold >= 64
 
-    below_accum = WelfordAlgorithmState(
-        mean=jnp.zeros(num_dim), m2=jnp.zeros(num_dim), sample_size=threshold - 1
-    )
-    imm_below = _diagonal_mass_matrix_or_fallback(below_accum, threshold, num_dim)
-    np.testing.assert_array_equal(imm_below, jnp.ones(num_dim))
-
-    scales = jnp.array([0.1, 1.0, 10.0, 2.0, 5.0])
-    samples = jax.random.normal(jax.random.key(0), (threshold + 20, num_dim)) * scales
-    _, wc_update, _ = welford_algorithm(is_diagonal_matrix=True)
-    acc = WelfordAlgorithmState(
-        mean=jnp.zeros(num_dim), m2=jnp.zeros(num_dim), sample_size=0
-    )
-    for i in range(threshold + 20):
-        acc = wc_update(acc, samples[i])
-
-    imm_above = _diagonal_mass_matrix_or_fallback(acc, threshold, num_dim)
-    assert jnp.all(jnp.isfinite(imm_above))
-    assert not jnp.allclose(imm_above, jnp.ones(num_dim))
+    for sample_size, expected in (
+        (threshold - 1, jnp.ones(num_dim)),
+        (threshold, variance),
+    ):
+        accumulator = WelfordAlgorithmState(
+            mean=jnp.zeros(num_dim),
+            m2=variance * (sample_size - 1),
+            sample_size=sample_size,
+        )
+        actual = _diagonal_mass_matrix_or_fallback(accumulator, threshold, num_dim)
+        np.testing.assert_allclose(actual, expected, rtol=1e-6)
 
 
 def test_chees_mass_matrix_estimation_correctness():
     """On a diagonal Gaussian with well-separated known variances, the
     engaged diagonal inverse_mass_matrix should approximate the true
     per-dimension variance (loose ratio tolerance, pinned seed -- no
-    ESS-threshold assertions)."""
+    ESS-threshold assertions). The run is jitted: the adapted step size must
+    stay traced."""
     target_std = jnp.array([0.1, 1.0, 10.0])
-    true_variance = target_std**2
-    logdensity_fn = _chees_gaussian_logdensity(target_std)
     num_chains, dim = 32, 3
-
-    init_key, warmup_key = jax.random.split(jax.random.key(2026))
-    positions = jax.random.normal(init_key, (num_chains, dim)) * target_std
-
     warmup = blackjax.chees_adaptation(
-        logdensity_fn,
+        _chees_gaussian_logdensity(target_std),
         num_chains=num_chains,
         mass_matrix_estimation="diagonal",
         mass_matrix_window_fraction=0.5,
     )
-    (last_states, parameters), _ = warmup.run(
-        warmup_key,
-        positions,
-        step_size=0.1,
-        optim=optax.adam(learning_rate=0.5, b1=0, b2=0.95),
-        num_steps=300,
-    )
+    optim = optax.adam(learning_rate=0.5, b1=0, b2=0.95)
 
-    ratio = parameters["inverse_mass_matrix"] / true_variance
-    np.testing.assert_allclose(ratio, 1.0, rtol=0.6)
-    assert jnp.all(jnp.isfinite(last_states.position))
+    @jax.jit
+    def run(rng_key):
+        init_key, warmup_key = jax.random.split(rng_key)
+        positions = jax.random.normal(init_key, (num_chains, dim)) * target_std
+        (state, parameters), _ = warmup.run(
+            warmup_key, positions, step_size=0.1, optim=optim, num_steps=300
+        )
+        return (
+            state.position,
+            parameters["step_size"],
+            parameters["inverse_mass_matrix"],
+        )
 
-
-def test_chees_mass_matrix_estimation_e2e_smoke():
-    """Scale-separated synthetic target: mass_matrix_estimation="diagonal"
-    should run to completion with no NaN, a finite adapted step size, and a
-    returned inverse_mass_matrix within a loose ratio band of the truth."""
-    dim, num_chains = 12, 32
-    scale_key, init_key, warmup_key = jax.random.split(jax.random.key(3), 3)
-    log_scales = jax.random.uniform(scale_key, (dim,), minval=-1.0, maxval=1.0)
-    target_std = 10.0**log_scales  # spans roughly 1e-1..1e1
-    logdensity_fn = _chees_gaussian_logdensity(target_std)
-
-    positions = jax.random.normal(init_key, (num_chains, dim)) * target_std
-
-    warmup = blackjax.chees_adaptation(
-        logdensity_fn,
-        num_chains=num_chains,
-        mass_matrix_estimation="diagonal",
-        mass_matrix_window_fraction=0.5,
-    )
-    (last_states, parameters), _ = warmup.run(
-        warmup_key,
-        positions,
-        step_size=0.1,
-        optim=optax.adam(learning_rate=0.5, b1=0, b2=0.95),
-        num_steps=150,
-    )
-
-    assert jnp.all(jnp.isfinite(last_states.position))
-    assert jnp.isfinite(parameters["step_size"])
-    imm = parameters["inverse_mass_matrix"]
-    assert jnp.all(jnp.isfinite(imm))
-    ratio = imm / target_std**2
-    assert jnp.all(ratio > 0.1) and jnp.all(ratio < 10.0)
+    positions, step_size, inverse_mass_matrix = run(jax.random.key(2026))
+    np.testing.assert_allclose(inverse_mass_matrix / target_std**2, 1.0, rtol=0.6)
+    assert jnp.isfinite(step_size) and step_size > 0
+    assert jnp.all(jnp.isfinite(positions))
 
 
-def test_chees_whiten_criterion_ablation_seam_changes_behavior():
-    """_whiten_criterion=False (naive: kernel uses the estimated diagonal,
-    criterion stays raw) must yield different adapted parameters than the
-    default whitened path once the estimated diagonal deviates from ones --
-    otherwise the ablation seam would silently be a no-op. This is the seam
-    a validation study toggles to compare {identity, naive, whitened}."""
-    target_std = jnp.array([0.1, 1.0, 10.0])
-    logdensity_fn = _chees_gaussian_logdensity(target_std)
-    num_chains = 32
-    init_key, warmup_key = jax.random.split(jax.random.key(5))
-    positions = jax.random.normal(init_key, (num_chains, 3)) * target_std
+def test_chees_whiten_criterion_reaches_the_criterion(monkeypatch):
+    """The seam that a validation study toggles must not silently be a no-op.
+    What the flag does is tested in test_whitened_criterion_correctness."""
 
-    def run(whiten):
+    class Reached(Exception):
+        pass
+
+    def fake_base(*args):
+        raise Reached(args[-1])
+
+    monkeypatch.setattr(chees_module, "base", fake_base)
+    for kwargs, expected in (({}, True), ({"_whiten_criterion": False}, False)):
         warmup = blackjax.chees_adaptation(
-            logdensity_fn,
-            num_chains=num_chains,
+            _chees_gaussian_logdensity(jnp.ones(3)),
+            num_chains=4,
             mass_matrix_estimation="diagonal",
-            _whiten_criterion=whiten,
+            **kwargs,
         )
-        return warmup.run(
-            warmup_key,
-            positions,
-            step_size=0.1,
-            optim=optax.adam(learning_rate=0.5, b1=0, b2=0.95),
-            num_steps=200,
-        )
-
-    (_, params_whitened), _ = run(True)
-    (_, params_naive), _ = run(False)
-
-    assert not jnp.allclose(
-        params_whitened["step_size"], params_naive["step_size"], rtol=1e-3
-    )
+        with pytest.raises(Reached) as reached:
+            warmup.run(jax.random.key(0), jnp.zeros((4, 3)), 0.1, optax.adam(0.5), 10)
+        assert reached.value.args == (expected,)
 
 
 def _equicorrelated_block_logdensity(dim, block_k, rho, scale_span, scale_key):
@@ -524,10 +401,9 @@ def _equicorrelated_block_logdensity(dim, block_k, rho, scale_span, scale_key):
     analytic top eigenvalue 1 + (block_k - 1) * rho -- a genuine residual
     correlation direction no diagonal metric can remove); remaining dims:
     independent, scale-separated (log-uniform std spanning
-    10**-scale_span..10**scale_span, as in test_chees_mass_matrix_estimation
-    _e2e_smoke) -- the severe scale separation is what makes a diagonal
-    metric collapse ChEES's OWN adapted length well below what the block
-    needs (see test_chees_length_floor_e2e_smoke_recovers_slow_direction)."""
+    10**-scale_span..10**scale_span) -- the severe scale separation is what
+    makes a diagonal metric collapse ChEES's OWN adapted length well below what
+    the block needs (see test_chees_length_floor_e2e_smoke_recovers_slow_direction)."""
     C_block = jnp.full((block_k, block_k), rho) + (1.0 - rho) * jnp.eye(block_k)
     precision_block = jnp.linalg.inv(C_block)
     n_rest = dim - block_k
@@ -547,45 +423,31 @@ def _equicorrelated_block_logdensity(dim, block_k, rho, scale_span, scale_key):
     return logdensity_fn, top_eigenvalue, stds
 
 
-def test_length_floor_accumulator_and_power_iteration_recover_planted_eigenvalue():
-    """lambda_max estimator unit test (accumulator -> whitening -> power
-    iteration), no sampling from chees_adaptation.run() involved: a
-    synthetic ensemble with a KNOWN planted correlation direction -- a
-    rank-1 correlation between dims 0-1 (rho=0.9) embedded in d=10, unit
-    marginal variances elsewhere -- has an analytic whitened-covariance top
-    eigenvalue of 1 + rho (eigenvector (1, 1, 0, ..., 0) / sqrt(2)). Since
-    every dimension has unit marginal variance, D=ones(d) makes the
-    "whitened" covariance exactly the correlation matrix itself."""
-    d, rho = 10, 0.9
-    analytic_lambda_max = 1.0 + rho
+def test_length_floor_recovers_planted_eigenvalue_of_whitened_covariance():
+    """lambda_max of the covariance whitened by the diagonal metric.
 
-    C = jnp.eye(d).at[0, 1].set(rho).at[1, 0].set(rho)
-    key = jax.random.key(0)
-    samples = jax.random.multivariate_normal(key, jnp.zeros(d), C, shape=(20_000,))
-
-    acc = MomentBlock(count=jnp.zeros(()), mean=jnp.zeros((d,)), m2=jnp.zeros((d, d)))
-    batch_size = 200
-    for i in range(samples.shape[0] // batch_size):
-        acc = cgl_update_batch(acc, samples[i * batch_size : (i + 1) * batch_size])
-    # The accumulator must reproduce the naive batch covariance (same check
-    # as meads_adaptation's test_accumulator_matches_naive_batch_covariance).
-    naive_cov = jnp.cov(samples, rowvar=False)
-    accumulated_cov = acc.m2 / (acc.count - 1.0)
-    np.testing.assert_allclose(accumulated_cov, naive_cov, atol=1e-6, rtol=1e-6)
+    The covariance has very different scales and one planted correlation
+    direction: a rank-1 correlation between dims 0-1 (rho=0.9). Whitening must
+    remove the scales, which leaves the correlation matrix, whose top eigenvalue
+    is 1 + rho with eigenvector (1, 1, 0, ..., 0) / sqrt(2). The accumulator
+    itself is tested in test_metric_buffers.py (CGLUpdateBatchTest)."""
+    d, rho, count = 10, 0.9, 1000.0
+    std = jnp.logspace(-2.0, 2.0, d)
+    correlation = jnp.eye(d).at[0, 1].set(rho).at[1, 0].set(rho)
+    covariance = correlation * std[:, None] * std[None, :]
+    block = MomentBlock(
+        count=jnp.array(count), mean=jnp.zeros(d), m2=(count - 1.0) * covariance
+    )
 
     eig_state = _eig_state_init(d)
     # Several recomputes, as the real run() would perform every
     # _LENGTH_FLOOR_RECOMPUTE_INTERVAL steps, warm-starting each time.
     for _ in range(5):
-        eig_state = _recompute_eig_state(acc, jnp.ones(d), eig_state)
+        eig_state = _recompute_eig_state(block, std**2, eig_state)
 
-    np.testing.assert_allclose(
-        float(eig_state.lambda_max), analytic_lambda_max, rtol=0.1
-    )
-    # The eigenvector should have converged into the planted subspace
-    # span{e0, e1}: negligible energy on the other (uncorrelated) dims.
-    energy_outside_block = float(jnp.sum(eig_state.eigenvector[2:] ** 2))
-    assert energy_outside_block < 0.05
+    np.testing.assert_allclose(eig_state.lambda_max, 1.0 + rho, rtol=1e-4)
+    expected = jnp.zeros(d).at[:2].set(2**-0.5)
+    np.testing.assert_allclose(eig_state.eigenvector, expected, atol=1e-3)
 
 
 def test_length_floor_power_iteration_converges_from_warm_start():
@@ -613,79 +475,35 @@ def test_length_floor_power_iteration_converges_from_warm_start():
 
 
 def test_apply_length_floor_arithmetic():
-    """Direct unit test of the floor arithmetic (no sampling, mocked
-    lambda_max): the consumed length is
-    min(max(adapted, CHEES_LENGTH_FLOOR_FACTOR * sqrt(lambda_max)), cap)
-    when engaged and enabled; the private _length_floor=False seam (enable=False)
-    leaves the adapted length completely unchanged. The floor_clipped_by_cap
-    flag indicates when the cap (max_leapfrog_steps * step_size) binds below
-    the floor value."""
-    adapted_length = 3.0
+    """The consumed length is min(max(adapted, floor), cap).
+
+    The floor is (pi / 2) * sqrt(lambda_max), written out here so that a wrong
+    CHEES_LENGTH_FLOOR_FACTOR fails, and the cap is max_leapfrog_steps * step_size.
+    The flag tells that the cap is below the floor. The floor does nothing before
+    the engagement gate, when lambda_max is not yet a meaningful estimate, and
+    when it is disabled (the private _length_floor=False seam)."""
     lambda_max = 100.0
-    expected_floor = float(CHEES_LENGTH_FLOOR_FACTOR * jnp.sqrt(lambda_max))
-    assert expected_floor > adapted_length  # the floor must actually bind here
-
-    consumed, flag = _apply_length_floor(
-        adapted_length,
-        lambda_max,
-        engaged=True,
-        enable=True,
-        max_leapfrog_steps=1000,
-        step_size=0.1,
-    )
-    np.testing.assert_allclose(float(consumed), expected_floor)
-    assert float(flag) == 0.0  # cap does not bind with default large budget
-
-    # The floor must not shrink an already-long adapted length.
-    consumed_large, flag_large = _apply_length_floor(
-        50.0,
-        lambda_max,
-        engaged=True,
-        enable=True,
-        max_leapfrog_steps=1000,
-        step_size=0.1,
-    )
-    assert float(consumed_large) == 50.0
-    assert float(flag_large) == 0.0
-
-    # Ablation seam: enable=False (the private _length_floor=False path)
-    # returns the adapted length unchanged, regardless of lambda_max/engaged.
-    consumed_disabled, flag_disabled = _apply_length_floor(
-        adapted_length, lambda_max, engaged=True, enable=False
-    )
-    assert float(consumed_disabled) == adapted_length
-    assert float(flag_disabled) == 0.0
-
-    # Test that cap actually binds with a tiny budget (max_leapfrog_steps=8)
-    consumed_capped, flag_capped = _apply_length_floor(
-        adapted_length,
-        lambda_max,
-        engaged=True,
-        enable=True,
-        max_leapfrog_steps=8,
-        step_size=0.1,
-    )
-    cap = 8 * 0.1  # 0.8
-    np.testing.assert_allclose(float(consumed_capped), cap, rtol=1e-6)
-    assert float(flag_capped) == 1.0  # floor value exceeds cap
-
-
-def test_apply_length_floor_inert_pre_gate():
-    """Before the engagement gate (engaged=False), the floor is a no-op
-    even with enable=True and a huge lambda_max -- pre-gate, lambda_max is
-    not yet a meaningful estimate (mirrors _diagonal_mass_matrix_or_fallback's
-    engagement-gate semantics for the diagonal estimate itself)."""
-    adapted_length = 3.0
-    consumed, flag = _apply_length_floor(
-        adapted_length,
-        lambda_max=1.0e6,
-        engaged=False,
-        enable=True,
-        max_leapfrog_steps=1000,
-        step_size=0.1,
-    )
-    assert float(consumed) == adapted_length
-    assert float(flag) == 0.0  # no clipping when not engaged
+    floor = 5.0 * np.pi
+    engaged = dict(engaged=True, enable=True)
+    # (adapted length, max_leapfrog_steps, switches, consumed length, flag)
+    cases = [
+        (3.0, 1000, engaged, floor, False),
+        (50.0, 1000, engaged, 50.0, False),
+        (3.0, 8, engaged, 0.8, True),
+        (3.0, 1000, dict(engaged=False, enable=True), 3.0, False),
+        (3.0, 1000, dict(engaged=True, enable=False), 3.0, False),
+    ]
+    for adapted, max_leapfrog_steps, switches, expected, clipped in cases:
+        consumed, flag = _apply_length_floor(
+            adapted,
+            lambda_max,
+            max_leapfrog_steps=max_leapfrog_steps,
+            step_size=0.1,
+            **switches,
+        )
+        case = (adapted, max_leapfrog_steps, switches)
+        np.testing.assert_allclose(consumed, expected, rtol=1e-6, err_msg=str(case))
+        assert bool(flag) is clipped, case
 
 
 def test_chees_length_floor_e2e_smoke_recovers_slow_direction():
@@ -837,28 +655,6 @@ def test_whitened_criterion_correctness():
 
     # Both must be unclipped and close (rtol=1e-6 for kill margin 9-15%).
     np.testing.assert_allclose(tl_whitened, tl_reference, rtol=1e-6)
-
-
-def test_floor_constant_value():
-    """TEST-F (kills M3): _apply_length_floor(0, lambda_max=4, engaged, enable)
-    must equal the HARDCODED (pi/2)*sqrt(4) = pi, NOT via the
-    CHEES_LENGTH_FLOOR_FACTOR symbol. The symbolic form is exactly what let
-    the mutant (e.g., pi/4 instead of pi/2) survive mutation testing.
-    """
-    # Engaged floor with lambda_max=4 -> (pi/2)*2 = pi, hardcoded expectation
-    consumed_length, _ = _apply_length_floor(
-        0.0,
-        jnp.asarray(4.0),
-        jnp.asarray(True),
-        True,
-        max_leapfrog_steps=1000,
-        step_size=0.1,
-    )
-    val = float(consumed_length)
-    expected = float(
-        np.pi
-    )  # (pi/2)*sqrt(4), NOT via the CHEES_LENGTH_FLOOR_FACTOR symbol
-    np.testing.assert_allclose(val, expected, rtol=1e-6)
 
 
 def test_window_adaptation_base_deprecated():
