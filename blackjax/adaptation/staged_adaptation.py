@@ -769,6 +769,56 @@ def staged_adaptation(
         Registry of named :class:`~blackjax.adaptation.metric_recipes.MetricRecipe`
         objects for the ``metric`` string argument.
     """
+    run_with_final_state = _build_staged_run(
+        algorithm,
+        logdensity_fn,
+        metric,
+        max_grad_budget=max_grad_budget,
+        n_chains=n_chains,
+        imm_shrinkage_to_previous=imm_shrinkage_to_previous,
+        initial_inverse_mass_matrix=initial_inverse_mass_matrix,
+        initial_step_size=initial_step_size,
+        target_acceptance_rate=target_acceptance_rate,
+        adaptation_info_fn=adaptation_info_fn,
+        integrator=integrator,
+        schedule_fn=schedule_fn,
+        initial_metric_state=initial_metric_state,
+        metric_telemetry=metric_telemetry,
+        telemetry_full_matrices=telemetry_full_matrices,
+        **extra_parameters,
+    )
+
+    def run(rng_key: PRNGKey, position: ArrayLikeTree, num_steps: int | None = None):
+        results, info, _ = run_with_final_state(rng_key, position, num_steps)
+        return results, info
+
+    return AdaptationAlgorithm(run)
+
+
+def _build_staged_run(
+    algorithm,
+    logdensity_fn: Callable,
+    metric: str | MetricRecipe | MetricCore,
+    *,
+    max_grad_budget: int | None = None,
+    n_chains: int = 1,
+    imm_shrinkage_to_previous: float = 0.0,
+    initial_inverse_mass_matrix: Array | None = None,
+    initial_step_size: float = 1.0,
+    target_acceptance_rate: float = 0.80,
+    adaptation_info_fn: Callable = return_all_adapt_info,
+    integrator=mcmc.integrators.velocity_verlet,
+    schedule_fn: Callable | None = None,
+    initial_metric_state: Any = None,
+    metric_telemetry: bool = False,
+    telemetry_full_matrices: bool = False,
+    **extra_parameters,
+) -> Callable:
+    """Build the ``run`` function of :func:`staged_adaptation`.
+
+    It also returns the last :class:`StagedAdaptationState`, for warmups built on
+    the engine: ``adaptation_info_fn`` belongs to the user, who may drop any field.
+    """
     # Resolve metric → MetricCore and schedule_fn → schedule callable.
     # The helper encapsulates the auto-override rule (growing-window only when
     # schedule_fn is None, never when the caller supplied one explicitly).
@@ -990,7 +1040,7 @@ def staged_adaptation(
                     "Increase max_grad_budget to enable low-rank escalation "
                     "at this dimension.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=3,
                 )
 
         if not _is_multi_chain:
@@ -1111,6 +1161,7 @@ def staged_adaptation(
                 parameters,
             ),
             info,
+            last_warmup_state,
         )
 
-    return AdaptationAlgorithm(run)
+    return run

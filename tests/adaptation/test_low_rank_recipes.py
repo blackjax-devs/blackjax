@@ -218,6 +218,35 @@ class LowRankMetricCoreTest(BlackJAXTest):
                 np.testing.assert_allclose(imm.sigma, sigma, rtol=1e-4)
                 np.testing.assert_allclose(state.mu_star, mu_star, rtol=1e-4)
 
+    def test_has_estimate_from_the_first_recompute_on(self):
+        """Two draws are too few for the Fisher estimator.
+
+        The accumulating core carries them over and recomputes inside a window.
+        """
+        d, B = self.n_dims, self.buffer_size
+        fisher = {"buffer_size": B, "max_rank": self.max_rank, "gamma": 1e-5}
+        accumulating = _build_fisher_low_rank_accumulating_core(cutoff=2.0, **fisher)
+        sample_cov = _build_sample_cov_low_rank_core(
+            buffer_size=B, max_rank=self.max_rank
+        )
+        draws = jax.random.normal(self.next_key(), (3, d))
+        for name, core, expected in (
+            ("reset", self._fisher_core(), [False, False, True, True]),
+            ("accumulating", accumulating, [False, True, True, True]),
+            ("sample_cov", sample_cov, [True, True, True, True]),
+        ):
+            with self.subTest(name):
+                core = core._replace(
+                    update=jax.jit(core.update), final=jax.jit(core.final)
+                )
+                state, found = core.init(d), []
+                self.assertFalse(state.has_estimate)
+                for size in (2, 2, 3, 1):
+                    state = _accumulate(core, state, draws[:size], -draws[:size])
+                    state = core.final(state)
+                    found.append(bool(state.has_estimate))
+                self.assertEqual(found, expected)
+
     def test_sample_cov_update_ignores_gradient(self):
         """The draws-only core must not store a gradient, and must accept None."""
         core = _build_sample_cov_low_rank_core(

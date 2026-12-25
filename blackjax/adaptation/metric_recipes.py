@@ -212,6 +212,9 @@ class LowRankMetricCoreState(NamedTuple):
     recompute_counter
         Steps since the last metric recompute (for accumulating periodic
         recompute only).  Always 0 under the default ``"reset"`` policy.
+    has_estimate
+        Whether ``inverse_mass_matrix`` and ``mu_star`` have been estimated from
+        draws.  Their values cannot tell: an estimate may equal the initial value.
     """
 
     inverse_mass_matrix: LowRankInverseMassMatrix
@@ -221,6 +224,7 @@ class LowRankMetricCoreState(NamedTuple):
     buffer_idx: int | Array
     background_split: int | Array
     recompute_counter: int
+    has_estimate: bool | Array = False
 
 
 # ---------------------------------------------------------------------------
@@ -701,7 +705,8 @@ def _build_fisher_low_rank_core(
             imm = state.inverse_mass_matrix
             return imm.sigma, state.mu_star, imm.U, imm.lam
 
-        sigma, mu_star, U, lam = jax.lax.cond(state.buffer_idx >= 3, _recompute, _keep)
+        has_support = state.buffer_idx >= 3
+        sigma, mu_star, U, lam = jax.lax.cond(has_support, _recompute, _keep)
         B, d = state.draws_buffer.shape
         return LowRankMetricCoreState(
             inverse_mass_matrix=LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam),
@@ -711,6 +716,7 @@ def _build_fisher_low_rank_core(
             buffer_idx=0,
             background_split=0,
             recompute_counter=0,
+            has_estimate=state.has_estimate | has_support,
         )
 
     return MetricCore(init=init, update=update, final=final)
@@ -850,6 +856,7 @@ def _build_fisher_low_rank_accumulating_core(
             buffer_idx=new_buffer_idx,
             background_split=state.background_split,
             recompute_counter=next_counter,
+            has_estimate=state.has_estimate | due,
         )
 
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
@@ -878,7 +885,8 @@ def _build_fisher_low_rank_accumulating_core(
             imm = state.inverse_mass_matrix
             return imm.sigma, state.mu_star, imm.U, imm.lam
 
-        sigma, mu_star, U, lam = jax.lax.cond(new_n_valid >= 3, _recompute, _keep)
+        has_support = new_n_valid >= 3
+        sigma, mu_star, U, lam = jax.lax.cond(has_support, _recompute, _keep)
         return LowRankMetricCoreState(
             inverse_mass_matrix=LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam),
             mu_star=mu_star,
@@ -887,6 +895,7 @@ def _build_fisher_low_rank_accumulating_core(
             buffer_idx=new_n_valid,
             background_split=new_n_valid,
             recompute_counter=0,
+            has_estimate=state.has_estimate | has_support,
         )
 
     return MetricCore(init=init, update=update, final=final)
@@ -976,6 +985,7 @@ def _build_sample_cov_low_rank_core(
             buffer_idx=0,
             background_split=0,
             recompute_counter=0,
+            has_estimate=state.has_estimate | (n > 1),
         )
 
     return MetricCore(init=init, update=update, final=final)

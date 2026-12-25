@@ -18,10 +18,13 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 import numpy as np
-from absl.testing import absltest
+from absl.testing import absltest, parameterized
 
 import blackjax
-from blackjax.adaptation.base import return_all_adapt_info
+from blackjax.adaptation.base import (
+    get_filter_adapt_info_fn,
+    return_all_adapt_info,
+)
 from blackjax.adaptation.low_rank_adaptation import (
     _accumulating_buffer_capacity,
     _compute_low_rank_metric,
@@ -179,6 +182,56 @@ class LowRankWindowAdaptationTest(BlackJAXTest):
         self.assertEqual(
             [leaf.shape for leaf in jax.tree.leaves(imm)], [(d,), (d, 3), (3,)]
         )
+
+    @parameterized.product(
+        buffer_policy=["reset", "accumulating"], gradient_based_init=[False, True]
+    )
+    def test_returned_state(self, buffer_policy, gradient_based_init):
+        """The optimal translation mu*, or the last chain state without a window.
+
+        No value tells the two cases apart: at unit scale the estimated sigma equals
+        the initial one, also if that comes from the gradient, which is 1 at the
+        start. mu* equals its initial value if the target is centered at zero.
+        """
+        means = jnp.array([[10.0, -10.0], [0.0, 0.0]])
+
+        def run(mean, num_steps):
+            warmup = blackjax.window_adaptation_low_rank(
+                blackjax.hmc,
+                lambda x: -0.5 * jnp.sum((x - mean) ** 2),
+                max_rank=1,
+                buffer_policy=buffer_policy,
+                gradient_based_init=gradient_based_init,
+                num_integration_steps=2,
+            )
+            (state, _), info = warmup.run(self.key, mean + 1.0, num_steps=num_steps)
+            mu_star = info.adaptation_state.mu_star[-1]
+            return state.position, info.state.position[-1], mu_star
+
+        run = jax.jit(jax.vmap(run, (0, None)), static_argnums=1)
+
+        start, last_position, mu_star = run(means, 40)
+        np.testing.assert_array_equal(start, mu_star)
+        np.testing.assert_allclose(start, means, atol=1e-4)
+        self.assertTrue(np.all(start != last_position))
+
+        # Below 20 steps no window ends.
+        start, last_position, _ = run(means, 5)
+        np.testing.assert_array_equal(start, last_position)
+
+    def test_info_fn_may_drop_every_field(self):
+        """The returned state must not be read from what the user kept."""
+        warmup = blackjax.window_adaptation_low_rank(
+            blackjax.nuts,
+            std_normal_logdensity,
+            max_rank=1,
+            adaptation_info_fn=get_filter_adapt_info_fn(),
+        )
+        (state, _), info = jax.eval_shape(
+            partial(warmup.run, num_steps=30), jax.random.key(0), jnp.zeros(3)
+        )
+        self.assertEqual(state.position.shape, (3,))
+        self.assertEmpty(jax.tree.leaves(info))
 
     def test_rank_above_dimension(self):
         """The padded metric (max_rank > d) must drive a whole warmup."""
