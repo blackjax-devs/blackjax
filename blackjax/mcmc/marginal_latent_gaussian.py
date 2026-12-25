@@ -265,9 +265,14 @@ def as_top_level_api(
     logdensity_fn
         The logarithm of the likelihood function for the latent Gaussian model.
     covariance
-        The covariance of the prior Gaussian density.
+        The covariance of the prior Gaussian density. Not needed with ``cov_svd``.
     mean: optional
         Mean of the prior Gaussian density. Default is zero.
+    cov_svd: optional
+        The singular value decomposition of the covariance, from
+        ``svd_from_covariance``.
+    step_size
+        The step size delta.
 
     Returns
     -------
@@ -283,6 +288,8 @@ def as_top_level_api(
     U, Gamma, U_t = cov_svd
 
     if mean is not None:
+        if covariance is None:
+            covariance = (U * Gamma) @ U_t
         logdensity_fn = generate_mean_shifted_logprob(logdensity_fn, mean, covariance)
 
     kernel = build_kernel(cov_svd)
