@@ -117,6 +117,15 @@ class LinearRegressionTest(chex.TestCase):
         # reduce sum otherwise broacasting will make the logprob biased.
         return sum(x.sum() for x in [scale_prior, coefs_prior, logpdf])
 
+    def check_coefs_spread(self, coefs_samples, x):
+        """A chain that never moves can sit close to the mean, but has no spread.
+
+        The posterior sd is that of least squares with unit noise. The band is
+        wide because a fixed number of HMC steps can mix slowly.
+        """
+        spread = np.std(coefs_samples) * np.sum(np.square(x)) ** 0.5
+        self.assertBetween(spread, 1 / 3, 3.0)
+
     def run_mclmc(
         self,
         logdensity_fn,
@@ -359,6 +368,7 @@ class LinearRegressionTest(chex.TestCase):
 
         np.testing.assert_allclose(np.mean(scale_samples), 1.0, atol=1e-1)
         np.testing.assert_allclose(np.mean(coefs_samples), 3.0, atol=1e-1)
+        self.check_coefs_spread(coefs_samples, x_data)
 
     def test_mclmc(self):
         """Test the MCLMC kernel."""
@@ -481,7 +491,7 @@ class LinearRegressionTest(chex.TestCase):
         self.assertGreater(float(cosine), 0.99)
 
     def test_pathfinder_adaptation(self):
-        """Test the NUTS kernel with the parameters found by Pathfinder."""
+        """Test HMC, whose step count passes through the warmup, with Pathfinder."""
         rng_key, init_key0, init_key1 = jax.random.split(self.key, 3)
         x_data = jax.random.normal(init_key0, shape=(1000, 1))
         y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
@@ -493,17 +503,19 @@ class LinearRegressionTest(chex.TestCase):
 
         warmup_key, inference_key = jax.random.split(rng_key, 2)
 
-        warmup = blackjax.pathfinder_adaptation(blackjax.nuts, logposterior_fn)
+        warmup = blackjax.pathfinder_adaptation(
+            blackjax.hmc, logposterior_fn, num_integration_steps=90
+        )
         (state, parameters), _ = jax.jit(
             functools.partial(warmup.run, num_steps=1_000)
         )(warmup_key, {"log_scale": 0.0, "coefs": 4.0})
-        inference_algorithm = blackjax.nuts(logposterior_fn, **parameters)
+        inference_algorithm = blackjax.hmc(logposterior_fn, **parameters)
 
         _, states = run_inference_algorithm(
             rng_key=inference_key,
             initial_state=state,
             inference_algorithm=inference_algorithm,
-            num_steps=1_000,
+            num_steps=3_000,
             transform=lambda state, info: state.position,
         )
 
@@ -512,6 +524,7 @@ class LinearRegressionTest(chex.TestCase):
 
         np.testing.assert_allclose(np.mean(scale_samples), 1.0, atol=1e-1)
         np.testing.assert_allclose(np.mean(coefs_samples), 3.0, atol=1e-1)
+        self.check_coefs_spread(coefs_samples, x_data)
 
     def test_meads(self):
         """Test the MEADS adaptation w/ GHMC kernel, including fold structure."""
