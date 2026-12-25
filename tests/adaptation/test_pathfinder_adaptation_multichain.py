@@ -117,16 +117,19 @@ def test_mixture_covariance_follows_the_law_of_total_variance(weights):
     num_samples = 2
     n_paths = len(weights) // num_samples
     rng = np.random.default_rng(0)
-    means = rng.normal(size=(n_paths, DIM))
+    iterates = rng.normal(size=(n_paths, DIM))
     alpha = rng.uniform(0.5, 2.0, size=(n_paths, DIM))
     beta = rng.normal(size=(n_paths, DIM, 2))
     gamma = np.broadcast_to(np.diag([0.5, 0.2]), (n_paths, 2, 2))
-    # The gradients are zero, so each normal is centered at its path's position.
-    position = {"a": jnp.asarray(means[:, :1]), "b": jnp.asarray(means[:, 1:])}
+    grads = rng.normal(size=(n_paths, DIM))
+
+    def split(x):
+        return {"a": jnp.asarray(x[:, :1]), "b": jnp.asarray(x[:, 1:])}
+
     path_states = PathfinderState(
         elbo=jnp.zeros(n_paths),
-        position=position,
-        grad_position=jax.tree.map(jnp.zeros_like, position),
+        position=split(iterates),
+        grad_position=split(grads),
         alpha=jnp.asarray(alpha),
         beta=jnp.asarray(beta),
         gamma=jnp.asarray(gamma),
@@ -138,6 +141,8 @@ def test_mixture_covariance_follows_the_law_of_total_variance(weights):
 
     path_weights = np.reshape(weights, (n_paths, num_samples)).sum(axis=1)
     covariances = [np.diag(a) + b @ g @ b.T for a, b, g in zip(alpha, beta, gamma)]
+    # The normal of a path is centered one Newton step away from its iterate.
+    means = np.stack([x - c @ g for x, c, g in zip(iterates, covariances, grads)])
     second_moment = sum(
         w * (covariance + np.outer(mean, mean))
         for w, covariance, mean in zip(path_weights, covariances, means)
