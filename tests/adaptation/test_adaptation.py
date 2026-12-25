@@ -213,6 +213,87 @@ def test_chees_mass_matrix_estimation_none_matches_omitted_bit_for_bit():
     assert params_none["step_size"] == params_none_no_floor["step_size"]
 
 
+def _parameter_layouts(vectors):
+    """The same (num_chains, 4) values as a vector, a matrix and scalars."""
+    return {
+        "vector": vectors,
+        "matrix": vectors.reshape(-1, 2, 2),
+        "scalars": {f"x{i}": vectors[:, i] for i in range(4)},
+    }
+
+
+@pytest.mark.parametrize("layout", ["matrix", "scalars"])
+def test_chees_update_does_not_depend_on_parameter_layout(layout):
+    """Only the chain that overflowed is left out of the mean of the proposals."""
+    num_chains = 8
+    init, update = chees_base(
+        jitter_generator=lambda _: 1.0,
+        next_random_arg_fn=lambda i: i + 1,
+        optim=optax.adam(0.05),
+        target_acceptance_rate=0.65,
+        decay_rate=0.5,
+        max_leapfrog_steps=1000,
+    )
+    keys = jax.random.split(jax.random.key(0), 3)
+    proposals, momentums, initials = (
+        10.0 + jax.random.normal(key, (num_chains, 4)) for key in keys
+    )
+    proposals = proposals.at[2, 1].set(jnp.inf)
+    is_divergent = jnp.arange(num_chains) == 2
+    acceptance = jnp.where(is_divergent, 0.0, jnp.linspace(0.3, 1.0, num_chains))
+
+    def run(name):
+        return update(
+            init(0, 0.1),
+            _parameter_layouts(proposals)[name],
+            _parameter_layouts(momentums)[name],
+            _parameter_layouts(initials)[name],
+            acceptance,
+            is_divergent,
+            jnp.ones(4),
+        )
+
+    jax.tree.map(
+        lambda actual, expected: np.testing.assert_allclose(
+            actual, expected, rtol=1e-5
+        ),
+        run(layout),
+        run("vector"),
+    )
+
+
+@pytest.mark.parametrize("mass_matrix_estimation", [None, "diagonal"])
+@pytest.mark.parametrize("layout", ["matrix", "scalars"])
+def test_chees_adaptation_with_other_parameter_layouts(layout, mass_matrix_estimation):
+    target_std = jnp.array([1.0, 2.0, 0.5, 3.0])
+
+    def logdensity_fn(position):
+        flat, _ = jax.flatten_util.ravel_pytree(position)
+        return -0.5 * jnp.sum((flat / target_std) ** 2)
+
+    def run(name):
+        initial = jax.random.normal(jax.random.key(0), (16, 4))
+        warmup = blackjax.chees_adaptation(
+            logdensity_fn,
+            num_chains=16,
+            mass_matrix_estimation=mass_matrix_estimation,
+        )
+        (state, parameters), _ = warmup.run(
+            jax.random.key(1),
+            _parameter_layouts(initial)[name],
+            step_size=0.1,
+            optim=optax.adam(0.05),
+            num_steps=30,
+        )
+        positions = jax.vmap(lambda p: jax.flatten_util.ravel_pytree(p)[0])(
+            state.position
+        )
+        return positions, parameters["step_size"], parameters["inverse_mass_matrix"]
+
+    for actual, expected in zip(run(layout), run("vector")):
+        np.testing.assert_allclose(actual, expected, rtol=1e-2, atol=1e-2)
+
+
 def test_chees_mass_matrix_estimation_runs_under_jit():
     """The diagonal mass-matrix path must keep its adapted step size traced."""
     num_chains, num_dim = 8, 3
