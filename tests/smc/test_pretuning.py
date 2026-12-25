@@ -55,6 +55,13 @@ class TestMeasureOfChainMixing(unittest.TestCase):
         np.testing.assert_allclose(chain_mixing[0], 162.5)
         np.testing.assert_allclose(chain_mixing[1], 20)
 
+    def test_measure_of_chain_mixing_with_correlations(self):
+        """d' M d and |L d|^2, with M = L L', agree only for a diagonal M."""
+        m = np.array([[2.0, 0.6], [0.6, 1.0]])
+        chain_mixing = esjd(m)(self.previous_position, self.next_position, np.ones(2))
+        d = self.next_position - self.previous_position
+        np.testing.assert_allclose(chain_mixing, np.sum((d @ m) * d, 1), rtol=1e-5)
+
     def test_measure_of_chain_mixing(self):
         m = np.array([[3, 0], [0, 5]])
 
