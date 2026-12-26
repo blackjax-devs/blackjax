@@ -1,68 +1,61 @@
-# Guidelines for Contributing
+# Contributing to BlackJAX
 
-Thank you for interested in contributing to Blackjax! We value the following contributions:
+Thank you for your interest! We welcome bug fixes, documentation, new building blocks
+(metrics, integrators, ...) and sampling algorithms of any family.
 
-- Bug fixes
-- Documentation
-- High-level sampling algorithms from any family of algorithms: random walk,
-  hamiltonian monte carlo, sequential monte carlo, variational inference,
-  inference compilation, etc.
-- New building blocks, e.g. new metrics for HMC, integrators, etc.
+For a new algorithm, please open an issue first, then follow the
+[algorithm guide](https://blackjax-devs.github.io/blackjax/developer/new_algorithm_guide.html).
+Coding agents start from [AGENTS.md](AGENTS.md).
 
-## How to contribute?
+## Set up
 
-1. Install [uv](https://github.com/astral-sh/uv) if you don't have it:
-   ```bash
-   curl -LsSf https://astral.sh/uv/install.sh | sh
-   ```
-2. Set up the dev environment:
-   ```bash
-   uv sync --group dev --extra progress
-   ```
-   This creates a local `.venv/` and installs all dev dependencies. No need to activate — prefix commands with `uv run`, or run `source .venv/bin/activate` once per shell session.
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. Run `uv sync --group dev --extra progress`. It creates `.venv/` with everything you need;
+   run commands with `uv run`.
 
-   **GPU/CUDA users:** `uv sync` installs the CPU build of JAX by default. For GPU work, either run `uv pip install "jax[cuda12]"` afterwards, or use mamba to manage the CUDA toolkit and run `uv sync` inside that conda environment.
+This installs JAX for the CPU. For a GPU, run `uv pip install "jax[cuda12]"` afterwards.
 
-3. Run `uv run pre-commit run --all-files` and `make test` before pushing; CI should pass if these pass locally.
+## Make a change
 
-## Editing documentations
+1. Branch from `main`.
+2. For a bug, first write a test that fails because of it.
+3. While you work, run the tests of the modules you change:
+   `JAX_PLATFORM_NAME=cpu uv run pytest tests/mcmc/test_mala.py -q`
+4. Before you push, run `uv run pre-commit run --all-files`, and `make test` once. They run
+   the same checks as CI.
+5. Open a pull request. Say in it if results change for a fixed seed, or if calls that
+   worked before no longer do.
 
-The Blackjax repository (and [sampling-book](https://github.com/blackjax-devs/sampling-book)) provides examples in the form of Markdown documents. [Jupytext](https://github.com/mwouts/jupytext) can be used by the users to convert their Jupyter notebooks to this format, or convert these documents to Jupyter notebooks. Examples are rendered in the [documentation](https://blackjax-devs.github.io/blackjax/).
+## Tests
 
-### Load examples in a Jupyter notebook
+CI runs over a thousand tests, and most of that time is spent compiling, not sampling. Each
+new closure, array shape or parametrized case compiles again. So please:
 
-To convert any example file to a Jupyter notebook you can use:
+- **Reuse a run that exists.** Often the best test for a fix is one more assertion in a test
+  that already runs the code, or a different input to it. Shared helpers and targets are in
+  `tests/fixtures.py`.
+- **Prefer an exact check.** One call on a tiny input, compared with a value worked out by
+  hand or with NumPy, is faster than a long chain and catches more.
+- **Compile once.** Put one `jax.jit` around the whole check. `jax.eval_shape` checks shapes
+  and dtypes without compiling. Use `chex.variants` only if the code really differs with and
+  without `jit`.
+- **See it fail.** Revert your fix, or break your new code, and check that the test fails for
+  the right reason. A test for "finite" or "the right shape" does not check the values.
+- **Keep it strict.** Do not loosen a tolerance or search for a seed that passes. A test of
+  random draws should pass for a hundred different keys.
 
-```shell
-jupytext docs/examples/your_example_file.md --to notebook
-```
+A bug fix rarely needs more than two seconds of tests. If yours does, tell us why: we are
+happy to help find a cheaper place for it.
 
-you can then interact with the resulting notebook just like with any notebook.
+## Documentation
 
-### Convert my Jupyter notebook to markdown
+Examples are [MyST Markdown](https://myst-nb.readthedocs.io) files in `docs/examples/`. They
+run when the documentation is built, so keep them quick.
 
-If you implemented your example in a Jupyter notebook you can convert your `.ipynb` file to Markdown using the command below:
+- Work in a notebook if you like, and convert with [Jupytext](https://jupytext.readthedocs.io):
+  `jupytext my_example.md --to notebook` and `jupytext my_example.ipynb --to myst`.
+- Commit only the `.md` file, and list a new example in `docs/index.md`.
+- Check the result with `make build-docs`, which writes to `docs/_build/html`.
 
-```shell
-jupytext docs/examples/your_example_notebook.ipynb --to myst
-```
-
-Once the example file is converted to a Markdown file, you have two options for editing:
-
-1. Edit the Markdown version as it is a regular Markdown file.
-2. Edit the Notebook version, then convert it to a Markdown file once you finish editing with the command above. Jupytext can handle the change if the example has the same file name.
-
-**Please make sure to only commit the Markdown file.**
-
-### Composing Documentation on Sphinx-Doc
-
-We use `Sphinx` to generate documents for this repo. We highly encourage you to check how your changes to the examples are rendered in the documentation:
-
-1. Add your documentation to `docs/examples.rst`
-2. Run the command below:
-
-```shell
- make build-docs
-```
-
-3. Check the generated HTML documentation in `docs/_build`
+Longer tutorials belong in the
+[Sampling Book](https://github.com/blackjax-devs/sampling-book).
