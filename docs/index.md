@@ -129,6 +129,7 @@ marked *Sampling Book* are covered in depth at
 |---|---|---|---|
 | `sgld` | Stochastic Gradient Langevin Dynamics | — | [API](autoapi/blackjax/sgmcmc/sgld/index) |
 | `sghmc` | Stochastic Gradient HMC | — | [API](autoapi/blackjax/sgmcmc/sghmc/index) |
+| `amagold` | Stochastic gradient MCMC with amortized Metropolis adjustment | [How-to](examples/howto_amagold.md) | [API](autoapi/blackjax/sgmcmc/amagold/index) |
 | `sgnht` | Stochastic Gradient Nosé–Hoover Thermostat | — | [API](autoapi/blackjax/sgmcmc/sgnht/index) |
 | `csgld` | Cyclical SGLD | — | [API](autoapi/blackjax/sgmcmc/csgld/index) |
 | `svgd` | Stein Variational Gradient Descent | — | [API](autoapi/blackjax/vi/svgd/index) |
@@ -212,6 +213,7 @@ Show progress during sampling?<examples/howto_progress_bar.md>
 Use custom gradients?<examples/howto_custom_gradients.md>
 Use non-JAX log-prob functions?<examples/howto_other_frameworks.md>
 Build a Metropolis-Within-Gibbs sampler?<examples/howto_metropolis_within_gibbs.md>
+Sample with AMAGOLD?<examples/howto_amagold.md>
 Use Laplace-preconditioned HMC?<examples/howto_laplace_hmc.md>
 Sample from the word BlackJAX using BlackJAX?<examples/howto_reproduce_the_blackjax_image.md>
 ```

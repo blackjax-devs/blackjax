@@ -317,6 +317,7 @@ MCMC_DIM = 2
 
 # Top-level MCMC algorithms that ``make_mcmc_algorithm`` can build.
 MCMC_ALGORITHMS = [
+    "amagold",
     "hmc",
     "nuts",
     "mala",
@@ -355,6 +356,12 @@ def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
     inv_mass = jnp.ones(MCMC_DIM, dtype=dtype)
 
     factories = {
+        "amagold": lambda: blackjax.amagold(
+            logdensity_fn,
+            lambda x, _: jax.grad(logdensity_fn)(x),
+            lambda key: None,
+            step_size=0.1,
+        ),
         "hmc": lambda: blackjax.hmc(
             logdensity_fn,
             step_size=0.1,
