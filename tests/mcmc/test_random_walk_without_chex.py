@@ -18,7 +18,7 @@ from blackjax.mcmc.random_walk import (
 class AdditiveStepTest(unittest.TestCase):
     def test_one_step_addition(self):
         """New position is an addition to previous position.
-        Since the density == 1, the proposal is accepted.
+        The step raises the log density, so it is accepted with probability 1.
         The random step may depend on the previous position
         """
         rng_key = jax.random.key(0)
@@ -28,24 +28,17 @@ class AdditiveStepTest(unittest.TestCase):
             assert position == initial_position
             return jnp.array([10.0])
 
-        def test_logdensity_accepts(position):
-            """
-            a logdensity that ges maximized after the step
-            """
-            return 0.0 if all(position > 59.0) else 0.5
-
         step = build_additive_step()
 
-        new_state, _ = step(
+        new_state, info = step(
             rng_key,
-            RWState(position=initial_position, logdensity=1.0),
-            test_logdensity_accepts,
+            RWState(position=initial_position, logdensity=-1.0),
+            lambda position: 0.0,
             random_step,
         )
 
+        assert info.acceptance_rate == 1.0
         np.testing.assert_allclose(new_state.position, jnp.array([60.0]))
-
-        assert new_state.position
 
 
 class IRMHTest(unittest.TestCase):

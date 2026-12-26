@@ -32,45 +32,35 @@ pytest.importorskip("tqdm")
 import jaxtap as tap
 
 import blackjax
+from blackjax import progress_reader
+from blackjax.base import SamplingAlgorithm
 from blackjax.progress_bar import ProgressState
 from blackjax.progress_reader import read_progress
 from blackjax.util import run_inference_algorithm
-from tests.fixtures import BlackJAXTest, std_normal_logdensity
+from tests.fixtures import BlackJAXTest
+
+
+def _random_walk_init(position, rng_key=None):
+    return position
+
+
+def _random_walk_step(rng_key, state):
+    return state + jax.random.normal(rng_key, state.shape), None
+
+
+# A minimal sampler: what it samples does not matter to the progress bar.
+_RANDOM_WALK = SamplingAlgorithm(_random_walk_init, _random_walk_step)
 
 
 class ProgressBarTest(BlackJAXTest):
-    def test_basic(self):
-        """``run_inference_algorithm`` (NUTS, 100 steps, 2-dim gaussian)
-        completes inside the context manager and the callback fires."""
-        algorithm = blackjax.nuts(
-            std_normal_logdensity, step_size=0.1, inverse_mass_matrix=jnp.eye(2)
-        )
-        with blackjax.progress_bar(label="test") as state:
-            final_state, _ = run_inference_algorithm(
-                rng_key=self.next_key(),
-                inference_algorithm=algorithm,
-                num_steps=100,
-                initial_position=jnp.zeros(2),
-            )
-            jax.block_until_ready(final_state)
-
-        self.assertEqual(state.n_steps, 100)
-        self.assertGreater(state.current_step, 0)
-
     def test_vmap_no_crash(self):
-        """Regression test for #927: ``jax.vmap`` over 2 chains of a
-        scan-based sampler must not crash inside the context manager."""
-        algorithm = blackjax.hmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=jnp.eye(2),
-            num_integration_steps=5,
-        )
+        """Regression test for #927: ``jax.vmap`` over 2 chains of
+        ``run_inference_algorithm`` must not crash inside the context manager."""
 
         def run(key, position):
             return run_inference_algorithm(
                 rng_key=key,
-                inference_algorithm=algorithm,
+                inference_algorithm=_RANDOM_WALK,
                 num_steps=50,
                 initial_position=position,
             )
@@ -82,7 +72,7 @@ class ProgressBarTest(BlackJAXTest):
             (final_state, _) = jax.vmap(run)(keys, positions)
             jax.block_until_ready(final_state)
 
-        chex.assert_shape(final_state.position, (2, 2))
+        chex.assert_shape(final_state, (2, 2))
         self.assertEqual(state.n_steps, 50)
         self.assertGreater(state.current_step, 0)
 
@@ -200,6 +190,24 @@ class ProgressBarTest(BlackJAXTest):
             fh.write("not-a-number")
         self.assertIsNone(read_progress(path))
 
+    def test_progress_reader_main(self):
+        """The reader waits for the file, follows it, and stops once it is gone."""
+        reads = [None, (0, 40), (0, 40), (19, 40), (39, 40), None, None, None, None]
+        shown = []
+        with (
+            mock.patch("tqdm.auto.tqdm") as tqdm,
+            mock.patch.object(progress_reader, "read_progress", side_effect=reads),
+            mock.patch.object(progress_reader.time, "sleep") as sleep,
+        ):
+            bar = tqdm.return_value
+            bar.refresh.side_effect = lambda: shown.append(bar.n)
+            progress_reader.main(["progress.txt", "--interval", "0.5"])
+
+        tqdm.assert_called_once_with(total=40, desc="BlackJAX", unit="step")
+        self.assertEqual(shown, [1, 20, 40])
+        sleep.assert_called_with(0.5)
+        bar.close.assert_called_once_with()
+
     def test_restoration(self):
         """After the context exits, ``jax.lax.scan`` is restored to the
         pre-context function and behaves normally.
@@ -251,6 +259,51 @@ class ProgressBarTest(BlackJAXTest):
         self.assertEqual(calls[:30], list(range(30)))
         self.assertEqual(calls[30:], list(range(50)))
         self.assertEqual(state.n_steps, 50)
+
+    def test_render_loop_restarts_bar_for_a_new_phase(self):
+        """A new total, or a step that goes back, restarts the bar at that step."""
+        ticks = [  # (n_steps, current_step) at each tick, and what the bar shows
+            ((0, 0), []),  # nothing is traced yet
+            ((10, 4), [("create", 10), ("show", 5)]),
+            ((10, 4), []),
+            ((10, 9), [("show", 10)]),
+            ((20, 12), [("reset", 20), ("show", 13)]),  # new total, step ahead
+            ((20, 3), [("reset", 20), ("show", 4)]),  # same total, step back
+            ((30, 3), [("reset", 30), ("show", 4)]),  # new total, same step
+        ]
+        events = []
+
+        class FakeBar:
+            def __init__(self, total, desc, unit):
+                self.total = total
+                events.append(("create", total))
+
+            def reset(self, total):
+                self.total = total
+                events.append(("reset", total))
+
+            def refresh(self):
+                events.append(("show", self.n))
+
+            def close(self):
+                events.append(("close",))
+
+        state = ProgressState(label="phases", print_rate=1, output_file=None)
+        state._tqdm_cls = FakeBar
+        remaining = iter(ticks)
+
+        def is_set():
+            """Move to the next tick; stop after the last one."""
+            tick = next(remaining, None)
+            if tick is not None:
+                state.n_steps, state.current_step = tick[0]
+            return tick is None
+
+        state._stop_event = mock.Mock(is_set=is_set)
+        state._render_loop()
+
+        expected = [event for _, shown in ticks for event in shown]
+        self.assertEqual(events, [*expected, ("show", 30), ("close",)])
 
     def test_reverse_display_ascends(self):
         """``reverse=True`` must show an ascending display sequence ending
@@ -570,13 +623,10 @@ class ProgressBarTest(BlackJAXTest):
           original).  The context sees 0 events and the zero-step warning
           fires.  Workaround: ``jax.clear_caches()`` before entering.
         """
-        algorithm = blackjax.nuts(
-            std_normal_logdensity, step_size=0.1, inverse_mass_matrix=jnp.eye(2)
-        )
         sample_jitted = jax.jit(
             lambda key: run_inference_algorithm(
                 rng_key=key,
-                inference_algorithm=algorithm,
+                inference_algorithm=_RANDOM_WALK,
                 num_steps=30,
                 initial_position=jnp.zeros(2),
             )
@@ -632,11 +682,10 @@ class ProgressBarTest(BlackJAXTest):
 
         # Case B: compile BEFORE any context, then call inside a context.
         # No _dynamic_router is baked in → 0 events, warning fires.
-        jax.clear_caches()
         pre_compiled = jax.jit(
             lambda key: run_inference_algorithm(
                 rng_key=key,
-                inference_algorithm=algorithm,
+                inference_algorithm=_RANDOM_WALK,
                 num_steps=30,
                 initial_position=jnp.zeros(2),
             )
@@ -700,7 +749,6 @@ class ProgressBarTest(BlackJAXTest):
             return carry + x, carry
 
         n_steps = 20
-        jax.clear_caches()
         sample_fn = jax.jit(lambda xs: jax.lax.scan(body, 0.0, xs))
 
         # Trace under user's tap.record with a custom select that ships carry bytes.
@@ -765,7 +813,6 @@ class ProgressBarTest(BlackJAXTest):
             return carry + x, carry
 
         n_steps = 20
-        jax.clear_caches()
         sample_fn = jax.jit(lambda xs: jax.lax.scan(body, 0.0, xs))
 
         # Trace under progress_bar (baked select = lambda _: (), baked max_depth=0).

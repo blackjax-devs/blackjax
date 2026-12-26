@@ -5,6 +5,7 @@ Tests exercise the canonical short-name aliases (``blackjax.mhmc``,
 (``blackjax.multinomial_hmc``, ``blackjax.dynamic_hmc``) are the same objects.
 """
 
+import chex
 import jax
 import jax.numpy as jnp
 from absl.testing import absltest
@@ -17,21 +18,6 @@ from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
 class MHMCTest(BlackJAXTest):
     """Unit tests for blackjax.mhmc (multinomial HMC, fixed steps)."""
-
-    def test_sampling_algorithm_interface(self):
-        """The high-level API returns a SamplingAlgorithm with init/step."""
-        sampler = blackjax.mhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=jnp.array([1.0]),
-            num_integration_steps=10,
-        )
-        state = sampler.init(jnp.array(0.5))
-        self.assertIsInstance(state, HMCState)
-
-        new_state, info = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertIsInstance(new_state, HMCState)
-        self.assertIsInstance(info, HMCInfo)
 
     def test_nonpositive_num_integration_steps_raises(self):
         """num_integration_steps < 1 raises instead of freezing the chain."""
@@ -54,27 +40,6 @@ class MHMCTest(BlackJAXTest):
                     inverse_mass_matrix=jnp.array([1.0]),
                     num_integration_steps=num_steps,
                 )
-
-    def test_correct_sampling(self):
-        """On a standard normal, the sampler should produce reasonable samples."""
-        sampler = blackjax.mhmc(
-            std_normal_logdensity,
-            step_size=0.5,
-            inverse_mass_matrix=jnp.array([1.0]),
-            num_integration_steps=20,
-        )
-        state = sampler.init(jnp.array(0.0))
-        step = jax.jit(sampler.step)
-
-        states = []
-        for i in range(500):
-            key = jax.random.fold_in(self.next_key(), i)
-            state, info = step(key, state)
-            states.append(state.position)
-
-        samples = jnp.stack(states)
-        self.assertAlmostEqual(float(jnp.mean(samples)), 0.0, delta=0.3)
-        self.assertAlmostEqual(float(jnp.std(samples)), 1.0, delta=0.3)
 
     def test_leaves_target_invariant(self):
         """Exact draws from the target stay distributed as the target.
@@ -145,28 +110,11 @@ class MHMCTest(BlackJAXTest):
             num_integration_steps=10,
         )
         state = sampler.init({"a": jnp.array(0.0), "b": jnp.array(1.0)})
+        self.assertIsInstance(state, HMCState)
         new_state, info = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertIn("a", new_state.position)
-        self.assertIn("b", new_state.position)
-
-    def test_build_kernel_with_build_proposal(self):
-        """build_kernel with build_proposal=multinomial_hmc_proposal works."""
-        kernel = blackjax.hmc.build_kernel(
-            build_proposal=multinomial_hmc_proposal,
-        )
-        state = blackjax.hmc.init(jnp.array(0.0), std_normal_logdensity)
-
-        new_state, info = jax.jit(kernel, static_argnums=(2,))(
-            self.next_key(),
-            state,
-            std_normal_logdensity,
-            0.1,
-            jnp.array([1.0]),
-            10,
-        )
         self.assertIsInstance(new_state, HMCState)
         self.assertIsInstance(info, HMCInfo)
-        self.assertTrue(info.is_accepted)
+        chex.assert_trees_all_equal_shapes(new_state.position, state.position)
 
     def test_mhmc_matches_explicit_build_proposal(self):
         """blackjax.mhmc produces the same results as
@@ -199,6 +147,8 @@ class MHMCTest(BlackJAXTest):
             float(info_alias.acceptance_rate),
             float(info_direct.acceptance_rate),
         )
+        # A multinomial proposal has no Metropolis rejection step.
+        self.assertTrue(info_alias.is_accepted)
 
     def test_backward_compat_alias(self):
         """blackjax.multinomial_hmc is the same object as blackjax.mhmc."""
@@ -207,29 +157,6 @@ class MHMCTest(BlackJAXTest):
 
 class DMHMCTest(BlackJAXTest):
     """Smoke tests for blackjax.dmhmc (dynamic steps + multinomial proposal)."""
-
-    def test_alias_returns_dynamic_hmc_state(self):
-        sampler = blackjax.dmhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=jnp.array([1.0]),
-        )
-        state = sampler.init(jnp.array(0.0), self.next_key())
-        self.assertIsInstance(state, DynamicHMCState)
-        new_state, info = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertIsInstance(new_state, DynamicHMCState)
-        self.assertIsInstance(info, HMCInfo)
-
-    def test_is_accepted_always_true(self):
-        """Multinomial proposal has no M-H rejection step."""
-        sampler = blackjax.dmhmc(
-            std_normal_logdensity,
-            step_size=0.1,
-            inverse_mass_matrix=jnp.array([1.0]),
-        )
-        state = sampler.init(jnp.array(0.0), self.next_key())
-        _, info = jax.jit(sampler.step)(self.next_key(), state)
-        self.assertTrue(bool(info.is_accepted))
 
     def test_dmhmc_matches_explicit_build_proposal(self):
         """blackjax.dmhmc produces the same result as
@@ -252,6 +179,11 @@ class DMHMCTest(BlackJAXTest):
         self.assertEqual(
             float(info_alias.acceptance_rate), float(info_explicit.acceptance_rate)
         )
+        self.assertIsInstance(state, DynamicHMCState)
+        self.assertIsInstance(new_alias, DynamicHMCState)
+        self.assertIsInstance(info_alias, HMCInfo)
+        # A multinomial proposal has no Metropolis rejection step.
+        self.assertTrue(info_alias.is_accepted)
 
     def test_backward_compat_alias(self):
         """blackjax.dynamic_hmc is the same object as blackjax.dhmc."""

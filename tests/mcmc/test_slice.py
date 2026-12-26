@@ -24,6 +24,8 @@ import blackjax
 from blackjax.mcmc.slice import (
     SliceInfo,
     SliceState,
+    _doubling_accept,
+    _shrink,
     build_coordinate_kernel,
     build_kernel,
     coordinate_proposal,
@@ -57,36 +59,188 @@ INTERVALS = [doubling, stepping_out]  # interval procedures are passed as callab
 
 
 class SliceInitTest(chex.TestCase):
-    def test_init_stores_position_and_logdensity(self):
-        position = jnp.array([1.0, 2.0, 3.0])
-        state = init(position, std_normal)
-        np.testing.assert_allclose(state.position, position)
-        np.testing.assert_allclose(float(state.logdensity), float(std_normal(position)))
-
-    def test_init_pytree(self):
+    def test_init_stores_pytree_position_and_logdensity(self):
         logp = lambda p: std_normal(p["a"]) + std_normal(p["b"])
-        position = {"a": jnp.ones(2), "b": jnp.zeros(3)}
+        position = {"a": jnp.array([1.0, 2.0]), "b": jnp.array([3.0, 0.0, -1.0])}
         state = init(position, logp)
         self.assertIsInstance(state, SliceState)
-        chex.assert_trees_all_equal_shapes(state.position, position)
+        chex.assert_trees_all_equal(state.position, position)
+        np.testing.assert_allclose(float(state.logdensity), float(logp(position)))
+
+
+# Slices are unions of open intervals (low, high). The current point is t = 0.
+EVERYWHERE = [(-np.inf, np.inf)] * 3
+THREE_PIECES = [(-6.0, -5.0), (-0.8, 0.9), (2.2, 3.4)]
+
+
+def in_pieces(t, pieces):
+    return any(low < t < high for low, high in pieces)
+
+
+def neal_stepping_out(in_slice, width, max_expansions, u, j):
+    """Neal (2003) Fig. 3 for given draws: u in [0, 1), j in 0..m-1."""
+    left = -width * u
+    right = left + width
+    k = max_expansions - 1 - j
+    num_expansions = 0
+    while j > 0 and in_slice(left):
+        left, j, num_expansions = left - width, j - 1, num_expansions + 1
+    while k > 0 and in_slice(right):
+        right, k, num_expansions = right + width, k - 1, num_expansions + 1
+    return left, right, num_expansions
+
+
+def neal_doubling(in_slice, width, max_expansions, u, left_doubles):
+    """Neal (2003) Fig. 4 for given draws: u in [0, 1) and one side per doubling."""
+    left = -width * u
+    right = left + width
+    num_expansions = 0
+    while num_expansions < max_expansions and (in_slice(left) or in_slice(right)):
+        if left_doubles[num_expansions]:
+            left -= right - left
+        else:
+            right += right - left
+        num_expansions += 1
+    return left, right, num_expansions
+
+
+def neal_accept(in_slice, width, t, left, right):
+    """Neal (2003) Fig. 6: would doubling from t also have reached the bracket?"""
+    differs = False
+    while right - left > 1.1 * width:
+        middle = (left + right) / 2
+        if (0 < middle and t >= middle) or (0 >= middle and t < middle):
+            differs = True
+        if t < middle:
+            right = middle
+        else:
+            left = middle
+        if differs and not in_slice(left) and not in_slice(right):
+            return False
+    return True
 
 
 class IntervalProcedureTest(chex.TestCase):
-    """The interval finders must bracket the slice and contain the origin (x0)."""
+    """The interval finders follow the figures of Neal (2003) draw by draw.
 
-    @parameterized.parameters(*INTERVALS)
-    def test_brackets_contain_origin_and_slice(self, interval):
-        in_slice = lambda t: jnp.abs(t) < 3.0  # x0 at t=0 is inside
-        left, right, num_expansions, _ = interval(
-            jax.random.key(0), in_slice, width=1.0, max_expansions=10
+    In a slice without ends the budget is used up, and the bracket then shows
+    which random numbers were drawn. The same keys must give, in a slice with
+    ends, the bracket that Neal's algorithm finds from those numbers.
+    """
+
+    width = 0.7
+    max_expansions = 5
+
+    def run_interval(self, interval):
+        """Brackets, and acceptance of random points in them, for both slices."""
+        # In float32 the recovered draws are too coarse next to the end of a slice.
+        self.enterContext(jax.enable_x64())
+        fractions = np.random.default_rng(0).uniform(size=8)
+
+        @jax.jit
+        def run(keys, pieces):
+            def in_slice(t):
+                return jnp.any((pieces[:, 0] < t) & (t < pieces[:, 1]))
+
+            def one(key):
+                left, right, num_expansions, accept_fn = interval(
+                    key, in_slice, self.width, self.max_expansions
+                )
+                t = left + fractions * (right - left)
+                return left, right, num_expansions, t, jax.vmap(accept_fn)(t)
+
+            return jax.vmap(one)(keys)
+
+        keys = jax.random.split(jax.random.key(0), 4000)
+        return [
+            [np.asarray(x).astype(float) for x in run(keys, jnp.array(pieces))]
+            for pieces in (EVERYWHERE, THREE_PIECES)
+        ]
+
+    def assert_uniform(self, draws, num_values):
+        """Integer draws take each of ``num_values`` values equally often."""
+        p = 1 / num_values
+        frequencies = np.bincount(draws.astype(int), minlength=num_values) / len(draws)
+        self.assertLen(frequencies, num_values)
+        np.testing.assert_allclose(
+            frequencies, p, atol=5 * np.sqrt(p * (1 - p) / len(draws))
         )
-        self.assertLessEqual(float(left), 0.0)
-        self.assertGreaterEqual(float(right), 0.0)
-        self.assertGreater(int(num_expansions), 0)  # the bracket expanded
-        # At least one end exits the slice -- not necessarily both: doubling
-        # extends one random side per step and stepping-out splits its budget
-        # across the sides, so only their union is guaranteed to span the slice.
-        self.assertTrue(float(left) < -3.0 or float(right) > 3.0)
+
+    def assert_brackets_equal(self, actual, expected):
+        left, right, num_expansions = np.array(expected, dtype=float).T
+        np.testing.assert_array_equal(actual[2], num_expansions, "expansions")
+        np.testing.assert_allclose(actual[0], left, atol=1e-10, err_msg="left end")
+        np.testing.assert_allclose(actual[1], right, atol=1e-10, err_msg="right end")
+
+    def test_stepping_out_matches_neal_fig_3(self):
+        everywhere, pieces = self.run_interval(stepping_out)
+
+        left, right, num_expansions, _, accepted = everywhere
+        np.testing.assert_array_equal(num_expansions, self.max_expansions - 1)
+        np.testing.assert_allclose(
+            right - left, self.width * self.max_expansions, rtol=1e-5
+        )
+        # left = -width * (u + j), with j steps of the budget on the left side.
+        j, u = np.divmod(-left / self.width, 1.0)
+        self.assert_uniform(j, self.max_expansions)
+        self.assert_uniform(np.floor(4 * u), 4)
+
+        in_slice = lambda t: in_pieces(t, THREE_PIECES)
+        expected = [
+            neal_stepping_out(in_slice, self.width, self.max_expansions, *draws)
+            for draws in zip(u, j)
+        ]
+        self.assert_brackets_equal(pieces, expected)
+        # Stepping out needs no acceptance test.
+        self.assertTrue(np.all(accepted) and np.all(pieces[4]))
+
+    def test_doubling_matches_neal_fig_4_and_6(self):
+        everywhere, pieces = self.run_interval(doubling)
+
+        left, right, num_expansions, _, _ = everywhere
+        np.testing.assert_array_equal(num_expansions, self.max_expansions)
+        np.testing.assert_allclose(
+            right - left, self.width * 2**self.max_expansions, rtol=1e-5
+        )
+        # left = -width * (u + code), where bit i of the code is set if doubling i
+        # extended the left side.
+        code, u = np.divmod(-left / self.width, 1.0)
+        self.assert_uniform(code, 2**self.max_expansions)
+        self.assert_uniform(np.floor(4 * u), 4)
+
+        in_slice = lambda t: in_pieces(t, THREE_PIECES)
+        left_doubles = (code.astype(int)[:, None] >> np.arange(self.max_expansions)) & 1
+        expected = [
+            neal_doubling(in_slice, self.width, self.max_expansions, *draws)
+            for draws in zip(u, left_doubles)
+        ]
+        self.assert_brackets_equal(pieces, expected)
+
+        left, right, _, points, accepted = pieces
+        expected = [
+            [neal_accept(in_slice, self.width, t, *ends) for t in ts]
+            for ts, ends in zip(points, zip(left, right))
+        ]
+        self.assertBetween(np.mean(expected), 0.1, 0.9)  # both outcomes occur
+        np.testing.assert_array_equal(accepted, expected)
+
+    def test_doubling_acceptance_on_midpoints(self):
+        """A point, or the current point 0, can lie exactly on a midpoint."""
+        width = 0.5
+        brackets = [(-2.0, 2.0), (-1.0, 3.0), (-3.0, 1.0), (-4.0, 0.0), (0.0, 4.0)]
+        cases = [(t, *ends) for ends in brackets for t in np.arange(*ends, 0.25)]
+        pieces = jnp.array(THREE_PIECES)
+        in_slice = lambda t: jnp.any((pieces[:, 0] < t) & (t < pieces[:, 1]))
+
+        accepted = jax.jit(
+            jax.vmap(lambda t, a, b: _doubling_accept(in_slice, t, a, b, width))
+        )(*jnp.array(cases).T)
+        expected = [
+            neal_accept(lambda t: in_pieces(t, THREE_PIECES), width, *case)
+            for case in cases
+        ]
+        self.assertBetween(np.mean(expected), 0.1, 0.9)  # both outcomes occur
+        np.testing.assert_array_equal(accepted, expected)
 
     def test_stepping_out_evaluates_each_end_once_under_vmap(self):
         """Under vmap each stepping-out step must evaluate the log-density once.
@@ -112,44 +266,160 @@ class IntervalProcedureTest(chex.TestCase):
             self.assertEqual(len(calls), int(num_expansions[0]) + 2)
 
 
-class SingleStepTest(chex.TestCase):
-    @parameterized.parameters(*INTERVALS)
-    def test_multivariate_step_shapes(self, interval):
-        kernel = build_kernel(interval=interval)
-        state = init(jnp.zeros(3), std_normal)
-        new_state, info = kernel(
-            jax.random.key(0), state, std_normal, direction_proposal(), 1.0
+class ShrinkageTest(chex.TestCase):
+    """Neal (2003) Fig. 5, and which points count as part of the slice."""
+
+    def test_bracket_shrinks_to_each_rejected_point(self):
+        """Without an acceptable point the budget is used up and nothing moves.
+
+        Every point must be uniform on the bracket that is left after the
+        earlier ones: each rejected point replaces the end on its side of 0.
+        """
+        self.enterContext(jax.enable_x64())
+        num_runs, max_shrinkage = 400, 6
+        start_left, start_right = -3.0, 5.0
+        current = SliceState(jnp.array(0.0), jnp.array(-1.0))
+        points = []
+
+        def slice_fn(t):
+            jax.debug.callback(lambda t: points.append(float(t)), t, ordered=True)
+            return SliceState(t, jnp.array(-2.0)), True
+
+        def run(key):
+            return _shrink(
+                key,
+                slice_fn,
+                current.logdensity,
+                lambda t: True,
+                jnp.array(start_left),
+                jnp.array(start_right),
+                current,
+                max_shrinkage,
+            )
+
+        keys = jax.random.split(jax.random.key(0), num_runs)
+        state, num_shrink, is_accepted = jax.jit(lambda keys: jax.lax.map(run, keys))(
+            keys
         )
+        jax.effects_barrier()
+
+        np.testing.assert_array_equal(num_shrink, max_shrinkage)
+        self.assertFalse(np.any(is_accepted))
+        np.testing.assert_array_equal(state.position, current.position)
+        np.testing.assert_array_equal(state.logdensity, current.logdensity)
+
+        self.assertLen(points, num_runs * max_shrinkage)
+        fractions = []
+        for ts in np.reshape(points, (num_runs, max_shrinkage)):
+            left, right = start_left, start_right
+            for t in ts:
+                fractions.append((t - left) / (right - left))
+                left, right = (t, right) if t < 0 else (left, t)
+        self.assertBetween(min(fractions), 0.0, 1.0, "a point left of the bracket")
+        self.assertBetween(max(fractions), 0.0, 1.0, "a point right of the bracket")
+        counts = np.histogram(fractions, bins=8, range=(0, 1))[0]
+        p, n = 1 / 8, len(fractions)
+        np.testing.assert_allclose(counts / n, p, atol=5 * np.sqrt(p * (1 - p) / n))
+
+    def test_only_valid_points_above_the_level_are_in_the_slice(self):
+        """The support is |t| < 1, valid points are t < 0.5."""
+        probes = jnp.array([0.2, 0.7, -2.0, 2.0])
+
+        def slice_fn(t):
+            logdensity = jnp.where(jnp.abs(t) < 1, 0.0, -jnp.inf)
+            return SliceState(t, logdensity), t < 0.5
+
+        def interval(rng_key, in_slice, width, max_expansions):
+            # Reports the slice membership of the probes as the expansion count.
+            del rng_key, width, max_expansions
+            left, right = jnp.array(-4.0), jnp.array(4.0)
+            return left, right, jax.vmap(in_slice)(probes), lambda t: jnp.asarray(True)
+
+        kernel = build_kernel(interval=interval)
+        state = SliceState(jnp.array(0.0), jnp.array(0.0))
+        step = lambda key: kernel(key, state, None, lambda *_: slice_fn)
+        new_state, info = jax.jit(jax.vmap(step))(
+            jax.random.split(jax.random.key(0), 1000)
+        )
+        np.testing.assert_array_equal(
+            info.num_expansions,
+            np.broadcast_to([True, False, False, False], (1000, 4)),
+        )
+        self.assertTrue(np.all(info.is_accepted))
+        position = np.asarray(new_state.position)
+        self.assertGreater(position.min(), -1.0, "a point below the level was accepted")
+        self.assertLess(position.max(), 0.5, "an invalid point was accepted")
+
+    @parameterized.parameters(*INTERVALS)
+    def test_point_exactly_on_the_level_is_in_the_slice(self, interval):
+        """The level often rounds to the current log density when that is large.
+
+        On a flat density every point then lies exactly on the level.
+        """
+        algo = blackjax.slice_sampling(
+            lambda x: 1e6 + 0.0 * x[0], interval=interval, max_expansions=3
+        )
+        state = algo.init(jnp.zeros(1))
+        _, info = jax.jit(jax.vmap(algo.step, (0, None)))(
+            jax.random.split(jax.random.key(0), 1000), state
+        )
+        expected = 3 if interval is doubling else 2
+        np.testing.assert_array_equal(info.num_expansions, expected)
+        self.assertTrue(np.all(info.is_accepted))
+
+
+class SingleStepTest(chex.TestCase):
+    def check_step(self, step, dim):
+        state = init(jnp.zeros(dim), std_normal)
+        new_state, info = jax.jit(step)(jax.random.key(0), state)
         self.assertIsInstance(new_state, SliceState)
         self.assertIsInstance(info, SliceInfo)
-        self.assertEqual(new_state.position.shape, (3,))
+        self.assertEqual(new_state.position.shape, (dim,))
+        self.assertTrue(np.all(new_state.position != state.position))
         np.testing.assert_allclose(
             float(new_state.logdensity),
             float(std_normal(new_state.position)),
             atol=1e-6,
         )
+        return info
 
-    @parameterized.parameters(*INTERVALS)
-    def test_coordinate_step_shapes(self, interval):
-        kernel = build_coordinate_kernel(interval=interval)
-        state = init(jnp.zeros(4), std_normal)
-        new_state, info = kernel(jax.random.key(0), state, std_normal)
-        self.assertEqual(new_state.position.shape, (4,))
-        chex.assert_trees_all_equal_shapes(info.bracket_left, new_state.position)
+    def test_multivariate_step(self):
+        kernel = build_kernel()
+        info = self.check_step(
+            lambda key, state: kernel(key, state, std_normal, direction_proposal()), 3
+        )
+        # A single multivariate move: the bracket is a scalar t-offset.
+        self.assertEqual(info.bracket_left.shape, ())
 
-    def test_jit(self):
-        algo = blackjax.slice_sampling(std_normal)
-        state = algo.init(jnp.zeros(3))
-        ns, _ = jax.jit(algo.step)(jax.random.key(0), state)
-        self.assertEqual(ns.position.shape, (3,))
+    def test_coordinate_step(self):
+        kernel = build_coordinate_kernel()
+        info = self.check_step(lambda key, state: kernel(key, state, std_normal), 4)
+        self.assertEqual(info.bracket_left.shape, (4,))
+
+    def test_per_dimension_widths(self):
+        """Each coordinate gets its own width, whatever order visits them.
+
+        Without expansions the bracket keeps its initial width. The moments
+        cannot show a mix-up, since the sampler is valid for any width.
+        """
+        widths = jnp.array([0.5, 2.0, 5.0])
+        kernel = build_coordinate_kernel(
+            initial_widths=widths,
+            max_expansions=0,
+            coordinate_order=lambda rng_key, d: jnp.array([2, 0, 1]),
+        )
+        state = init(jnp.zeros(3), std_normal)
+        _, info = jax.jit(lambda key: kernel(key, state, std_normal))(jax.random.key(0))
+        np.testing.assert_allclose(
+            info.bracket_right - info.bracket_left, widths, rtol=1e-5
+        )
 
 
 class DirectionProposalTest(chex.TestCase):
     """``scale`` (scalar / vector / dense) shapes a unit-norm random direction."""
 
     @parameterized.parameters(
-        (1.0,),  # scalar (isotropic, the default)
-        (2.5,),  # scalar
+        (2.5,),  # scalar (isotropic)
         (np.array([0.5, 2.0, 1.0]),),  # vector (per-coordinate / diagonal)
         (np.array([[2.0, 0.5, 0.0], [0.0, 1.0, 0.3], [0.0, 0.0, 1.5]]),),  # dense
     )
@@ -194,34 +464,27 @@ class MomentRecoveryTest(chex.TestCase):
         np.testing.assert_allclose(s.std(), 1.0, rtol=0.12)
         self.assertTrue(acc.all())
 
-    @parameterized.parameters(*INTERVALS)
-    def test_coordinate_std_normal(self, interval):
-        algo = coordinate_slice(std_normal, interval=interval)
+    @parameterized.parameters((doubling, random_order), (stepping_out, fixed_order))
+    def test_coordinate_std_normal(self, interval, order):
+        algo = coordinate_slice(std_normal, interval=interval, coordinate_order=order)
         pos, acc = run_chain(algo, jnp.zeros(3), jax.random.key(1), 4000)
         s = np.asarray(pos[2000:])
         np.testing.assert_allclose(s.mean(), 0.0, atol=0.1)
         np.testing.assert_allclose(s.std(), 1.0, rtol=0.12)
         self.assertTrue(acc.all())
 
-    @parameterized.parameters(*INTERVALS)
-    def test_multivariate_correlated_gaussian(self, interval):
+    def test_multivariate_correlated_gaussian(self):
         Sigma = jnp.array([[2.0, 1.2], [1.2, 1.0]])
         Sinv = jnp.linalg.inv(Sigma)
         logp = lambda x: -0.5 * x @ Sinv @ x
         # Precondition the direction with a dense scale (Cholesky factor of Sigma).
         scale = jnp.linalg.cholesky(Sigma)
         algo = blackjax.slice_sampling(
-            logp, proposal_generator=direction_proposal(scale), interval=interval
+            logp, proposal_generator=direction_proposal(scale)
         )
         pos, _ = run_chain(algo, jnp.zeros(2), jax.random.key(2), 6000)
         emp = np.cov(np.asarray(pos[3000:]), rowvar=False)
         np.testing.assert_allclose(emp, np.asarray(Sigma), atol=0.45)
-
-    def test_nonzero_mean(self):
-        logp = lambda x: st.norm.logpdf(x - 3.0).sum()
-        algo = blackjax.slice_sampling(logp)
-        pos, _ = run_chain(algo, jnp.full(2, 3.0), jax.random.key(3), 4000)
-        np.testing.assert_allclose(np.asarray(pos[2000:]).mean(), 3.0, atol=0.12)
 
     @parameterized.parameters(*INTERVALS)
     def test_multivariate_skewed_exponential(self, interval):
@@ -301,36 +564,23 @@ class PyTreeTest(chex.TestCase):
         np.testing.assert_allclose(np.asarray(pos["b"])[2000:].mean(), 2.0, atol=0.12)
 
 
-class CoordinateOrderTest(chex.TestCase):
-    @parameterized.parameters(random_order, fixed_order)
-    def test_order_procedures_recover_moments(self, order):
-        algo = coordinate_slice(std_normal, coordinate_order=order)
-        pos, _ = run_chain(algo, jnp.zeros(3), jax.random.key(6), 4000)
-        np.testing.assert_allclose(np.asarray(pos[2000:]).mean(), 0.0, atol=0.1)
-
-    def test_per_dimension_widths(self):
-        algo = coordinate_slice(std_normal, initial_widths=jnp.array([0.5, 2.0, 5.0]))
-        pos, _ = run_chain(algo, jnp.zeros(3), jax.random.key(6), 4000)
-        np.testing.assert_allclose(np.asarray(pos[2000:]).std(), 1.0, rtol=0.15)
-
-
 class TopLevelAPITest(chex.TestCase):
     def test_top_level_is_multivariate(self):
-        # blackjax.slice_sampling is the multivariate slice sampler.
+        # blackjax.slice_sampling is the multivariate slice sampler, and passes
+        # its width on: without expansions the bracket keeps that width.
         algo = blackjax.slice_sampling(
-            std_normal, proposal_generator=direction_proposal(jnp.eye(2)), width=2.0
+            std_normal,
+            proposal_generator=direction_proposal(jnp.eye(2)),
+            width=2.0,
+            max_expansions=0,
         )
         state = algo.init(jnp.zeros(2))
-        _, info = algo.step(jax.random.key(8), state)
+        _, info = jax.jit(algo.step)(jax.random.key(8), state)
         self.assertIsInstance(info, SliceInfo)
-        # A single multivariate move: the bracket is a scalar t-offset.
-        self.assertEqual(np.asarray(info.bracket_left).ndim, 0)
-
-    def test_default_is_isotropic_multivariate(self):
-        # No cov -> isotropic multivariate slice; recovers a standard normal.
-        algo = blackjax.slice_sampling(std_normal)
-        pos, _ = run_chain(algo, jnp.zeros(2), jax.random.key(7), 3000)
-        np.testing.assert_allclose(np.asarray(pos[1500:]).mean(), 0.0, atol=0.15)
+        self.assertEqual(info.bracket_left.shape, ())
+        np.testing.assert_allclose(
+            info.bracket_right - info.bracket_left, 2.0, rtol=1e-5
+        )
 
 
 if __name__ == "__main__":

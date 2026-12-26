@@ -22,42 +22,11 @@ Fisher-diagonal adaptation is available via
 does not expose a ``diagonal_estimator`` kwarg; it routes only to Welford
 recipes.
 
-**Dropped tests (noted here per brief):**
-
-The following two tests from ``b197f1e2`` directly tested the private helper
-``mass_matrix._fisher_diagonal_inverse_mass``, which was deleted in the
-re-land (its body now lives exclusively in
-``metric_estimators.fisher_score_diagonal``):
-
-- ``FisherDiagNearZeroGradientTest.test_zero_gradient_variance_is_finite``
-  → called ``_fisher_diagonal_inverse_mass(jnp.array(1.0), jnp.array(0.0))``
-  directly.
-- ``FisherDiagNearZeroGradientTest.test_mixed_zero_and_nonzero_gradient_variance_per_coordinate``
-  → called ``_fisher_diagonal_inverse_mass(var_x, var_g)`` directly.
-
-Both behaviors are now covered indirectly by
-``FisherDiagNearZeroGradientTest.test_window_with_stationary_point_does_not_produce_nan``
-(system-level) and by ``tests/adaptation/test_metric_estimators.py``
-(estimator-level).
-
-**Adapted tests:**
-
-- ``FisherDiagRecoveryTest.test_final_resets_accumulators``: updated to check
-  ``state.fisher_block.count == 0`` instead of ``state.wc_state.sample_size``
-  and ``state.grad_wc_state.sample_size`` (internal accumulator changed from
-  two Welford states to :class:`_FisherMomentBlock`).
-- ``FisherDiagRecoveryTest.test_recovers_known_diagonal_gaussian_exactly``:
-  updated to compose the estimator call explicitly via
-  ``fisher_score_diagonal_from_moments`` instead of reading from the state
-  after ``final()``.  After the bridge removal, ``mass_matrix_adaptation``'s
-  ``final()`` only resets the block; the IMM computation is the consumer's
-  responsibility (done by the MetricCore path in ``metric_recipes``).
-- ``FisherDiagNearZeroGradientTest.test_window_with_stationary_point_does_not_produce_nan``:
-  same: IMM checked via explicit ``fisher_score_diagonal_from_moments`` call
-  rather than via ``final()`` read-back.
+Recovery of a known variance, the zero-gradient window and the window reset are
+tested on the production core in ``test_metric_recipes.py``; the estimator formula
+in ``test_metric_estimators.py``.
 """
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -68,7 +37,6 @@ from blackjax.adaptation.mass_matrix import (
     MassMatrixAdaptationState,
     mass_matrix_adaptation,
 )
-from blackjax.adaptation.metric_estimators import fisher_score_diagonal_from_moments
 from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
 # ---------------------------------------------------------------------------
@@ -115,193 +83,6 @@ class FisherDiagValidationTest(BlackJAXTest):
 
 
 # ---------------------------------------------------------------------------
-# (b) Fisher-diag recovery on a known diagonal Gaussian.
-# ---------------------------------------------------------------------------
-
-
-class FisherDiagRecoveryTest(BlackJAXTest):
-    def test_recovers_known_diagonal_gaussian_exactly(self):
-        """For X ~ N(0, diag(true_var)), the log-density gradient is the
-        *exact* linear map grad = -x / true_var. Because Var[c*X] == c**2 *
-        Var[X] holds exactly for the *sample* variance (not just in
-        expectation), sqrt(Var[x] / Var[grad]) == true_var exactly for any
-        finite sample -- no Monte-Carlo tolerance needed (verified
-        empirically at n in {2_000, 5_000, 10_000} across 6 seeds: relative
-        error ~0 in every case, not a marginal/noise-limited statistic).
-
-        NOTE: ``mass_matrix_adaptation``'s ``final()`` only resets the block;
-        it does NOT compute the new IMM.  The IMM computation is the consumer's
-        responsibility (performed by
-        ``metric_recipes._build_fisher_diag_core``'s ``final`` on the live
-        pipeline).  This test exercises the accumulation + estimator directly
-        via ``fisher_score_diagonal_from_moments``.
-        """
-        d = 4
-        true_var = jnp.array([0.1, 1.0, 4.0, 25.0])
-        n = 500
-        key1, _ = jax.random.split(self.next_key())
-        draws = jax.random.normal(key1, (n, d)) * jnp.sqrt(true_var)
-        grads = -draws / true_var
-
-        init, update, _ = mass_matrix_adaptation(
-            is_diagonal_matrix=True, diagonal_estimator="fisher"
-        )
-        state = init(d)
-
-        def body(state, xs):
-            x, g = xs
-            return update(state, x, g), None
-
-        state, _ = jax.lax.scan(body, state, (draws, grads))
-
-        # Compose the estimator call explicitly (mirrors metric_recipes final).
-        block = state.fisher_block
-        denom = jnp.maximum(block.count - 1.0, 1.0)
-        var_x = block.m2_x / denom
-        var_g = block.m2_g / denom
-        imm = fisher_score_diagonal_from_moments(var_x, var_g)
-
-        np.testing.assert_allclose(np.asarray(imm), np.asarray(true_var), rtol=1e-3)
-
-    def test_final_resets_accumulators(self):
-        """final() must re-initialize the FisherMomentBlock so a subsequent
-        window starts from scratch, mirroring the Welford path's own reset
-        semantics.
-
-        Adapted from b197f1e2: the old branch checked state.wc_state.sample_size
-        and state.grad_wc_state.sample_size (two separate Welford states). The
-        new accumulator is a _FisherMomentBlock whose count must be 0 after
-        final().
-        """
-        d = 3
-        init, update, final = mass_matrix_adaptation(
-            is_diagonal_matrix=True, diagonal_estimator="fisher"
-        )
-        state = init(d)
-        state = update(state, jnp.ones(d), jnp.ones(d))
-        state = final(state)
-        self.assertIsInstance(state, FisherMassMatrixAdaptationState)
-        self.assertEqual(int(state.fisher_block.count), 0)
-
-    def test_gradient_wire_accumulates_into_m2_g_not_m2_x(self):
-        """The gradient plumbing must feed grad into m2_g and position into
-        m2_x -- not the same buffer.  Failure mode: if grad is silently
-        replaced by position (e.g. ``update(state, position, position)``), the
-        block would hold Var[x] in BOTH m2_x and m2_g, so the ratio would be
-        identically 1.0 and the test would still pass -- this test closes that
-        gap by constructing a batch where Var[x] ≠ Var[g] by a known factor
-        and asserting the accumulated m2_g matches Var[g], not Var[x].
-
-        Failure modes caught:
-        - Severed gradient wire (grads := draws) → m2_g == m2_x → ratio = 1.
-        - Inverted ratio (m2_x used as m2_g) → imm ≈ 1/true_var instead of
-          true_var.
-        - Read-after-reset (m2_g = 0 from a reset block) → ratio = inf/max(0,
-          1e-10) → clipped constant, not true_var.
-        """
-        d = 3
-        # Use Var[x] = 4 * Var[g] so the ratio Var[x]/Var[g] = 4 per coordinate
-        # and IMM = sqrt(4) = 2 per coordinate -- distinct from 1 and from 1/2.
-        n = 1_000
-        key = self.next_key()
-        base = jax.random.normal(key, (n, d))
-        draws = base * 2.0  # Var[x] ≈ 4 per coord
-        grads = base * 1.0  # Var[g] ≈ 1 per coord  (same base → ratio exact = 4)
-
-        init, update, _ = mass_matrix_adaptation(
-            is_diagonal_matrix=True, diagonal_estimator="fisher"
-        )
-        state = init(d)
-
-        def body(state, xs):
-            x, g = xs
-            return update(state, x, g), None
-
-        state, _ = jax.lax.scan(body, state, (draws, grads))
-
-        block = state.fisher_block
-        denom = jnp.maximum(block.count - 1.0, 1.0)
-        var_x_acc = block.m2_x / denom
-        var_g_acc = block.m2_g / denom
-
-        # Since draws = 2 * base and grads = 1 * base (same base), the
-        # sample variance ratio is ALGEBRAICALLY exact: var_x = 4 * var_g
-        # regardless of the realised sample variance of base.
-        np.testing.assert_allclose(
-            np.asarray(var_x_acc / var_g_acc),
-            np.ones(d) * 4.0,
-            rtol=1e-4,
-            err_msg="var_x / var_g must be exactly 4 (draws = 2 * grads)",
-        )
-
-        # Confirm the gradient buffer is the smaller one (~1), not the larger
-        # one (~4).  rtol=0.2 handles n=1_000 sampling noise (std error ~0.045)
-        # while excluding the wrong-buffer failure (which would give ~4 here).
-        np.testing.assert_allclose(
-            np.asarray(var_g_acc),
-            np.ones(d),
-            rtol=0.2,
-            err_msg="m2_g must accumulate gradient variance (≈1), not position variance (≈4)",
-        )
-
-        # The IMM must be sqrt(var_x/var_g) = sqrt(4) = 2 exactly.
-        imm = fisher_score_diagonal_from_moments(var_x_acc, var_g_acc)
-        np.testing.assert_allclose(
-            np.asarray(imm),
-            np.ones(d) * 2.0,
-            rtol=1e-4,
-            err_msg="IMM should be sqrt(Var[x]/Var[g]) = sqrt(4) = 2.0 exactly",
-        )
-
-
-# ---------------------------------------------------------------------------
-# (c) Near-zero-gradient robustness -- system-level test via mass_matrix_adaptation.
-#
-# Tests for _fisher_diagonal_inverse_mass(var_x, var_g) directly from b197f1e2
-# are DROPPED here because that private helper was removed; its body lives only
-# in metric_estimators.fisher_score_diagonal and is tested in
-# tests/adaptation/test_metric_estimators.py.
-# ---------------------------------------------------------------------------
-
-
-class FisherDiagNearZeroGradientTest(BlackJAXTest):
-    def test_window_with_stationary_point_does_not_produce_nan(self):
-        """A window in which the gradient is exactly zero throughout (e.g. a
-        chain sitting at a stationary point of the target, such as the
-        origin of any centered/standardised density) must not poison the
-        final inverse mass matrix with NaN/Inf.
-
-        NOTE: ``mass_matrix_adaptation``'s ``final()`` only resets the block;
-        this test exercises the estimator path directly via
-        ``fisher_score_diagonal_from_moments`` with zero gradient variance,
-        mirroring what ``metric_recipes._build_fisher_diag_core``'s
-        ``final`` does.
-        """
-        d = 3
-        init, update, _ = mass_matrix_adaptation(
-            is_diagonal_matrix=True, diagonal_estimator="fisher"
-        )
-        state = init(d)
-        zero_grad = jnp.zeros(d)
-
-        def body(state, position):
-            return update(state, position, zero_grad), None
-
-        positions = jax.random.normal(self.next_key(), (50, d))
-        state, _ = jax.lax.scan(body, state, positions)
-
-        # Compose the estimator call explicitly (mirrors metric_recipes final).
-        block = state.fisher_block
-        denom = jnp.maximum(block.count - 1.0, 1.0)
-        var_x = block.m2_x / denom
-        var_g = block.m2_g / denom  # zero throughout: gradient variance is zero
-        imm = fisher_score_diagonal_from_moments(var_x, var_g)
-
-        self.assertTrue(bool(jnp.all(jnp.isfinite(imm))))
-        self.assertTrue(bool(jnp.all(imm > 0)))
-
-
-# ---------------------------------------------------------------------------
 # (d) End-to-end smoke: NUTS + staged_adaptation(metric="fisher_diag")
 #     on a small correlated Gaussian.
 # ---------------------------------------------------------------------------
@@ -342,11 +123,12 @@ class FisherDiagEndToEndSmokeTest(BlackJAXTest):
         def logdensity_fn(x):
             return -0.5 * x @ precision @ x
 
-        warmup_key, inference_key = jax.random.split(self.next_key())
         warmup = blackjax.staged_adaptation(
             blackjax.nuts, logdensity_fn, metric="fisher_diag"
         )
-        (state, parameters), _ = warmup.run(warmup_key, jnp.zeros(2), num_steps=1_000)
+        (state, parameters), info = warmup.run(
+            self.next_key(), jnp.zeros(2), num_steps=1_000
+        )
 
         self.assertTrue(bool(jnp.all(jnp.isfinite(parameters["inverse_mass_matrix"]))))
         self.assertTrue(bool(jnp.all(parameters["inverse_mass_matrix"] > 0)))
@@ -363,18 +145,9 @@ class FisherDiagEndToEndSmokeTest(BlackJAXTest):
             rtol=0.3,
         )
 
-        nuts = blackjax.nuts(logdensity_fn, **parameters)
-        keys = jax.random.split(inference_key, 500)
-
-        def one_step(state, key):
-            state, info = nuts.step(key, state)
-            return state, info
-
-        final_state, infos = jax.lax.scan(one_step, state, keys)
-
-        self.assertTrue(bool(jnp.all(jnp.isfinite(final_state.position))))
-        mean_acceptance = jnp.mean(infos.acceptance_rate)
-        self.assertTrue(bool(jnp.isfinite(mean_acceptance)))
+        # The chain keeps moving under the published metric (last slow window on).
+        self.assertTrue(bool(jnp.all(jnp.isfinite(state.position))))
+        mean_acceptance = jnp.mean(info.info.acceptance_rate[-550:])
         self.assertGreater(float(mean_acceptance), 0.3)
 
 

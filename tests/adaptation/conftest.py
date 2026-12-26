@@ -33,19 +33,15 @@ def restore_jax_config():
     jax.config.update("jax_enable_x64", orig_x64)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse=True, scope="module")
 def clear_jax_caches():
-    """Clear JAX JIT/XLA caches between adaptation tests.
+    """Clear JAX JIT/XLA caches between adaptation test modules.
 
-    Adaptation tests compile many structurally-different traced functions
-    (different num_chains, n_paths, dispatch paths).  Without cache clearing
-    the xdist worker that runs these tests accumulates JIT traces across tests,
-    which can OOM the GitHub-hosted runner (7 GB) when multiple workers run
-    heavy adaptation tests in parallel.
-
-    Clearing after each test keeps per-worker peak RSS under the CI limit.
-    Note: this makes sequential single-process runs slower (each test re-JITs),
-    but CI uses xdist workers where each test already starts with a cold cache.
+    Adaptation tests compile many structurally different functions, and an
+    xdist worker keeps every one of them until the caches are cleared. Clearing
+    per module bounds the memory of a worker. Clearing after each test would
+    also drop the small eager operations that the tests of a module share, and
+    compile them again in every test.
     """
     yield
     jax.clear_caches()

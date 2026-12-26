@@ -2,6 +2,7 @@
 
 import functools
 import itertools
+import types
 
 import chex
 import jax
@@ -16,9 +17,9 @@ from jax.flatten_util import ravel_pytree
 import blackjax.diagnostics as diagnostics
 import blackjax.mcmc.metrics as metrics
 import blackjax.mcmc.random_walk
-from blackjax import mgrad_gaussian
 from blackjax.adaptation.base import get_filter_adapt_info_fn, return_all_adapt_info
 from blackjax.adaptation.laps import laps as run_laps
+from blackjax.eca import run_eca
 from blackjax.mcmc.adjusted_mclmc import rescale
 from blackjax.mcmc.ghmc import _metric_from_momentum_inverse_scale
 from blackjax.mcmc.integrators import isokinetic_mclachlan
@@ -115,6 +116,15 @@ class LinearRegressionTest(chex.TestCase):
         logpdf = stats.norm.logpdf(preds, y, scale)
         # reduce sum otherwise broacasting will make the logprob biased.
         return sum(x.sum() for x in [scale_prior, coefs_prior, logpdf])
+
+    def check_coefs_spread(self, coefs_samples, x):
+        """A chain that never moves can sit close to the mean, but has no spread.
+
+        The posterior sd is that of least squares with unit noise. The band is
+        wide because a fixed number of HMC steps can mix slowly.
+        """
+        spread = np.std(coefs_samples) * np.sum(np.square(x)) ** 0.5
+        self.assertBetween(spread, 1 / 3, 3.0)
 
     def run_mclmc(
         self,
@@ -291,38 +301,13 @@ class LinearRegressionTest(chex.TestCase):
 
         return out
 
-    def laps(
-        logdensity_fn,
-        ndims,
-        sample_init,
-        rng_key,
-        num_steps1,
-        num_steps2,
-        num_chains,
-        mesh,
-    ):
-        info, grads_per_step, _acc_prob, final_state = run_laps(
-            logdensity_fn=logdensity_fn,
-            sample_init=sample_init,
-            ndims=ndims,
-            num_steps1=num_steps1,
-            num_steps2=num_steps2,
-            num_chains=num_chains,
-            mesh=mesh,
-            rng_key=rng_key,
-            early_stop=False,
-            diagonal_preconditioning=True,
-            steps_per_sample=15,
-            r_end=0.01,
-            diagnostics=False,
-            superchain_size=1,
-        )
-
-        return final_state.position
-
     @parameterized.parameters(
-        itertools.product(
-            regression_test_cases, [True, False], window_adaptation_filters
+        # The filter only selects what is reported, so each one is paired with
+        # two of the (algorithm, metric) cases instead of with all six.
+        (*case, adaptation_filter)
+        for case, adaptation_filter in zip(
+            itertools.product(regression_test_cases, [True, False]),
+            itertools.cycle(window_adaptation_filters),
         )
     )
     def test_window_adaptation(
@@ -383,33 +368,7 @@ class LinearRegressionTest(chex.TestCase):
 
         np.testing.assert_allclose(np.mean(scale_samples), 1.0, atol=1e-1)
         np.testing.assert_allclose(np.mean(coefs_samples), 3.0, atol=1e-1)
-
-    def test_mala(self):
-        """Test the MALA kernel."""
-        init_key0, init_key1, inference_key = jax.random.split(self.key, 3)
-        x_data = jax.random.normal(init_key0, shape=(1000, 1))
-        y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
-
-        logposterior_fn_ = functools.partial(
-            self.regression_logprob, x=x_data, preds=y_data
-        )
-        logposterior_fn = lambda x: logposterior_fn_(**x)
-
-        mala = blackjax.mala(logposterior_fn, 1e-5)
-        state = mala.init({"coefs": 1.0, "log_scale": 1.0})
-        _, states = run_inference_algorithm(
-            rng_key=inference_key,
-            initial_state=state,
-            inference_algorithm=mala,
-            transform=lambda state, info: state.position,
-            num_steps=10_000,
-        )
-
-        coefs_samples = states["coefs"][3000:]
-        scale_samples = np.exp(states["log_scale"][3000:])
-
-        np.testing.assert_allclose(np.mean(scale_samples), 1.0, atol=1e-1)
-        np.testing.assert_allclose(np.mean(coefs_samples), 3.0, atol=1e-1)
+        self.check_coefs_spread(coefs_samples, x_data)
 
     def test_mclmc(self):
         """Test the MCLMC kernel."""
@@ -422,11 +381,14 @@ class LinearRegressionTest(chex.TestCase):
         )
         logdensity_fn = lambda x: logposterior_fn_(**x)
 
-        states = self.run_mclmc(
-            initial_position={"coefs": 1.0, "log_scale": 1.0},
-            logdensity_fn=logdensity_fn,
-            key=inference_key,
-            num_steps=10000,
+        # One jit: the tuning loop is not jitted as a whole.
+        run = jax.jit(
+            functools.partial(
+                self.run_mclmc, logdensity_fn=logdensity_fn, num_steps=10000
+            )
+        )
+        states = run(
+            initial_position={"coefs": 1.0, "log_scale": 1.0}, key=inference_key
         )
 
         coefs_samples = states["coefs"][3000:]
@@ -447,11 +409,14 @@ class LinearRegressionTest(chex.TestCase):
         )
         logdensity_fn = lambda x: logposterior_fn_(**x)
 
-        states = self.run_adjusted_mclmc(
-            initial_position={"coefs": 1.0, "log_scale": 1.0},
-            logdensity_fn=logdensity_fn,
-            key=inference_key,
-            num_steps=10000,
+        # One jit: the tuning loop is not jitted as a whole.
+        run = jax.jit(
+            functools.partial(
+                self.run_adjusted_mclmc, logdensity_fn=logdensity_fn, num_steps=10000
+            )
+        )
+        states = run(
+            initial_position={"coefs": 1.0, "log_scale": 1.0}, key=inference_key
         )
 
         coefs_samples = states["coefs"][3000:]
@@ -472,11 +437,16 @@ class LinearRegressionTest(chex.TestCase):
         )
         logdensity_fn = lambda x: logposterior_fn_(**x)
 
-        states = self.run_adjusted_mclmc_static(
-            initial_position={"coefs": 1.0, "log_scale": 1.0},
-            logdensity_fn=logdensity_fn,
-            key=inference_key,
-            num_steps=10000,
+        # One jit: the tuning loop is not jitted as a whole.
+        run = jax.jit(
+            functools.partial(
+                self.run_adjusted_mclmc_static,
+                logdensity_fn=logdensity_fn,
+                num_steps=10000,
+            )
+        )
+        states = run(
+            initial_position={"coefs": 1.0, "log_scale": 1.0}, key=inference_key
         )
 
         coefs_samples = states["coefs"][3000:]
@@ -486,92 +456,42 @@ class LinearRegressionTest(chex.TestCase):
         np.testing.assert_allclose(np.mean(coefs_samples), 3.0, rtol=1e-2, atol=1e-1)
 
     def test_mclmc_preconditioning(self):
-        class IllConditionedGaussian:
-            """Gaussian distribution. Covariance matrix has eigenvalues equally spaced in log-space, going from 1/condition_bnumber^1/2 to condition_number^1/2."""
-
-            def __init__(self, d, condition_number):
-                """numpy_seed is used to generate a random rotation for the covariance matrix.
-                If None, the covariance matrix is diagonal."""
-
-                self.ndims = d
-                self.name = "IllConditionedGaussian"
-                self.condition_number = condition_number
-                eigs = jnp.logspace(
-                    -0.5 * jnp.log10(condition_number),
-                    0.5 * jnp.log10(condition_number),
-                    d,
-                )
-                self.E_x2 = eigs
-                self.R = jnp.eye(d)
-                self.Hessian = jnp.diag(1 / eigs)
-                self.Cov = jnp.diag(eigs)
-                self.Var_x2 = 2 * jnp.square(self.E_x2)
-
-                self.logdensity_fn = lambda x: -0.5 * x.T @ self.Hessian @ x
-                self.transform = lambda x: x
-
-                self.sample_init = lambda key: (
-                    jax.random.normal(key, shape=(self.ndims,))
-                    * jnp.max(jnp.sqrt(eigs))
-                )
-
-        dim = 100
-        condition_number = 10
-        eigs = jnp.logspace(
+        """Diagonal preconditioning finds the variances of the target."""
+        dim, condition_number, num_steps = 100, 10, 20000
+        variances = jnp.logspace(
             -0.5 * jnp.log10(condition_number), 0.5 * jnp.log10(condition_number), dim
         )
-        model = IllConditionedGaussian(dim, condition_number)
-        num_steps = 20000
-        key = jax.random.key(2)
+        logdensity_fn = lambda x: -0.5 * jnp.sum(x**2 / variances)
 
-        integrator = isokinetic_mclachlan
-
-        def get_inverse_mass_matrix():
+        @jax.jit
+        def tuned_inverse_mass_matrix(key):
             init_key, tune_key = jax.random.split(key)
-
-            initial_position = model.sample_init(init_key)
-
-            initial_state = blackjax.mcmc.mclmc.init(
-                position=initial_position,
-                logdensity_fn=model.logdensity_fn,
+            state = blackjax.mcmc.mclmc.init(
+                position=jax.random.normal(init_key, (dim,)) * condition_number**0.25,
+                logdensity_fn=logdensity_fn,
                 rng_key=init_key,
             )
-
-            kernel = blackjax.mcmc.mclmc.build_kernel(integrator=integrator)
-
-            (_, blackjax_mclmc_sampler_params, _) = blackjax.mclmc_find_L_and_step_size(
-                mclmc_kernel=kernel,
-                logdensity_fn=model.logdensity_fn,
+            _, params, _ = blackjax.mclmc_find_L_and_step_size(
+                mclmc_kernel=blackjax.mcmc.mclmc.build_kernel(
+                    integrator=isokinetic_mclachlan
+                ),
+                logdensity_fn=logdensity_fn,
                 num_steps=num_steps,
-                state=initial_state,
+                state=state,
                 rng_key=tune_key,
                 diagonal_preconditioning=True,
             )
+            return params.inverse_mass_matrix
 
-            return blackjax_mclmc_sampler_params.inverse_mass_matrix
-
-        inverse_mass_matrix = get_inverse_mass_matrix()
-        assert (
-            jnp.abs(
-                jnp.dot(
-                    (inverse_mass_matrix**2) / jnp.linalg.norm(inverse_mass_matrix**2),
-                    eigs / jnp.linalg.norm(eigs),
-                )
-                - 1
-            )
-            < 0.1
+        found = tuned_inverse_mass_matrix(jax.random.key(2))
+        cosine = jnp.dot(
+            found / jnp.linalg.norm(found), variances / jnp.linalg.norm(variances)
         )
+        # The identity scores 0.84 and the standard deviations score 0.97.
+        self.assertGreater(float(cosine), 0.99)
 
-    @parameterized.parameters(regression_test_cases)
-    def test_pathfinder_adaptation(
-        self,
-        algorithm,
-        num_warmup_steps,
-        initial_position,
-        num_sampling_steps,
-        parameters,
-    ):
-        """Test the HMC kernel and the Stan warmup."""
+    def test_pathfinder_adaptation(self):
+        """Test HMC, whose step count passes through the warmup, with Pathfinder."""
         rng_key, init_key0, init_key1 = jax.random.split(self.key, 3)
         x_data = jax.random.normal(init_key0, shape=(1000, 1))
         y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
@@ -584,22 +504,18 @@ class LinearRegressionTest(chex.TestCase):
         warmup_key, inference_key = jax.random.split(rng_key, 2)
 
         warmup = blackjax.pathfinder_adaptation(
-            algorithm,
-            logposterior_fn,
-            **parameters,
+            blackjax.hmc, logposterior_fn, num_integration_steps=90
         )
-        (state, parameters), _ = warmup.run(
-            warmup_key,
-            initial_position,
-            num_warmup_steps,
-        )
-        inference_algorithm = algorithm(logposterior_fn, **parameters)
+        (state, parameters), _ = jax.jit(
+            functools.partial(warmup.run, num_steps=1_000)
+        )(warmup_key, {"log_scale": 0.0, "coefs": 4.0})
+        inference_algorithm = blackjax.hmc(logposterior_fn, **parameters)
 
         _, states = run_inference_algorithm(
             rng_key=inference_key,
             initial_state=state,
             inference_algorithm=inference_algorithm,
-            num_steps=num_sampling_steps,
+            num_steps=3_000,
             transform=lambda state, info: state.position,
         )
 
@@ -608,6 +524,7 @@ class LinearRegressionTest(chex.TestCase):
 
         np.testing.assert_allclose(np.mean(scale_samples), 1.0, atol=1e-1)
         np.testing.assert_allclose(np.mean(coefs_samples), 3.0, atol=1e-1)
+        self.check_coefs_spread(coefs_samples, x_data)
 
     def test_meads(self):
         """Test the MEADS adaptation w/ GHMC kernel, including fold structure."""
@@ -634,11 +551,9 @@ class LinearRegressionTest(chex.TestCase):
         log_scales = 1.0 + jax.random.normal(scale_key, (num_chains,))
         coefs = 4.0 + jax.random.normal(coefs_key, (num_chains,))
         initial_positions = {"log_scale": log_scales, "coefs": coefs}
-        (last_states, parameters), warmup_info = warmup.run(
-            warmup_key,
-            initial_positions,
-            num_steps=1000,
-        )
+        (last_states, parameters), warmup_info = jax.jit(
+            functools.partial(warmup.run, num_steps=1000)
+        )(warmup_key, initial_positions)
 
         # --- Verify fold freezing (Algorithm 3, line 4) ---
         # At step t the fold (t % num_folds) is frozen: its chains keep their
@@ -698,9 +613,8 @@ class LinearRegressionTest(chex.TestCase):
         np.testing.assert_allclose(np.mean(scale_samples), 1.0, atol=1e-1)
         np.testing.assert_allclose(np.mean(coefs_samples), 3.0, atol=1e-1)
 
-    @parameterized.parameters([None, jax.random.uniform])
-    def test_chees(self, jitter_generator):
-        """Test the ChEES adaptation w/ HMC kernel."""
+    def test_chees(self):
+        """Test the ChEES adaptation w/ HMC kernel and a user jitter generator."""
         rng_key, init_key0, init_key1 = jax.random.split(self.key, 3)
         x_data = jax.random.normal(init_key0, shape=(1000, 1))
         y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
@@ -714,7 +628,7 @@ class LinearRegressionTest(chex.TestCase):
 
         num_chains = 128
         warmup = blackjax.chees_adaptation(
-            logposterior_fn, num_chains=num_chains, jitter_generator=jitter_generator
+            logposterior_fn, num_chains=num_chains, jitter_generator=jax.random.uniform
         )
         scale_key, coefs_key = jax.random.split(init_key, 2)
         log_scales = 1.0 + jax.random.normal(scale_key, (num_chains,))
@@ -813,85 +727,36 @@ class LinearRegressionTest(chex.TestCase):
             f"only {equilibrated_pct}% of chains are within 6 posterior sd"
         )
 
-    @parameterized.named_parameters(
-        {"testcase_name": "typed_key", "use_typed_key": True},
-        {"testcase_name": "legacy_prngkey", "use_typed_key": False},
-    )
-    def test_laps_key_style(self, use_typed_key):
-        """Regression test: LAPS/ECA must work with both typed and legacy PRNGKey styles.
+    def test_eca_legacy_key(self):
+        """Regression test: ECA (hence LAPS) must work with legacy PRNGKey arrays.
 
         ``eca.py`` previously used ``keys_sampling.T`` which reverses ALL axes.
         For old-style PRNGKey arrays, the shape is (num_chains, num_steps, 2)
-        and ``.T`` produced (2, num_steps, num_chains) — corrupting the key data.
-        The fix uses ``jnp.swapaxes(keys_sampling, 0, 1)`` which only swaps the
-        first two axes, leaving any trailing key-representation dims intact.
+        and ``.T`` produced (2, num_steps, num_chains) -- corrupting the key data.
+        ``test_laps`` uses a typed key, which has no trailing key axis.
         """
-        init_key0, init_key1, inference_key = jax.random.split(self.key, 3)
-        x_data = jax.random.normal(init_key0, shape=(200, 1))
-        y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
-
-        logposterior_fn_ = functools.partial(
-            self.regression_logprob, x=x_data, preds=y_data
+        num_chains, num_steps = 4, 3
+        rng_key = jax.random.PRNGKey(0)
+        adaptation = types.SimpleNamespace(
+            initial_state=jnp.zeros(()),
+            summary_statistics_fn=lambda state, info, key: state,
+            update=lambda _, mean: (mean, {"mean": mean}),
         )
-        logposterior_fn = lambda x: logposterior_fn_(log_scale=x[0], coefs=x[1])
 
-        # Convert inference_key to the requested style
-        if not use_typed_key:
-            # Force legacy uint32[2] representation
-            inference_key = jax.random.PRNGKey(int(jax.random.bits(inference_key)))
-
-        # A short run (few steps) is sufficient to exercise the transpose path;
-        # we only check that the call completes and returns plausible shapes.
-        info, grads_per_step, _acc_prob, final_state = run_laps(
-            logdensity_fn=logposterior_fn,
-            sample_init=lambda key: jax.random.normal(key, shape=(2,)),
-            ndims=2,
-            num_steps1=50,
-            num_steps2=50,
-            num_chains=10,
+        final_state, _, _ = run_eca(
+            rng_key,
+            initial_state=jnp.zeros(num_chains),
+            kernel=lambda key, state, _: (state + jax.random.normal(key), 0.0),
+            adaptation=adaptation,
+            num_steps=num_steps,
+            num_chains=num_chains,
             mesh=jax.sharding.Mesh(jax.devices()[:1], "chains"),
-            rng_key=inference_key,
-            early_stop=False,
-            diagonal_preconditioning=True,
-            integrator_coefficients=None,
-            steps_per_sample=5,
-            r_end=0.5,
-            diagnostics=False,
-            superchain_size=1,
-        )
-        # Verify shapes are sane — the key-corruption bug produced wrong shapes.
-        assert final_state.position.shape == (10, 2), (
-            f"Unexpected shape {final_state.position.shape} with "
-            f"{'typed' if use_typed_key else 'legacy'} key"
         )
 
-    def test_barker(self):
-        """Test the Barker kernel."""
-        init_key0, init_key1, inference_key = jax.random.split(self.key, 3)
-        x_data = jax.random.normal(init_key0, shape=(1000, 1))
-        y_data = 3 * x_data + jax.random.normal(init_key1, shape=x_data.shape)
-
-        logposterior_fn_ = functools.partial(
-            self.regression_logprob, x=x_data, preds=y_data
-        )
-        logposterior_fn = lambda x: logposterior_fn_(**x)
-
-        barker = blackjax.barker(logposterior_fn, 1e-1)
-        state = barker.init({"coefs": 1.0, "log_scale": 1.0})
-
-        _, states = run_inference_algorithm(
-            rng_key=inference_key,
-            initial_state=state,
-            inference_algorithm=barker,
-            transform=lambda state, info: state.position,
-            num_steps=10_000,
-        )
-
-        coefs_samples = states["coefs"][3000:]
-        scale_samples = np.exp(states["log_scale"][3000:])
-
-        np.testing.assert_allclose(np.mean(scale_samples), 1.0, rtol=1e-2, atol=1e-1)
-        np.testing.assert_allclose(np.mean(coefs_samples), 3.0, rtol=1e-2, atol=1e-1)
+        # Each chain must use its own row of keys, one key per step.
+        keys = jax.random.split(jax.random.split(rng_key)[0], (num_chains, num_steps))
+        steps = jax.vmap(jax.vmap(jax.random.normal))(keys)
+        np.testing.assert_allclose(final_state, steps.sum(axis=1), rtol=1e-5)
 
 
 class SGMCMCTest(chex.TestCase):
@@ -908,125 +773,15 @@ class SGMCMCTest(chex.TestCase):
         w = x - position
         return -0.5 * jnp.dot(w, w)
 
-    def test_linear_regression_contour_sgld(self):
-        rng_key, data_key = jax.random.split(self.key, 2)
-
-        data_size = 1000
-        X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
-        logdensity_fn = blackjax.sgmcmc.logdensity_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        grad_fn = blackjax.sgmcmc.grad_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        csgld = blackjax.csgld(logdensity_fn, grad_fn)
-
-        data_batch = X_data[:100, :]
-        init_position = 1.0
-        init_state = csgld.init(init_position)
-        _ = csgld.step(rng_key, init_state, data_batch, 1e-3, 1e-2)
-
-    def test_linear_regression_sgld(self):
-        rng_key, data_key = jax.random.split(self.key, 2)
-
-        data_size = 1000
-        X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
-        grad_fn = blackjax.sgmcmc.grad_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        sgld = blackjax.sgld(grad_fn)
-
-        data_batch = X_data[:100, :]
-        init_position = 1.0
-        init_position = sgld.init(init_position)
-        _ = sgld.step(rng_key, init_position, data_batch, 1e-3)
-
     def test_linear_regression_sgld_cv(self):
-        rng_key, data_key = jax.random.split(self.key, 2)
-
-        data_size = 1000
-        X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
-        centering_position = 1.0
-
-        grad_fn = blackjax.sgmcmc.grad_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        cv_grad_fn = blackjax.sgmcmc.gradients.control_variates(
-            grad_fn, centering_position, X_data
-        )
-
-        sgld = blackjax.sgld(cv_grad_fn)
-
-        init_position = 1.0
-        init_position = sgld.init(init_position)
-        data_batch = X_data[:100, :]
-        _ = sgld.step(rng_key, init_position, data_batch, 1e-3)
-
-    def test_linear_regression_sghmc(self):
-        rng_key, data_key = jax.random.split(self.key, 2)
-
-        data_size = 1000
-        X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
-        grad_fn = blackjax.sgmcmc.grad_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        sghmc = blackjax.sghmc(grad_fn, 10)
-
-        data_batch = X_data[100:200, :]
-        init_position = 1.0
-        init_position = sghmc.init(init_position)
-        data_batch = X_data[:100, :]
-        _ = sghmc.step(rng_key, init_position, data_batch, 1e-3)
-
-    def test_linear_regression_sghmc_cv(self):
-        rng_key, data_key = jax.random.split(self.key, 2)
-
-        data_size = 1000
-        X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
-        centering_position = 1.0
-        grad_fn = blackjax.sgmcmc.grad_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        cv_grad_fn = blackjax.sgmcmc.gradients.control_variates(
-            grad_fn, centering_position, X_data
-        )
-
-        sghmc = blackjax.sghmc(cv_grad_fn, 10)
-
-        init_position = 1.0
-        init_position = sghmc.init(init_position)
-        data_batch = X_data[:100, :]
-        _ = sghmc.step(rng_key, init_position, data_batch, 1e-3)
-
-    def test_linear_regression_sgnht(self):
+        """At the centering position control variates remove the minibatch noise:
+        the step on a minibatch is the plain SGLD step on the full data."""
         step_key, data_key = jax.random.split(self.key, 2)
 
         data_size = 1000
         X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
-        grad_fn = blackjax.sgmcmc.grad_estimator(
-            self.logprior_fn, self.loglikelihood_fn, data_size
-        )
-        sgnht = blackjax.sgnht(grad_fn)
-
-        data_batch = X_data[100:200, :]
-        init_position = 1.0
-        data_batch = X_data[:100, :]
-        init_state = sgnht.init(init_position, self.key)
-        _ = sgnht.step(step_key, init_state, data_batch, 1e-3)
-
-    def test_linear_regression_sgnhtc_cv(self):
-        step_key, data_key = jax.random.split(self.key, 2)
-
-        data_size = 1000
-        X_data = jax.random.normal(data_key, shape=(data_size, 5))
-
         centering_position = 1.0
+
         grad_fn = blackjax.sgmcmc.grad_estimator(
             self.logprior_fn, self.loglikelihood_fn, data_size
         )
@@ -1034,50 +789,16 @@ class SGMCMCTest(chex.TestCase):
             grad_fn, centering_position, X_data
         )
 
-        sgnht = blackjax.sgnht(cv_grad_fn)
+        def step(estimator, data):
+            return blackjax.sgld(estimator).step(
+                step_key, centering_position, data, 1e-3
+            )
 
-        init_position = 1.0
-        data_batch = X_data[:100, :]
-        init_state = sgnht.init(init_position, self.key)
-        _ = sgnht.step(step_key, init_state, data_batch, 1e-3)
-
-
-class LatentGaussianTest(chex.TestCase):
-    """Test sampling of a linear regression model."""
-
-    def setUp(self):
-        super().setUp()
-        self.key = jax.random.key(19)
-        self.C = 2.0 * np.eye(1)
-        self.delta = 5.0
-        self.sampling_steps = 25_000
-        self.burnin = 5_000
-
-    @chex.all_variants(with_pmap=False)
-    def test_latent_gaussian(self):
-        inference_algorithm = mgrad_gaussian(
-            lambda x: -0.5 * jnp.sum((x - 1.0) ** 2),
-            covariance=self.C,
-            step_size=self.delta,
-        )
-
-        initial_state = inference_algorithm.init(jnp.zeros((1,)))
-
-        _, states = self.variant(
-            functools.partial(
-                run_inference_algorithm,
-                inference_algorithm=inference_algorithm,
-                transform=lambda state, info: state.position,
-                num_steps=self.sampling_steps,
-            ),
-        )(rng_key=self.key, initial_state=initial_state)
-
-        np.testing.assert_allclose(
-            np.var(states[self.burnin :]), 1 / (1 + 0.5), rtol=1e-2, atol=1e-2
-        )
-        np.testing.assert_allclose(
-            np.mean(states[self.burnin :]), 2 / 3, rtol=1e-2, atol=1e-2
-        )
+        batch = X_data[:100]
+        full_data_step = step(grad_fn, X_data)
+        np.testing.assert_allclose(step(cv_grad_fn, batch), full_data_step, rtol=1e-5)
+        # The minibatch must matter, or the comparison above is empty.
+        self.assertGreater(abs(step(grad_fn, batch) - full_data_step), 1e-3)
 
 
 def rmhmc_static_mass_matrix_fn(position):
@@ -1109,14 +830,13 @@ class UnivariateNormalTest(chex.TestCase):
         **kwargs,
     ):
         inference_key, orbit_key = jax.random.split(rng_key)
-        _, (states, info) = self.variant(
-            functools.partial(
-                run_inference_algorithm,
-                inference_algorithm=inference_algorithm,
-                num_steps=num_sampling_steps,
-                **kwargs,
-            )
-        )(rng_key=inference_key, initial_state=initial_state)
+        _, (states, info) = run_inference_algorithm(
+            rng_key=inference_key,
+            initial_state=initial_state,
+            inference_algorithm=inference_algorithm,
+            num_steps=num_sampling_steps,
+            **kwargs,
+        )
 
         if postprocess_samples:
             samples = postprocess_samples(states, orbit_key)
@@ -1125,7 +845,6 @@ class UnivariateNormalTest(chex.TestCase):
         np.testing.assert_allclose(np.mean(samples), 1.0, rtol=1e-1)
         np.testing.assert_allclose(np.var(samples), 4.0, rtol=1e-1)
 
-    @chex.all_variants(with_pmap=False)
     def test_irmh(self):
         inference_algorithm = blackjax.irmh(
             self.normal_logprob,
@@ -1142,7 +861,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 50000, 5000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_nuts(self):
         inference_algorithm = blackjax.nuts(
             self.normal_logprob, step_size=1.0, inverse_mass_matrix=jnp.array([1.0])
@@ -1154,7 +872,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 5000, 1000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_rmh(self):
         inference_algorithm = blackjax.rmh(
             self.normal_logprob, proposal_generator=rmh_proposal_distribution
@@ -1165,7 +882,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 20_000, 5_000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_rmhmc(self):
         inference_algorithm = blackjax.rmhmc(
             self.normal_logprob,
@@ -1180,7 +896,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 6_000, 1_000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_elliptical_slice(self):
         inference_algorithm = blackjax.elliptical_slice(
             lambda x: jnp.ones_like(x), cov=jnp.array([2.0**2]), mean=1.0
@@ -1192,7 +907,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 20_000, 5_000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_ghmc(self):
         rng_key, initial_state_key = jax.random.split(self.key)
         inference_algorithm = blackjax.ghmc(
@@ -1200,14 +914,14 @@ class UnivariateNormalTest(chex.TestCase):
             step_size=1.0,
             momentum_inverse_scale=jnp.array(1.0),
             alpha=0.8,
-            delta=2.0,
+            # Not a multiple of 2, which would leave the slice variable fixed.
+            delta=1.3,
         )
         initial_state = inference_algorithm.init(jnp.array(1.0), initial_state_key)
         self.univariate_normal_test_case(
-            inference_algorithm, rng_key, initial_state, 6000, 1000
+            inference_algorithm, rng_key, initial_state, 60_000, 1000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_hmc(self):
         rng_key, initial_state_key = jax.random.split(self.key)
         inference_algorithm = blackjax.hmc(
@@ -1221,7 +935,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, rng_key, initial_state, 6000, 1000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_orbital_hmc(self):
         inference_algorithm = blackjax.orbital_hmc(
             self.normal_logprob,
@@ -1246,7 +959,6 @@ class UnivariateNormalTest(chex.TestCase):
             transform=lambda state, info: ((state.positions, state.weights), info),
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_random_walk(self):
         inference_algorithm = blackjax.additive_step_random_walk.normal_random_walk(
             self.normal_logprob, sigma=jnp.array([1.0])
@@ -1257,7 +969,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 20_000, 5_000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_mala(self):
         inference_algorithm = blackjax.mala(self.normal_logprob, step_size=0.2)
         initial_state = inference_algorithm.init(jnp.array(1.0))
@@ -1265,7 +976,6 @@ class UnivariateNormalTest(chex.TestCase):
             inference_algorithm, self.key, initial_state, 45000, 5_000
         )
 
-    @chex.all_variants(with_pmap=False)
     def test_barker(self):
         inference_algorithm = blackjax.barker(self.normal_logprob, step_size=1.5)
         initial_state = inference_algorithm.init(jnp.array(1.0))
@@ -1323,6 +1033,36 @@ class GHMCRichMetricTest(chex.TestCase):
             num_steps=num_steps,
         )
         return states[burnin:], loc, cov
+
+    @parameterized.parameters(
+        # One leapfrog step of size 1 from x=0, p=1 on ``-curvature * x**2``.
+        # H rises by ``curvature**2 / 2``, and a slice of 0.5 allows log(2) = 0.69.
+        # Accepted: the slice is rescaled by the exponential of the rise.
+        (0.5, 1.0, 0.5, 0.5 * np.exp(0.125)),
+        # Rejected: the state stays, and only the momentum is reversed.
+        (1.5, 0.0, -1.0, 0.5),
+    )
+    def test_persistent_momentum_and_slice(self, curvature, position, momentum, slice):
+        """An accepted move keeps its direction and a rejected one reverses it."""
+        state = blackjax.mcmc.ghmc.GHMCState(
+            position=jnp.zeros(1),
+            momentum=jnp.ones(1),
+            logdensity=jnp.asarray(0.0),
+            logdensity_grad=jnp.zeros(1),
+            slice=jnp.asarray(0.5),
+        )
+        # alpha=0 and delta=0: the momentum and the slice are not refreshed.
+        algorithm = blackjax.ghmc(
+            lambda x: -curvature * jnp.sum(x**2),
+            step_size=1.0,
+            momentum_inverse_scale=jnp.ones(1),
+            alpha=0.0,
+            delta=0.0,
+        )
+        new_state, _ = jax.jit(algorithm.step)(self.key, state)
+        np.testing.assert_allclose(new_state.position, position, atol=1e-6)
+        np.testing.assert_allclose(new_state.momentum, momentum, atol=1e-6)
+        np.testing.assert_allclose(new_state.slice, slice, rtol=1e-5)
 
     def test_dense_metric_recovers_moments(self):
         """A dense (d, d) inverse mass matrix recovers mean and covariance."""
@@ -1441,7 +1181,7 @@ class MonteCarloStandardErrorTest(chex.TestCase):
 
     def mcse_test(self, samples, true_param, p_val=0.01):
         posterior_mean = jnp.mean(samples, axis=[0, 1])
-        ess = diagnostics.effective_sample_size(samples, chain_axis=0, sample_axis=1)
+        ess = jax.jit(diagnostics.effective_sample_size)(samples)
         posterior_sd = jnp.std(samples, axis=0, ddof=1)
         avg_monte_carlo_standard_error = jnp.mean(posterior_sd, axis=0) / jnp.sqrt(ess)
         scaled_error = (

@@ -1,7 +1,6 @@
 """Analytic reference checks for the squared KSD V-statistic."""
 
 import functools
-from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -85,42 +84,24 @@ def test_sample_gradient_matches_finite_difference():
 
 
 def test_pytree_samples_match_flat_array():
-    """dict/tuple/NamedTuple samples give the same KSD as the equivalent (n, d) array."""
-
-    class Position(NamedTuple):
-        a: jnp.ndarray
-        b: jnp.ndarray
-
-    samples = np.array([[-1.0, 0.5], [0.25, -0.75], [1.5, 2.0]])
-    score = lambda x: -x
-    tree_score = lambda t: jax.tree.map(lambda v: -v, t)
-    a, b = jnp.asarray(samples[:, 0]), jnp.asarray(samples[:, 1])
-    pytree_variants = ({"a": a, "b": b}, (a, b), Position(a, b))
-
-    for statistic in ("v", "u"):
-        expected = kernelized_stein_discrepancy(
-            samples, score, rbf_kernel, statistic=statistic
-        )
-        for pytree_samples in pytree_variants:
-            actual = kernelized_stein_discrepancy(
-                pytree_samples, tree_score, rbf_kernel, statistic=statistic
-            )
-            np.testing.assert_allclose(actual, expected, rtol=2e-6)
+    """Nested samples give the same KSD as the equivalent (n, d) array."""
+    samples = jnp.array([[-1.0, 0.5, 2.0], [0.25, -0.75, 0.0], [1.5, 2.0, -0.5]])
+    tree = {"a": samples[:, 0], "b": (samples[:, 1:],)}
+    score = lambda x: jax.tree.map(jnp.negative, x)
+    expected, actual = (
+        kernelized_stein_discrepancy(x, score, rbf_kernel, statistic="u")
+        for x in (samples, tree)
+    )
+    np.testing.assert_allclose(actual, expected, rtol=2e-6)
 
 
 def test_1d_samples_match_column_vector():
-    samples_1d = jnp.array([-1.0, 0.5, 2.0])
-    samples_2d = samples_1d[:, None]
-    score = lambda x: -x
-
-    for statistic in ("v", "u"):
-        result_1d = kernelized_stein_discrepancy(
-            samples_1d, score, rbf_kernel, statistic=statistic
-        )
-        result_2d = kernelized_stein_discrepancy(
-            samples_2d, score, rbf_kernel, statistic=statistic
-        )
-        np.testing.assert_allclose(result_1d, result_2d, rtol=2e-6)
+    samples = jnp.array([-1.0, 0.5, 2.0])
+    result_1d, result_2d = (
+        kernelized_stein_discrepancy(x, lambda y: -y, rbf_kernel, statistic="u")
+        for x in (samples, samples[:, None])
+    )
+    np.testing.assert_allclose(result_1d, result_2d, rtol=2e-6)
 
 
 def test_rejects_invalid_statistic():

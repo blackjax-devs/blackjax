@@ -49,7 +49,7 @@ def _cliff_target(x):
     return jnp.log(jnp.maximum(1.0 - jnp.sum(x**2) * 1e35, 0.0))
 
 
-def _run_adaptation(target, ss_init, num_steps=200, frac1=0.5, frac2=0.5, frac3=0.0):
+def _run_adaptation(target, ss_init, num_steps=4, frac1=0.5, frac2=0.5, frac3=0.0):
     kernel = build_kernel(integrator=isokinetic_mclachlan)
     init_key, tune_key = jax.random.split(jax.random.key(0))
     state = mclmc_init(jnp.zeros(_DIM), target, init_key)
@@ -90,7 +90,7 @@ def test_jaxtap_recipe_fires_on_cliff():
         select_ys=lambda ys: ys[0],  # the single divergence-flag leaf
         alert_ys=lambda e: "divergence" if e.value else None,
     ) as rec:
-        _run_adaptation(_cliff_target, ss_init=10.0, num_steps=200)
+        _run_adaptation(_cliff_target, ss_init=10.0)
 
     output_events = [e for e in rec.events if e.kind == "output"]
     divergent = [e for e in output_events if e.value]
@@ -105,6 +105,7 @@ def test_jaxtap_recipe_fires_on_cliff():
     # Spot-check: step index 0 should be divergent on the cliff
     first_output = output_events[0]
     assert first_output.step == 0, f"unexpected first step index: {first_output.step}"
+    assert len(divergent) == 4, "every step diverges on the cliff"
 
 
 def test_make_adaptation_l_ignores_degenerate_ess_dims(monkeypatch):

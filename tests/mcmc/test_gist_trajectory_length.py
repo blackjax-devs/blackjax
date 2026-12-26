@@ -26,38 +26,24 @@ from blackjax.mcmc.composed import _seam as gist
 from blackjax.mcmc.composed import trajectory_length as gist_trajectory_length
 from tests.fixtures import (
     BlackJAXTest,
-    assert_grand_mean_within_robust_tolerance,
+    assert_funnel_draws_stay_exact,
+    funnel_draws,
     neal_funnel_logdensity,
+    run_chain,
+    run_from_draws,
     smooth_skewed_logdensity,
     std_normal_logdensity,
 )
 
 
-def run_chain(algo, position, key, n):
-    state = algo.init(position)
+def velocity_paired_uturn_count(metric, step_size, max_num_steps):
+    """``num_steps_to_uturn`` with the pre-fix criterion, for comparison only.
 
-    def body(s, k):
-        s, info = algo.step(k, s)
-        return s, (s.position, info)
-
-    _, (positions, infos) = jax.lax.scan(body, state, jax.random.split(key, n))
-    return positions, infos
-
-
-def uturn_count_reference(metric, step_size, max_num_steps, pairing):
-    """Reference U-turn rollout with an explicit choice of dot-product pairing.
-
-    ``pairing="momentum"`` reproduces the shipped criterion (GIST eq. 33);
-    ``pairing="velocity"`` reproduces the pre-fix criterion that paired the
-    displacement with ``G rho``. Everything else -- integrator, cap, and in
-    particular the **counting convention** -- mirrors
-    ``num_steps_to_uturn``: ``n`` is incremented on the step at which the
-    condition fires.
-
-    Getting that convention right is the whole point of this helper. The
-    hand-rolled rollout it replaces counted one step *fewer* than the
-    kernel, so its ``assertNotEqual`` against the kernel was satisfied by
-    the off-by-one alone and would have passed under either pairing.
+    It pairs the displacement with the velocity ``G rho`` instead of the
+    momentum ``rho`` (GIST eq. 33). Everything else, in particular the
+    **counting convention**, mirrors ``num_steps_to_uturn``: ``n`` is
+    incremented on the step at which the condition fires. A rollout that
+    counts one step fewer differs from the kernel under either pairing.
     """
     velocity_fn = jax.grad(metric.kinetic_energy)
 
@@ -75,11 +61,8 @@ def uturn_count_reference(metric, step_size, max_num_steps, pairing):
             n, current, _ = carry
             nxt = symplectic_integrator(current, step_size)
             delta = ravel_pytree(nxt.position)[0] - theta0
-            if pairing == "velocity":
-                paired, _ = ravel_pytree(velocity_fn(nxt.momentum, nxt.position))
-            else:
-                paired, _ = ravel_pytree(nxt.momentum)
-            return n + 1, nxt, jnp.dot(delta, paired) < 0.0
+            velocity, _ = ravel_pytree(velocity_fn(nxt.momentum, nxt.position))
+            return n + 1, nxt, jnp.dot(delta, velocity) < 0.0
 
         n_final, _, _ = jax.lax.while_loop(
             cond_fn, body_fn, (jnp.asarray(0), state, jnp.asarray(False))
@@ -230,18 +213,6 @@ class DrawIdentityRegressionTest(chex.TestCase):
 
     @parameterized.named_parameters(
         (
-            "identity_metric",
-            jnp.zeros(3),
-            jnp.ones(3),
-            std_normal_logdensity,
-        ),
-        (
-            "diagonal_metric",
-            jnp.zeros(3),
-            jnp.array([0.3, 1.0, 2.5]),
-            std_normal_logdensity,
-        ),
-        (
             "dense_metric",
             jnp.zeros(2),
             jnp.array([[2.0, 1.2], [1.2, 1.0]]),
@@ -250,9 +221,9 @@ class DrawIdentityRegressionTest(chex.TestCase):
             ),
         ),
         (
-            "dict_pytree_position",
+            "diagonal_metric_dict_position",
             {"a": jnp.array(0.0), "b": jnp.array([1.0, -0.5])},
-            jnp.ones(3),
+            jnp.array([0.3, 1.0, 2.5]),
             _dict_position_logdensity,
         ),
     )
@@ -400,28 +371,15 @@ def _partial_preconditioning_fixture():
     )
 
 
-class InitTest(chex.TestCase):
-    def test_init_stores_position_and_gradients(self):
-        position = jnp.array([1.0, 2.0])
-        state = gist_trajectory_length.init(position, std_normal_logdensity)
-        self.assertIsInstance(state, gist.GISTState)
-        np.testing.assert_allclose(state.position, position)
-        np.testing.assert_allclose(
-            float(state.logdensity), float(std_normal_logdensity(position))
-        )
-
-
 class SingleStepTest(chex.TestCase):
-    @parameterized.parameters(0.0, 0.5)
-    def test_step_shapes_and_types(self, path_fraction):
+    def test_step_shapes_and_types(self):
         algo = blackjax.gist_trajectory_length(
             std_normal_logdensity,
             inverse_mass_matrix=jnp.ones(3),
             step_size=0.3,
-            path_fraction=path_fraction,
         )
         state = algo.init(jnp.zeros(3))
-        new_state, info = algo.step(jax.random.key(0), state)
+        new_state, info = jax.jit(algo.step)(jax.random.key(0), state)
         self.assertIsInstance(new_state, gist.GISTState)
         self.assertIsInstance(info, gist_trajectory_length.GISTTrajectoryLengthInfo)
         self.assertEqual(new_state.position.shape, (3,))
@@ -430,14 +388,6 @@ class SingleStepTest(chex.TestCase):
             float(std_normal_logdensity(new_state.position)),
             atol=1e-5,
         )
-
-    def test_jit(self):
-        algo = blackjax.gist_trajectory_length(
-            std_normal_logdensity, inverse_mass_matrix=jnp.ones(3), step_size=0.2
-        )
-        state = algo.init(jnp.zeros(3))
-        new_state, _ = jax.jit(algo.step)(jax.random.key(0), state)
-        self.assertEqual(new_state.position.shape, (3,))
 
 
 class CompilationTest(chex.TestCase):
@@ -494,35 +444,56 @@ class StationarityTest(BlackJAXTest):
 
         init_key, inference_key = jax.random.split(self.next_key())
         init_samples = jax.random.normal(init_key, shape=(n_samples, d))
-        inference_keys = jax.random.split(inference_key, n_samples)
-
-        def loop(state, key_):
-            state, _ = algo.step(key_, state)
-            return state, None
-
-        def get_samples(init_sample, key_):
-            state = algo.init(init_sample)
-            out, _ = jax.lax.scan(loop, state, jax.random.split(key_, m_steps))
-            return out.position
-
-        samples = jax.vmap(get_samples)(init_samples, inference_keys)
+        samples, _ = run_from_draws(algo, init_samples, inference_key, m_steps)
         chex.assert_trees_all_close(
             jnp.mean(samples, axis=0), jnp.zeros((d,)), atol=0.15, rtol=0.15
         )
         chex.assert_trees_all_close(jnp.cov(samples.T), jnp.eye(d), atol=0.2, rtol=0.2)
 
+    def test_stationarity_on_funnel(self):
+        assert_funnel_draws_stay_exact(
+            blackjax.gist_trajectory_length(
+                neal_funnel_logdensity,
+                inverse_mass_matrix=jnp.ones(3),
+                step_size=0.15,
+                max_num_steps=128,
+            ),
+            self.next_key(),
+            num_steps=15,
+        )
+
+    def test_acceptance_rate_is_the_metropolis_ratio(self):
+        """The rate is ``min(1, e^{H - H'} W / W')`` for ``L`` drawn uniformly from
+        ``W`` lengths and one of the ``W'`` lengths at the proposal, else 0."""
+        algo = blackjax.gist_trajectory_length(
+            neal_funnel_logdensity,
+            inverse_mass_matrix=jnp.ones(3),
+            step_size=0.15,
+            max_num_steps=128,
+        )
+        states = jax.vmap(algo.init)(funnel_draws(self.next_key(), 500))
+        keys = jax.random.split(self.next_key(), 500)
+        _, info = jax.jit(jax.vmap(algo.step))(keys, states)
+
+        energy = 0.5 * np.sum(info.momentum**2, axis=1) - states.logdensity
+        longest = np.asarray(info.num_steps_to_uturn_forward)
+        longest_reverse = np.asarray(info.num_steps_to_uturn_reverse)
+        shortest = np.maximum(1, longest // 2)
+        shortest_reverse = np.maximum(1, longest_reverse // 2)
+        width = longest - shortest + 1
+        width_reverse = longest_reverse - shortest_reverse + 1
+        length = np.asarray(info.tuning_parameter)
+        can_return = (length >= shortest_reverse) & (length <= longest_reverse)
+        log_ratio = energy - info.energy + np.log(width / width_reverse)
+        expected = np.where(can_return, np.exp(np.minimum(log_ratio, 0.0)), 0.0)
+
+        np.testing.assert_allclose(info.acceptance_rate, expected, atol=1e-3)
+        # The draws must exercise every factor.
+        self.assertTrue(np.any(~can_return))
+        self.assertTrue(np.any(can_return & (width != width_reverse) & (expected < 1)))
+
 
 class MomentRecoveryTest(BlackJAXTest):
-    def test_isotropic_std_normal(self):
-        algo = blackjax.gist_trajectory_length(
-            std_normal_logdensity, inverse_mass_matrix=jnp.ones(3), step_size=0.4
-        )
-        pos, infos = run_chain(algo, jnp.zeros(3), self.next_key(), 3000)
-        s = np.asarray(pos[1500:])
-        np.testing.assert_allclose(s.mean(), 0.0, atol=0.12)
-        np.testing.assert_allclose(s.std(), 1.0, rtol=0.15)
-        self.assertGreater(float(jnp.mean(infos.acceptance_rate)), 0.05)
-
     def test_correlated_gaussian_dense_metric(self):
         # Exercises a non-identity (dense) inverse_mass_matrix -- the direct
         # test of the metric-generalization decision for num_steps_to_uturn.
@@ -532,9 +503,10 @@ class MomentRecoveryTest(BlackJAXTest):
         algo = blackjax.gist_trajectory_length(
             logp, inverse_mass_matrix=Sigma, step_size=0.3
         )
-        pos, _ = run_chain(algo, jnp.zeros(2), self.next_key(), 4000)
-        emp = np.cov(np.asarray(pos[2000:]), rowvar=False)
+        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 8000)
+        emp = np.cov(np.asarray(pos[4000:]), rowvar=False)
         np.testing.assert_allclose(emp, np.asarray(Sigma), atol=0.6)
+        self.assertGreater(float(jnp.mean(infos.acceptance_rate)), 0.05)
 
     def test_smooth_skewed_target(self):
         # Asymmetric target: the single highest-value test for this
@@ -551,7 +523,7 @@ class MomentRecoveryTest(BlackJAXTest):
         algo = blackjax.gist_trajectory_length(
             smooth_skewed_logdensity, inverse_mass_matrix=jnp.ones(2), step_size=0.3
         )
-        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 6000)
+        pos, infos = run_chain(algo, jnp.zeros(2), self.next_key(), 24000)
         s = np.asarray(pos[3000:])
         # The mean/std bounds are the actual reversed-direction/sign-bug
         # detector here (confirmed empirically against a planted direction
@@ -565,42 +537,6 @@ class MomentRecoveryTest(BlackJAXTest):
         skew = np.mean(((s - s.mean(0)) / s.std(0)) ** 3, axis=0)
         np.testing.assert_allclose(skew, -1.1395, atol=1.0)
         self.assertGreater(float(jnp.mean(infos.acceptance_rate)), 0.05)
-
-    def test_neal_funnel_neck_marginal(self):
-        # The canonical stress test for trajectory-length adaptation (a single
-        # global step size cannot work well here). Check only the well-behaved
-        # "neck" marginal y ~ N(0, 3**2) -- the funnel coordinates' marginal
-        # variance is a log-normal mixture (heavy-tailed, high MC variance),
-        # not a useful numeric target at feasible sample sizes.
-        #
-        # Multi-chain robust grand-mean gate (replaces the ESS-gated single-
-        # chain assertion that escaped 3 times, issue #970; lineage
-        # #957 → #959 → #971 skip): K=24 independent chains via vmap; grand
-        # mean over chain-means with MAD-based robust SE and an absolute-
-        # tolerance floor.  A single stuck chain cannot inflate the threshold
-        # and hide a real bias (MAD breakdown ~50%).  See
-        # tests/fixtures.py::assert_grand_mean_within_robust_tolerance for
-        # the full design rationale.
-        algo = blackjax.gist_trajectory_length(
-            neal_funnel_logdensity,
-            inverse_mass_matrix=jnp.ones(3),
-            step_size=0.15,
-            max_num_steps=128,
-        )
-
-        K = 24
-        keys = jax.random.split(self.next_key(), K)
-
-        def one_chain(key):
-            pos, infos = run_chain(algo, jnp.zeros(3), key, 3000)
-            return pos[1500:, 0], infos.acceptance_rate
-
-        ys, accs = jax.vmap(one_chain)(keys)  # ys: (K, T)
-        assert_grand_mean_within_robust_tolerance(
-            np.asarray(ys), expected_mean=0.0, atol_floor=1.0, k_sigma=5.0
-        )
-        self.assertGreater(float(jnp.mean(accs)), 0.05)
-        self.assertTrue(np.all(np.isfinite(np.asarray(ys))))
 
 
 class AffineEquivarianceRegressionTest(chex.TestCase):
@@ -641,56 +577,43 @@ class AffineEquivarianceRegressionTest(chex.TestCase):
         super().setUp()
         self.fixture = _partial_preconditioning_fixture()
 
-    def _counts(self, pairing=None):
-        f = self.fixture
-        if pairing is None:
-            rollout = gist_trajectory_length.num_steps_to_uturn(
-                integrators.velocity_verlet, f.step_size, f.metric, _PRECOND_MAX_STEPS
-            )
-        else:
-            rollout = uturn_count_reference(
-                f.metric, f.step_size, _PRECOND_MAX_STEPS, pairing
-            )
-        ground_truth = gist_trajectory_length.num_steps_to_uturn(
-            integrators.velocity_verlet,
-            f.step_size,
-            f.whitened_metric,
-            _PRECOND_MAX_STEPS,
-        )
-        # jit once and reuse across seeds: only the initial state varies.
-        count_fn = jax.jit(lambda s: rollout(s, f.logdensity_fn))
-        truth_fn = jax.jit(lambda s: ground_truth(s, f.whitened_logdensity_fn))
-
-        counts, truths = [], []
-        for seed in _PRECOND_MOMENTUM_SEEDS:
-            state, whitened_state = f.states(seed)
-            counts.append(int(count_fn(state)))
-            truths.append(int(truth_fn(whitened_state)))
-        return counts, truths
-
     def test_uturn_count_matches_whitened_ground_truth(self):
-        # The guards come first, in the same test rather than a separate one:
-        # a standalone fixture-guard would pass on the unfixed kernel (it
-        # never calls it), and a test that passes on the unfixed kernel is
-        # exactly what this file already had two of.
-        #
+        f = self.fixture
         # Guard 1 -- the fixture must leave a large RESIDUAL anisotropy after
         # diagonal preconditioning. That, not cond(Sigma), is the quantity
         # the velocity-pairing bias scales with: at kappa_res ~ 10 the two
         # pairings are indistinguishable, and the separation only appears
         # from kappa_res in the hundreds upward.
-        self.assertGreater(self.fixture.kappa_res, 500.0)
+        self.assertGreater(f.kappa_res, 500.0)
 
-        # Guard 2 -- and it must actually separate them here. The velocity
-        # pairing disagrees with the ground truth on 19 of these 20 momentum
-        # seeds (measured); assert a comfortable majority so the check
+        def count_fn(rollout, logdensity_fn):
+            # jit once and reuse across seeds: only the initial state varies.
+            jitted = jax.jit(lambda state: rollout(state, logdensity_fn))
+            return lambda states: [int(jitted(state)) for state in states]
+
+        def shipped(metric):
+            return gist_trajectory_length.num_steps_to_uturn(
+                integrators.velocity_verlet, f.step_size, metric, _PRECOND_MAX_STEPS
+            )
+
+        states, whitened_states = zip(*map(f.states, _PRECOND_MOMENTUM_SEEDS))
+        truths = count_fn(shipped(f.whitened_metric), f.whitened_logdensity_fn)(
+            whitened_states
+        )
+        counts = count_fn(shipped(f.metric), f.logdensity_fn)(states)
+        velocity_counts = count_fn(
+            velocity_paired_uturn_count(f.metric, f.step_size, _PRECOND_MAX_STEPS),
+            f.logdensity_fn,
+        )(states)
+
+        # Guard 2 -- the fixture must actually separate the pairings. The
+        # velocity pairing disagrees with the ground truth on 19 of these 20
+        # momentum seeds (measured); assert a comfortable majority so the check
         # documents the discriminating power without being brittle.
-        velocity_counts, truths = self._counts(pairing="velocity")
         n_disagree = sum(n != t for n, t in zip(velocity_counts, truths))
         self.assertGreaterEqual(n_disagree, 15)
 
         # Guard 3 -- a capped rollout would agree vacuously on both sides.
-        counts, truths = self._counts()
         self.assertTrue(all(n < _PRECOND_MAX_STEPS for n in counts + truths))
 
         # The regression assertion. Exact equality on every seed.
@@ -755,51 +678,6 @@ class ClosedFormCrossCheckTest(BlackJAXTest):
         expected = float(jnp.pi / 2) / step_size
         np.testing.assert_allclose(n, expected, rtol=0.05)
 
-    def test_raw_momentum_pairing_used_not_metric_corrected_velocity(self):
-        """The rollout pairs the displacement with ``rho``, not ``G rho``.
-
-        This **reverses** the earlier ``[DECISION -- TL ratify] option (ii)``,
-        which selected the metric-corrected velocity ``G rho``. That decision
-        was ratified on the strength of a test that never verified it -- the
-        test asserted only ``assertNotEqual(corrected, n_raw)`` between the
-        kernel and a hand-rolled rollout that counted one step fewer, so the
-        off-by-one satisfied the assertion under *either* pairing. It also
-        stated a premise that is empirically false at its own construction:
-        at ``inverse_mass_matrix = [100.0, 0.01]`` on a standard normal, the
-        two pairings give the *same* count (both 3), so d=2 with a ~3-step
-        rollout had no discriminating power at all -- the effect is
-        distributional and scales with residual anisotropy.
-
-        The reason for the reversal is affine equivariance: only ``Δthetaᵀrho``
-        is invariant under a change of metric (GIST eq. 33), and it is
-        exactly the criterion Stan and BlackJAX's own HMC/NUTS use. See
-        ``AffineEquivarianceRegressionTest`` for the ground-truth comparison;
-        this test pins the pairing directly.
-        """
-        fixture = _partial_preconditioning_fixture()
-        state, _ = fixture.states(_PRECOND_MOMENTUM_SEEDS[0])
-        kernel_count = int(
-            gist_trajectory_length.num_steps_to_uturn(
-                integrators.velocity_verlet,
-                fixture.step_size,
-                fixture.metric,
-                _PRECOND_MAX_STEPS,
-            )(state, fixture.logdensity_fn)
-        )
-        by_pairing = {
-            pairing: int(
-                uturn_count_reference(
-                    fixture.metric, fixture.step_size, _PRECOND_MAX_STEPS, pairing
-                )(state, fixture.logdensity_fn)
-            )
-            for pairing in ("momentum", "velocity")
-        }
-
-        # Guard first: the two pairings must actually disagree here, or the
-        # assertion below would be vacuous (as it was in the original).
-        self.assertNotEqual(by_pairing["momentum"], by_pairing["velocity"])
-        self.assertEqual(kernel_count, by_pairing["momentum"])
-
 
 class EdgeCaseTest(BlackJAXTest):
     def test_all_reject_on_absurd_step_size(self):
@@ -817,7 +695,7 @@ class EdgeCaseTest(BlackJAXTest):
     def test_hard_constraint_boundary_no_crash(self):
         logp = lambda x: jnp.where(x[0] > 0, -0.5 * jnp.sum(x**2), -jnp.inf)
         algo = blackjax.gist_trajectory_length(
-            logp, inverse_mass_matrix=jnp.ones(2), step_size=1.0
+            logp, inverse_mass_matrix=jnp.ones(2), step_size=1.0, max_num_steps=32
         )
         pos, _ = run_chain(algo, jnp.array([0.5, 0.5]), self.next_key(), 500)
         self.assertTrue(np.all(np.isfinite(np.asarray(pos))))

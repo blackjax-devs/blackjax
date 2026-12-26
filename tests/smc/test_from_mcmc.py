@@ -20,7 +20,7 @@ from absl.testing import absltest
 
 import blackjax
 import blackjax.smc.resampling as resampling
-from blackjax.smc.base import SMCState, init
+from blackjax.smc.base import SMCState, init, update_and_take_last
 from blackjax.smc.from_mcmc import build_kernel, unshared_parameters_and_step_fn
 from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
@@ -96,105 +96,67 @@ class UnsharedParametersTest(BlackJAXTest):
 
 
 # ---------------------------------------------------------------------------
-# build_kernel (integration test with a simple Gaussian target)
+# build_kernel
 # ---------------------------------------------------------------------------
 
 
 class BuildKernelTest(BlackJAXTest):
-    """Integration tests for build_kernel."""
+    """One step of build_kernel with a simple Gaussian target."""
 
-    def test_step_returns_smc_state_and_info(self):
-        """A single build_kernel step returns SMCState and SMCInfo."""
-        num_particles = 50
-
-        hmc_init = blackjax.hmc.init
-        hmc_step = blackjax.hmc.build_kernel()
-
+    def test_step_moves_and_reweights_particles_under_jit(self):
+        num_particles = 10
         hmc_parameters = {
             "step_size": jnp.ones((1,)) * 1e-2,
             "inverse_mass_matrix": jnp.eye(2)[None],  # shape (1, 2, 2)
-            "num_integration_steps": jnp.ones((1,), dtype=int) * 5,
-        }
-
-        smc_step = build_kernel(hmc_step, hmc_init, resampling.systematic)
-
-        init_key, step_key = jax.random.split(self.next_key())
-        init_particles = jax.random.normal(init_key, (num_particles, 2))
-        state = init(init_particles, {})
-
-        new_state, info = smc_step(
-            step_key,
-            state,
-            num_mcmc_steps=3,
-            mcmc_parameters=hmc_parameters,
-            logposterior_fn=std_normal_logdensity,
-            log_weights_fn=std_normal_logdensity,
-        )
-        self.assertIsInstance(new_state, SMCState)
-        self.assertEqual(new_state.particles.shape, (num_particles, 2))
-        self.assertEqual(new_state.weights.shape, (num_particles,))
-
-    def test_particles_change_after_step(self):
-        """Particles should generally change after an SMC step."""
-        num_particles = 30
-
-        hmc_init = blackjax.hmc.init
-        hmc_step = blackjax.hmc.build_kernel()
-
-        hmc_parameters = {
-            "step_size": jnp.ones((1,)) * 1e-2,
-            "inverse_mass_matrix": jnp.eye(2)[None],
-            "num_integration_steps": jnp.ones((1,), dtype=int) * 5,
-        }
-
-        smc_step = build_kernel(hmc_step, hmc_init, resampling.systematic)
-
-        init_key, step_key = jax.random.split(self.next_key())
-        init_particles = jax.random.normal(init_key, (num_particles, 2))
-        state = init(init_particles, {})
-
-        new_state, _ = smc_step(
-            step_key,
-            state,
-            num_mcmc_steps=3,
-            mcmc_parameters=hmc_parameters,
-            logposterior_fn=std_normal_logdensity,
-            log_weights_fn=std_normal_logdensity,
-        )
-        # At least some particles should have moved
-        assert not jnp.allclose(new_state.particles, init_particles)
-
-    def test_jit_compatible(self):
-        """build_kernel step is JIT-compilable."""
-        num_particles = 20
-
-        hmc_init = blackjax.hmc.init
-        hmc_step = blackjax.hmc.build_kernel()
-
-        hmc_parameters = {
-            "step_size": jnp.ones((1,)) * 1e-2,
-            "inverse_mass_matrix": jnp.eye(2)[None],
             "num_integration_steps": jnp.ones((1,), dtype=int) * 3,
         }
-
         smc_step = jax.jit(
-            build_kernel(hmc_step, hmc_init, resampling.systematic),
+            build_kernel(
+                blackjax.hmc.build_kernel(), blackjax.hmc.init, resampling.systematic
+            ),
             static_argnums=(2, 4, 5),
         )
+        init_particles = jax.random.normal(self.next_key(), (num_particles, 2))
 
-        init_key, step_key = jax.random.split(self.next_key())
-        init_particles = jax.random.normal(init_key, (num_particles, 2))
-        state = init(init_particles, {})
-
-        new_state, _ = smc_step(
-            step_key,
-            state,
-            3,  # num_mcmc_steps (static)
+        new_state, info = smc_step(
+            self.next_key(),
+            init(init_particles, {}),
+            1,  # num_mcmc_steps (static)
             hmc_parameters,
             std_normal_logdensity,  # static
             std_normal_logdensity,  # static
         )
+
+        self.assertIsInstance(new_state, SMCState)
         self.assertEqual(new_state.particles.shape, (num_particles, 2))
+        # Resampling alone reorders the particles, so compare with the ancestors.
+        moved = np.any(new_state.particles != init_particles[info.ancestors], axis=1)
+        self.assertTrue(moved.all(), f"particles not mutated: {np.flatnonzero(~moved)}")
+        log_weights = np.array([std_normal_logdensity(x) for x in new_state.particles])
+        np.testing.assert_allclose(
+            new_state.weights,
+            np.exp(log_weights) / np.exp(log_weights).sum(),
+            rtol=1e-5,
+            err_msg="weights are not those of the mutated particles",
+        )
+
+    def test_concrete_shared_parameters_inside_scan(self):
+        """An un-jitted step binds concrete HMC parameters, then scans the kernel:
+        its check of num_integration_steps must not need their traced value."""
+        unshared, hmc_step = unshared_parameters_and_step_fn(
+            {
+                "step_size": jnp.array([1e-2]),
+                "inverse_mass_matrix": jnp.eye(2)[None],
+                "num_integration_steps": jnp.array([3]),
+            },
+            blackjax.hmc.build_kernel(),
+        )
+        update_fn, _ = update_and_take_last(
+            blackjax.hmc.init, std_normal_logdensity, hmc_step, 1, 4
+        )
+        keys = jax.random.split(self.next_key(), 4)
+        positions, _ = jax.eval_shape(update_fn, keys, jnp.zeros((4, 2)), unshared)
+        self.assertEqual(positions.shape, (4, 2))
 
 
 if __name__ == "__main__":

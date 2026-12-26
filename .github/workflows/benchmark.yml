@@ -8,6 +8,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   benchmark:
     name: Run benchmarks
@@ -27,9 +31,12 @@ jobs:
         uses: actions/cache@v3
         with:
           path: ./benchmark-cache
-          key: benchmark
+          # A cache entry is never overwritten: each run saves its own and
+          # restores the newest one.
+          key: benchmark-${{ github.run_id }}
+          restore-keys: benchmark-
       - name: Run benchmarks
-        run: uv run pytest --benchmark-only --benchmark-json output.json
+        run: uv run pytest --benchmark-only --benchmark-json output.json tests/test_benchmarks.py
       - name: Write benchmark results
         uses: benchmark-action/github-action-benchmark@v1
         with:
