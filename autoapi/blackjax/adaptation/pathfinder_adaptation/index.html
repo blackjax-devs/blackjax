@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.adaptation.metric_recipes" href="../metric_recipes/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -708,8 +708,9 @@ covariance -&gt; vmap DA.</p></td>
 </ul>
 <p><strong>PSIS-weighted mixture covariance math</strong> (<code class="docutils literal notranslate"><span class="pre">imm_estimator=&quot;lbfgs_psis_mixture&quot;</span></code>):</p>
 <p>Multipathfinder produces a mixture of Laplace approximations
-<code class="docutils literal notranslate"><span class="pre">p(theta)</span> <span class="pre">approx</span> <span class="pre">sum_i</span> <span class="pre">w_i</span> <span class="pre">*</span> <span class="pre">N(mu_i,</span> <span class="pre">Sigma_i)</span></code> where <code class="docutils literal notranslate"><span class="pre">mu_i</span></code> is path <code class="docutils literal notranslate"><span class="pre">i</span></code>’s
-L-BFGS optimum position and <code class="docutils literal notranslate"><span class="pre">Sigma_i</span></code> is its L-BFGS inverse-Hessian estimate.
+<code class="docutils literal notranslate"><span class="pre">p(theta)</span> <span class="pre">approx</span> <span class="pre">sum_i</span> <span class="pre">w_i</span> <span class="pre">*</span> <span class="pre">N(mu_i,</span> <span class="pre">Sigma_i)</span></code> where <code class="docutils literal notranslate"><span class="pre">Sigma_i</span></code> is path <code class="docutils literal notranslate"><span class="pre">i</span></code>’s
+L-BFGS inverse-Hessian estimate and <code class="docutils literal notranslate"><span class="pre">mu_i</span></code> is one Newton step with it from the
+selected iterate.
 Weights <code class="docutils literal notranslate"><span class="pre">w_i</span></code> are aggregate (per-path sum) PSIS weights.</p>
 <p>By the law of total variance:</p>
 <div class="math notranslate nohighlight">

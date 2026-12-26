@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -837,7 +837,8 @@
 <span class="sd">    logdensity_fn</span>
 <span class="sd">        The log density probability density function from which we wish to sample.</span>
 <span class="sd">    num_chains</span>
-<span class="sd">        Total number of chains. Must be divisible by ``num_folds``.</span>
+<span class="sd">        Total number of chains. Must be divisible by ``num_folds``, with at</span>
+<span class="sd">        least 2 chains per fold.</span>
 <span class="sd">    num_folds</span>
 <span class="sd">        Number of folds K to split chains into. Default is 4 as in the paper.</span>
 <span class="sd">    step_size_multiplier</span>
@@ -961,7 +962,7 @@
         <span class="p">)</span>
     <span class="n">n_per_fold</span> <span class="o">=</span> <span class="n">num_chains</span> <span class="o">//</span> <span class="n">num_folds</span>
 
-    <span class="n">low_rank_k</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">low_rank_k</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="k">if</span> <span class="n">low_rank_rank</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">mcmc</span><span class="o">.</span><span class="n">ghmc</span><span class="p">,</span> <span class="s2">"_metric_from_momentum_inverse_scale"</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
@@ -1046,6 +1047,7 @@
         <span class="k">if</span> <span class="n">low_rank_rank</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">flat_all_pos</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">p</span><span class="p">:</span> <span class="n">ravel_pytree</span><span class="p">(</span><span class="n">p</span><span class="p">)[</span><span class="mi">0</span><span class="p">])(</span><span class="n">states</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
             <span class="n">d</span> <span class="o">=</span> <span class="n">flat_all_pos</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+            <span class="n">rank</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">low_rank_k</span><span class="p">,</span> <span class="n">d</span><span class="p">)</span>
             <span class="n">flat_folded_pos</span> <span class="o">=</span> <span class="n">flat_all_pos</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">num_folds</span><span class="p">,</span> <span class="n">n_per_fold</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span>
 
             <span class="n">updated_lrd_accum</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
@@ -1058,8 +1060,8 @@
             <span class="n">use_accumulated</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">logical_and</span><span class="p">(</span><span class="n">in_window</span><span class="p">,</span> <span class="n">enough_accumulated</span><span class="p">)</span>
             <span class="n">global_sigma</span><span class="p">,</span> <span class="n">global_U</span><span class="p">,</span> <span class="n">global_lam</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
                 <span class="n">use_accumulated</span><span class="p">,</span>
-                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_from_accumulated_covariance</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">low_rank_k</span><span class="p">),</span>
-                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_diagonal_fallback</span><span class="p">(</span><span class="n">flat_all_pos</span><span class="p">,</span> <span class="n">low_rank_k</span><span class="p">),</span>
+                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_from_accumulated_covariance</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">rank</span><span class="p">),</span>
+                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_diagonal_fallback</span><span class="p">(</span><span class="n">flat_all_pos</span><span class="p">,</span> <span class="n">rank</span><span class="p">),</span>
                 <span class="n">updated_lrd_accum</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="n">global_lam</span> <span class="o">=</span> <span class="n">_floor_lrd_eigenvalues</span><span class="p">(</span><span class="n">global_lam</span><span class="p">)</span>
@@ -1220,14 +1222,11 @@
             <span class="n">window_start</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">low_rank_window_fraction</span> <span class="o">*</span> <span class="n">num_steps</span><span class="p">)</span>
             <span class="n">flat_init_pos</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">p</span><span class="p">:</span> <span class="n">ravel_pytree</span><span class="p">(</span><span class="n">p</span><span class="p">)[</span><span class="mi">0</span><span class="p">])(</span><span class="n">init_states</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
             <span class="n">d</span> <span class="o">=</span> <span class="n">flat_init_pos</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
-            <span class="c1"># Clamp the rank to the flattened dimension as well: rank &gt; d makes the</span>
-            <span class="c1"># two jax.lax.cond branches disagree on output shapes. A rank-d metric</span>
-            <span class="c1"># equals the full dense metric, so this clamp is lossless.</span>
-            <span class="k">nonlocal</span> <span class="n">low_rank_k</span>
-            <span class="c1"># Guaranteed non-None: set to a concrete int above, in the same</span>
-            <span class="c1"># `low_rank_rank is not None` branch this is nested under.</span>
-            <span class="k">assert</span> <span class="n">low_rank_k</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="n">low_rank_k</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">low_rank_k</span><span class="p">,</span> <span class="n">d</span><span class="p">)</span>
+            <span class="c1"># Clamp the rank to the flattened dimension as well (`one_step` does the</span>
+            <span class="c1"># same): rank &gt; d makes the two jax.lax.cond branches disagree on output</span>
+            <span class="c1"># shapes. A rank-d metric equals the full dense metric, so this clamp is</span>
+            <span class="c1"># lossless. It is local: a later run may have another dimension.</span>
+            <span class="n">rank</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">low_rank_k</span><span class="p">,</span> <span class="n">d</span><span class="p">)</span>
             <span class="n">init_lrd_accum</span> <span class="o">=</span> <span class="n">MomentBlock</span><span class="p">(</span>
                 <span class="n">count</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(()),</span> <span class="n">mean</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">d</span><span class="p">,)),</span> <span class="n">m2</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">d</span><span class="p">,</span> <span class="n">d</span><span class="p">))</span>
             <span class="p">)</span>
@@ -1249,14 +1248,10 @@
             <span class="c1"># (effective n = num_chains * window_steps), falling back to the</span>
             <span class="c1"># diagonal-only estimate only if the window never accumulated</span>
             <span class="c1"># enough samples (e.g. num_steps too small). See</span>
-            <span class="c1"># `low_rank_window_fraction`'s docstring. `low_rank_k` (==</span>
-            <span class="c1"># min(low_rank_rank, num_chains - 1)) is reused unchanged.</span>
+            <span class="c1"># `low_rank_window_fraction`'s docstring.</span>
             <span class="n">flat_final_pos</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">p</span><span class="p">:</span> <span class="n">ravel_pytree</span><span class="p">(</span><span class="n">p</span><span class="p">)[</span><span class="mi">0</span><span class="p">])(</span>
                 <span class="n">last_states</span><span class="o">.</span><span class="n">position</span>
             <span class="p">)</span>
-            <span class="c1"># low_rank_k is set to a non-None int whenever low_rank_rank is</span>
-            <span class="c1"># not None (validated above); assert narrows it for mypy.</span>
-            <span class="k">assert</span> <span class="n">low_rank_k</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="c1"># last_lrd_accum mirrors init_lrd_accum, which is only ever a</span>
             <span class="c1"># MomentBlock (never None) in this same low_rank_rank is not</span>
             <span class="c1"># None branch.</span>
@@ -1265,8 +1260,8 @@
             <span class="n">use_accumulated_final</span> <span class="o">=</span> <span class="n">last_lrd_accum</span><span class="o">.</span><span class="n">count</span> <span class="o">&gt;=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">d_final</span>
             <span class="n">final_sigma</span><span class="p">,</span> <span class="n">final_U</span><span class="p">,</span> <span class="n">final_lam</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
                 <span class="n">use_accumulated_final</span><span class="p">,</span>
-                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_from_accumulated_covariance</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">low_rank_k</span><span class="p">),</span>
-                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_diagonal_fallback</span><span class="p">(</span><span class="n">flat_final_pos</span><span class="p">,</span> <span class="n">low_rank_k</span><span class="p">),</span>
+                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_from_accumulated_covariance</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">rank</span><span class="p">),</span>
+                <span class="k">lambda</span> <span class="n">a</span><span class="p">:</span> <span class="n">_lrd_diagonal_fallback</span><span class="p">(</span><span class="n">flat_final_pos</span><span class="p">,</span> <span class="n">rank</span><span class="p">),</span>
                 <span class="n">last_lrd_accum</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="n">final_lam</span> <span class="o">=</span> <span class="n">_floor_lrd_eigenvalues</span><span class="p">(</span><span class="n">final_lam</span><span class="p">)</span>
@@ -1312,11 +1307,16 @@
 <span class="sd">        A PyTree with equal batch shape as the first dimension of every leaf.</span>
 <span class="sd">        The PyTree for each batch is flattened into a one dimensional array and</span>
 <span class="sd">        these arrays are stacked vertically, giving a matrix with one row</span>
-<span class="sd">        for every batch.</span>
+<span class="sd">        for every batch. At least 2 rows are needed.</span>
 
 <span class="sd">    """</span>
     <span class="n">X</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="k">lambda</span> <span class="n">m</span><span class="p">:</span> <span class="n">jax</span><span class="o">.</span><span class="n">flatten_util</span><span class="o">.</span><span class="n">ravel_pytree</span><span class="p">(</span><span class="n">m</span><span class="p">)[</span><span class="mi">0</span><span class="p">])(</span><span class="n">matrix</span><span class="p">)</span>
     <span class="n">n</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">X</span><span class="o">.</span><span class="n">shape</span>
+    <span class="k">if</span> <span class="n">n</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"The largest eigenvalue cannot be estimated from a single row. In MEADS "</span>
+            <span class="s2">"the rows are the chains of a fold: use at least 2 chains per fold."</span>
+        <span class="p">)</span>
     <span class="n">S</span> <span class="o">=</span> <span class="n">X</span> <span class="o">@</span> <span class="n">X</span><span class="o">.</span><span class="n">T</span>
     <span class="n">diag_S</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">diag</span><span class="p">(</span><span class="n">S</span><span class="p">)</span>
     <span class="n">lamda</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">diag_S</span><span class="p">)</span> <span class="o">/</span> <span class="n">n</span>

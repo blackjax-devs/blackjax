@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.adaptation.metric_buffers" href="../metric_buffers/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -823,8 +823,8 @@ sum of squared deviations matrix (MEADS / MCLMC-LRD Scheme-B estimator).</p>
 <code class="docutils literal notranslate"><span class="pre">C</span> <span class="pre">=</span> <span class="pre">M_2</span> <span class="pre">/</span> <span class="pre">(n</span> <span class="pre">-</span> <span class="pre">1)</span></code>.  The correlation matrix is then
 <code class="docutils literal notranslate"><span class="pre">R</span> <span class="pre">=</span> <span class="pre">D^{-1/2}</span> <span class="pre">C</span> <span class="pre">D^{-1/2}</span></code> where <code class="docutils literal notranslate"><span class="pre">D</span> <span class="pre">=</span> <span class="pre">diag(C)</span></code>, and <code class="docutils literal notranslate"><span class="pre">eigh</span></code> of <code class="docutils literal notranslate"><span class="pre">R</span></code>
 gives the eigenbasis.</p>
-<p><strong>Tail handling:</strong> raw (no cutoff masking, no zero-padding) — matching the
-MEADS implementation.  The G-layer (<code class="docutils literal notranslate"><span class="pre">meads_adaptation</span></code>’s
+<p><strong>Tail handling:</strong> raw (no cutoff masking) — matching the MEADS
+implementation.  The G-layer (<code class="docutils literal notranslate"><span class="pre">meads_adaptation</span></code>’s
 <code class="docutils literal notranslate"><span class="pre">low_rank_window_fraction</span></code> / 2·d gate) ensures the estimate is only used
 when the accumulated support suffices.</p>
 <p><strong>G-layer note:</strong> the fraction-window gate (only accumulate draws in the
@@ -840,8 +840,8 @@ reflects enough effective support before calling.</p>
 <code class="docutils literal notranslate"><span class="pre">/</span> <span class="pre">max(count</span> <span class="pre">-</span> <span class="pre">1,</span> <span class="pre">1)</span></code> internally).</p></li>
 <li><p><strong>count</strong> – Total number of samples accumulated into <code class="docutils literal notranslate"><span class="pre">m2</span></code>.  May be a traced
 JAX integer (safe inside <code class="docutils literal notranslate"><span class="pre">jax.lax.scan</span></code>).</p></li>
-<li><p><strong>max_rank</strong> – Number of eigenpairs to return.  Must be a static Python integer and
-satisfy <code class="docutils literal notranslate"><span class="pre">max_rank</span> <span class="pre">≤</span> <span class="pre">d</span></code>.</p></li>
+<li><p><strong>max_rank</strong> – Number of eigenpairs to return.  Must be a static Python integer.
+Above <code class="docutils literal notranslate"><span class="pre">d</span></code> the extra pairs have no effect (<code class="docutils literal notranslate"><span class="pre">U</span> <span class="pre">=</span> <span class="pre">0</span></code>, <code class="docutils literal notranslate"><span class="pre">lam</span> <span class="pre">=</span> <span class="pre">1</span></code>).</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>

@@ -81,9 +81,8 @@ Module Contents
    performed (equivalently) as slice sampling; the standard HMC's implementation can
    be re-used to perform Generalized HMC sampling.
 
-   :param noise_fn: A function that takes as input the slice variable and outputs a random
-                    variable used as a noise correction of the persistent slice update.
-                    The parameter defaults to a random variable with a single atom at 0.
+   :param noise_fn: A function that takes a PRNG key and returns a random value, added to
+                    the persistent slice variable at each step. By default it is always 0.
    :param divergence_threshold: Value of the difference in energy above which we consider that the
                                 transition is divergent.
 
@@ -117,8 +116,10 @@ Module Contents
 
    .. code::
 
-       ghmc_kernel = blackjax.ghmc(logdensity_fn, step_size, alpha, delta)
-       state = ghmc_kernel.init(rng_key, position)
+       ghmc_kernel = blackjax.ghmc(
+           logdensity_fn, step_size, momentum_inverse_scale, alpha, delta
+       )
+       state = ghmc_kernel.init(position, rng_key)
        new_state, info = ghmc_kernel.step(rng_key, state)
 
    We can JIT-compile the step function for better performance
@@ -129,9 +130,7 @@ Module Contents
        new_state, info = step(rng_key, state)
 
    :param logdensity_fn: The log-density function we wish to draw samples from.
-   :param step_size: A PyTree of the same structure as the target PyTree (position) with the
-                     values used for as a step size for each dimension of the target space in
-                     the velocity verlet integrator.
+   :param step_size: The value to use for the step size in the velocity verlet integrator.
    :param momentum_inverse_scale: Legacy usage: a Pytree with the same structure as the targeted
                                   position variable (or a scalar/1-D array) specifying the per
                                   dimension inverse *scale* applied to the persistent momentum
@@ -148,9 +147,8 @@ Module Contents
    :param divergence_threshold: The absolute value of the difference in energy between two states above
                                 which we say that the transition is divergent. The default value is
                                 commonly found in other libraries, and yet is arbitrary.
-   :param noise_fn: A function that takes as input the slice variable and outputs a random
-                    variable used as a noise correction of the persistent slice update.
-                    The parameter defaults to a random variable with a single atom at 0.
+   :param noise_fn: A function that takes a PRNG key and returns a random value, added to
+                    the persistent slice variable at each step. By default it is always 0.
 
    :rtype: A ``SamplingAlgorithm``.
 

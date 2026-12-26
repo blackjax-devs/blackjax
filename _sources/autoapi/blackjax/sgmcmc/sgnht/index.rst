@@ -84,7 +84,7 @@ Module Contents
    .. code::
 
        sgnht = blackjax.sgnht(grad_estimator)
-       state = sgnht.init(rng_key, position)
+       state = sgnht.init(position, rng_key)
 
    Assuming we have an iterator `batches` that yields batches of data we can
    perform one step:

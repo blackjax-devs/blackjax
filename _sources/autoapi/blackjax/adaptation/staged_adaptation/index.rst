@@ -158,7 +158,7 @@ Module Contents
    :param metric: The mass-matrix adaptation specification.  Accepts:
 
                   - ``"auto"`` — the meta-adaptation controller
-                    (:mod:`~blackjax.adaptation.meta_adaptation`). Automatically selects
+                    (:mod:`~blackjax.adaptation.meta`). Automatically selects
                     the diagonal vs low-rank path and the growing-window schedule.
                     Requires ``max_grad_budget`` to be set.  The emitted metric is always
                     a :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix` (with
@@ -174,9 +174,12 @@ Module Contents
                        for production efficiency claims.  A multi-chain escalation
                        trigger (planned for v2) is expected to make the decision robust.
                   - **str** — a registry name (``"welford_diag"`` (default),
-                    ``"welford_dense"``, ``"fisher_diag"``); looked up via
+                    ``"welford_dense"``, ``"fisher_diag"``, ``"fisher_low_rank"``,
+                    ``"sample_cov_low_rank"``); looked up via
                     :func:`~blackjax.adaptation.metric_recipes.lookup_recipe` and built
                     with ``imm_shrinkage_to_previous`` and ``initial_inverse_mass_matrix``.
+                    The buffer of a low-rank recipe is sized by
+                    :func:`~blackjax.adaptation.metric_recipes.window_buffer_size`.
                   - :class:`~blackjax.adaptation.metric_recipes.MetricRecipe` — built
                     with ``imm_shrinkage_to_previous`` and ``initial_inverse_mass_matrix``.
                   - :class:`~blackjax.adaptation.metric_recipes.MetricCore` — used
@@ -185,15 +188,18 @@ Module Contents
    :param max_grad_budget: Maximum total gradient budget (leapfrog evaluations).  Required when
                            ``metric="auto"``; ignored otherwise.  The meta-adaptation controller
                            converts this to a warmup step count via a conservative divisor (see
-                           :mod:`~blackjax.adaptation.meta_adaptation`).  Passed as-is; use
-                           :func:`~blackjax.adaptation.meta_adaptation.extract_meta_verdict` after
+                           :mod:`~blackjax.adaptation.meta`).  Passed as-is; use
+                           :func:`~blackjax.adaptation.meta.extract_meta_verdict` after
                            ``warmup.run()`` to get the structured routing verdict and true gradient
                            counts.
    :param imm_shrinkage_to_previous: Pseudo-count controlling shrinkage of the per-window IMM toward the
                                      previous window's IMM (Bayesian persistence).  Default ``0.0``
-                                     reproduces Stan's per-window-reset behavior exactly.  Ignored when
-                                     ``metric`` is a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
-   :param initial_inverse_mass_matrix: Optional seed array for the initial inverse mass matrix.  Ignored when
+                                     reproduces Stan's per-window-reset behavior exactly.  Only the Welford
+                                     recipes support another value; the others and ``"auto"`` raise.  Ignored
+                                     when ``metric`` is a
+                                     :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
+   :param initial_inverse_mass_matrix: Optional seed array for the initial inverse mass matrix, for the diagonal
+                                       and dense recipes; the low-rank ones and ``"auto"`` raise.  Ignored when
                                        ``metric`` is a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
    :param initial_step_size: Step size used to seed the dual-averaging adaptation.
    :param target_acceptance_rate: Target Metropolis acceptance rate for step-size adaptation.  Default
@@ -224,7 +230,8 @@ Module Contents
                        ``None`` (default) to use the path-appropriate default.
                        When ``None`` and ``metric="auto"``, the default is
                        :func:`~blackjax.adaptation.low_rank_adaptation.build_growing_window_schedule`
-                       (nutpie's proportional-to-tune, 1.5×-growing-window schedule).
+                       (nutpie's proportional-to-tune, 1.5×-growing-window schedule); with
+                       ``n_chains > 1`` its windows are sized on the draws of all chains.
                        When ``None`` and any other ``metric``, the default is
                        :func:`build_schedule` (Stan's fixed-absolute, 2×-doubling schedule).
                        An explicit callable is always honored regardless of ``metric``.

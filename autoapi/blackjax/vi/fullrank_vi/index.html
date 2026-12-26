@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.vi" href="../index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -577,7 +577,8 @@ by lower triangular elements in row-major order.</p>
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">FRVIInfo</span></span><a class="reference internal" href="../../../../_modules/blackjax/vi/fullrank_vi.html#FRVIInfo"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.vi.fullrank_vi.FRVIInfo" title="Link to this definition">#</a></dt>
 <dd><p>Extra information of the full-rank VI algorithm.</p>
 <dl class="simple">
-<dt>elbo:</dt><dd><p>ELBO of approximation wrt target distribution.</p>
+<dt>elbo:</dt><dd><p>Estimate of the ELBO of the approximation wrt the target distribution, or of
+the Renyi bound with that objective. It is the value being maximized.</p>
 </dd>
 </dl>
 <dl class="py attribute">

@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -1051,8 +1051,8 @@
 <span class="sd">    ``R = D^{-1/2} C D^{-1/2}`` where ``D = diag(C)``, and ``eigh`` of ``R``</span>
 <span class="sd">    gives the eigenbasis.</span>
 
-<span class="sd">    **Tail handling:** raw (no cutoff masking, no zero-padding) — matching the</span>
-<span class="sd">    MEADS implementation.  The G-layer (``meads_adaptation``'s</span>
+<span class="sd">    **Tail handling:** raw (no cutoff masking) — matching the MEADS</span>
+<span class="sd">    implementation.  The G-layer (``meads_adaptation``'s</span>
 <span class="sd">    ``low_rank_window_fraction`` / 2·d gate) ensures the estimate is only used</span>
 <span class="sd">    when the accumulated support suffices.</span>
 
@@ -1072,8 +1072,8 @@
 <span class="sd">        Total number of samples accumulated into ``m2``.  May be a traced</span>
 <span class="sd">        JAX integer (safe inside ``jax.lax.scan``).</span>
 <span class="sd">    max_rank</span>
-<span class="sd">        Number of eigenpairs to return.  Must be a static Python integer and</span>
-<span class="sd">        satisfy ``max_rank ≤ d``.</span>
+<span class="sd">        Number of eigenpairs to return.  Must be a static Python integer.</span>
+<span class="sd">        Above ``d`` the extra pairs have no effect (``U = 0``, ``lam = 1``).</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -1097,6 +1097,10 @@
     <span class="n">U</span><span class="p">,</span> <span class="n">lam</span> <span class="o">=</span> <span class="n">select_top_eigenvalues_by_informativeness</span><span class="p">(</span>
         <span class="n">lam_all</span><span class="p">,</span> <span class="n">V</span><span class="p">,</span> <span class="n">max_rank</span><span class="p">,</span> <span class="n">tail_handling</span><span class="o">=</span><span class="s2">"raw"</span>
     <span class="p">)</span>
+    <span class="c1"># There are only d pairs: fill up to the promised shape.</span>
+    <span class="n">pad</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">max_rank</span> <span class="o">-</span> <span class="n">lam</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="mi">0</span><span class="p">)</span>
+    <span class="n">U</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">U</span><span class="p">,</span> <span class="p">((</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">pad</span><span class="p">)))</span>
+    <span class="n">lam</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">lam</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">pad</span><span class="p">),</span> <span class="n">constant_values</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">LowRankInverseMassMatrix</span><span class="p">(</span><span class="n">sigma</span><span class="o">=</span><span class="n">sigma</span><span class="p">,</span> <span class="n">U</span><span class="o">=</span><span class="n">U</span><span class="p">,</span> <span class="n">lam</span><span class="o">=</span><span class="n">lam</span><span class="p">)</span></div>
 
@@ -1105,7 +1109,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_compute_low_rank_metric</span><span class="p">(</span>
     <span class="n">draws_buffer</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
     <span class="n">grads_buffer</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
-    <span class="n">n</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">n</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">Array</span><span class="p">,</span>
     <span class="n">max_rank</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="n">gamma</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">cutoff</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
@@ -1123,7 +1127,8 @@
 <span class="sd">    grads_buffer</span>
 <span class="sd">        Shape ``(B, d)``.  Log-density gradients corresponding to each draw.</span>
 <span class="sd">    n</span>
-<span class="sd">        Number of valid samples in the buffer (may be a traced integer).</span>
+<span class="sd">        Number of samples written to the buffer (may be a traced integer).  A</span>
+<span class="sd">        count above ``B`` means the buffer wrapped: all ``B`` rows are valid.</span>
 <span class="sd">    max_rank</span>
 <span class="sd">        Maximum number of eigenvectors to retain.</span>
 <span class="sd">    gamma</span>
@@ -1193,6 +1198,7 @@
     <span class="n">B</span><span class="p">,</span> <span class="n">d</span> <span class="o">=</span> <span class="n">draws_buffer</span><span class="o">.</span><span class="n">shape</span>
 
     <span class="c1"># Mask valid rows</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">minimum</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">B</span><span class="p">)</span>
     <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">B</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">n</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>  <span class="c1"># (B,)</span>
     <span class="n">n_safe</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>  <span class="c1"># avoid div-by-zero</span>
 

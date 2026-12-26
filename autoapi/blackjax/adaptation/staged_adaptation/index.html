@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.adaptation.pathfinder_adaptation" href="../pathfinder_adaptation/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -657,7 +657,7 @@ to pass an integrator.</p></li>
 <li><p><strong>metric</strong> – <p>The mass-matrix adaptation specification.  Accepts:</p>
 <ul>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> — the meta-adaptation controller
-(<a class="reference internal" href="../meta_adaptation/index.html#module-blackjax.adaptation.meta_adaptation" title="blackjax.adaptation.meta_adaptation"><code class="xref py py-mod docutils literal notranslate"><span class="pre">meta_adaptation</span></code></a>). Automatically selects
+(<a class="reference internal" href="../meta/index.html#module-blackjax.adaptation.meta" title="blackjax.adaptation.meta"><code class="xref py py-mod docutils literal notranslate"><span class="pre">meta</span></code></a>). Automatically selects
 the diagonal vs low-rank path and the growing-window schedule.
 Requires <code class="docutils literal notranslate"><span class="pre">max_grad_budget</span></code> to be set.  The emitted metric is always
 a <a class="reference internal" href="../../mcmc/metrics/index.html#blackjax.mcmc.metrics.LowRankInverseMassMatrix" title="blackjax.mcmc.metrics.LowRankInverseMassMatrix"><code class="xref py py-class docutils literal notranslate"><span class="pre">LowRankInverseMassMatrix</span></code></a> (with
@@ -675,9 +675,12 @@ trigger (planned for v2) is expected to make the decision robust.</p>
 </div>
 </li>
 <li><p><strong>str</strong> — a registry name (<code class="docutils literal notranslate"><span class="pre">&quot;welford_diag&quot;</span></code> (default),
-<code class="docutils literal notranslate"><span class="pre">&quot;welford_dense&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;fisher_diag&quot;</span></code>); looked up via
+<code class="docutils literal notranslate"><span class="pre">&quot;welford_dense&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;fisher_diag&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;fisher_low_rank&quot;</span></code>,
+<code class="docutils literal notranslate"><span class="pre">&quot;sample_cov_low_rank&quot;</span></code>); looked up via
 <a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.lookup_recipe" title="blackjax.adaptation.metric_recipes.lookup_recipe"><code class="xref py py-func docutils literal notranslate"><span class="pre">lookup_recipe()</span></code></a> and built
-with <code class="docutils literal notranslate"><span class="pre">imm_shrinkage_to_previous</span></code> and <code class="docutils literal notranslate"><span class="pre">initial_inverse_mass_matrix</span></code>.</p></li>
+with <code class="docutils literal notranslate"><span class="pre">imm_shrinkage_to_previous</span></code> and <code class="docutils literal notranslate"><span class="pre">initial_inverse_mass_matrix</span></code>.
+The buffer of a low-rank recipe is sized by
+<a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.window_buffer_size" title="blackjax.adaptation.metric_recipes.window_buffer_size"><code class="xref py py-func docutils literal notranslate"><span class="pre">window_buffer_size()</span></code></a>.</p></li>
 <li><p><a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.MetricRecipe" title="blackjax.adaptation.metric_recipes.MetricRecipe"><code class="xref py py-class docutils literal notranslate"><span class="pre">MetricRecipe</span></code></a> — built
 with <code class="docutils literal notranslate"><span class="pre">imm_shrinkage_to_previous</span></code> and <code class="docutils literal notranslate"><span class="pre">initial_inverse_mass_matrix</span></code>.</p></li>
 <li><p><a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.MetricCore" title="blackjax.adaptation.metric_recipes.MetricCore"><code class="xref py py-class docutils literal notranslate"><span class="pre">MetricCore</span></code></a> — used
@@ -688,15 +691,18 @@ directly as-is; <code class="docutils literal notranslate"><span class="pre">imm
 <li><p><strong>max_grad_budget</strong> – Maximum total gradient budget (leapfrog evaluations).  Required when
 <code class="docutils literal notranslate"><span class="pre">metric=&quot;auto&quot;</span></code>; ignored otherwise.  The meta-adaptation controller
 converts this to a warmup step count via a conservative divisor (see
-<a class="reference internal" href="../meta_adaptation/index.html#module-blackjax.adaptation.meta_adaptation" title="blackjax.adaptation.meta_adaptation"><code class="xref py py-mod docutils literal notranslate"><span class="pre">meta_adaptation</span></code></a>).  Passed as-is; use
+<a class="reference internal" href="../meta/index.html#module-blackjax.adaptation.meta" title="blackjax.adaptation.meta"><code class="xref py py-mod docutils literal notranslate"><span class="pre">meta</span></code></a>).  Passed as-is; use
 <code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code> after
 <code class="docutils literal notranslate"><span class="pre">warmup.run()</span></code> to get the structured routing verdict and true gradient
 counts.</p></li>
 <li><p><strong>imm_shrinkage_to_previous</strong> – Pseudo-count controlling shrinkage of the per-window IMM toward the
 previous window’s IMM (Bayesian persistence).  Default <code class="docutils literal notranslate"><span class="pre">0.0</span></code>
-reproduces Stan’s per-window-reset behavior exactly.  Ignored when
-<code class="docutils literal notranslate"><span class="pre">metric</span></code> is a <a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.MetricCore" title="blackjax.adaptation.metric_recipes.MetricCore"><code class="xref py py-class docutils literal notranslate"><span class="pre">MetricCore</span></code></a>.</p></li>
-<li><p><strong>initial_inverse_mass_matrix</strong> – Optional seed array for the initial inverse mass matrix.  Ignored when
+reproduces Stan’s per-window-reset behavior exactly.  Only the Welford
+recipes support another value; the others and <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> raise.  Ignored
+when <code class="docutils literal notranslate"><span class="pre">metric</span></code> is a
+<a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.MetricCore" title="blackjax.adaptation.metric_recipes.MetricCore"><code class="xref py py-class docutils literal notranslate"><span class="pre">MetricCore</span></code></a>.</p></li>
+<li><p><strong>initial_inverse_mass_matrix</strong> – Optional seed array for the initial inverse mass matrix, for the diagonal
+and dense recipes; the low-rank ones and <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> raise.  Ignored when
 <code class="docutils literal notranslate"><span class="pre">metric</span></code> is a <a class="reference internal" href="../metric_recipes/index.html#blackjax.adaptation.metric_recipes.MetricCore" title="blackjax.adaptation.metric_recipes.MetricCore"><code class="xref py py-class docutils literal notranslate"><span class="pre">MetricCore</span></code></a>.</p></li>
 <li><p><strong>initial_step_size</strong> – Step size used to seed the dual-averaging adaptation.</p></li>
 <li><p><strong>target_acceptance_rate</strong> – Target Metropolis acceptance rate for step-size adaptation.  Default
@@ -727,7 +733,8 @@ used if <code class="docutils literal notranslate"><span class="pre">build_kerne
 <code class="docutils literal notranslate"><span class="pre">None</span></code> (default) to use the path-appropriate default.
 When <code class="docutils literal notranslate"><span class="pre">None</span></code> and <code class="docutils literal notranslate"><span class="pre">metric=&quot;auto&quot;</span></code>, the default is
 <a class="reference internal" href="../low_rank_adaptation/index.html#blackjax.adaptation.low_rank_adaptation.build_growing_window_schedule" title="blackjax.adaptation.low_rank_adaptation.build_growing_window_schedule"><code class="xref py py-func docutils literal notranslate"><span class="pre">build_growing_window_schedule()</span></code></a>
-(nutpie’s proportional-to-tune, 1.5×-growing-window schedule).
+(nutpie’s proportional-to-tune, 1.5×-growing-window schedule); with
+<code class="docutils literal notranslate"><span class="pre">n_chains</span> <span class="pre">&gt;</span> <span class="pre">1</span></code> its windows are sized on the draws of all chains.
 When <code class="docutils literal notranslate"><span class="pre">None</span></code> and any other <code class="docutils literal notranslate"><span class="pre">metric</span></code>, the default is
 <a class="reference internal" href="#blackjax.adaptation.staged_adaptation.build_schedule" title="blackjax.adaptation.staged_adaptation.build_schedule"><code class="xref py py-func docutils literal notranslate"><span class="pre">build_schedule()</span></code></a> (Stan’s fixed-absolute, 2×-doubling schedule).
 An explicit callable is always honored regardless of <code class="docutils literal notranslate"><span class="pre">metric</span></code>.</p></li>

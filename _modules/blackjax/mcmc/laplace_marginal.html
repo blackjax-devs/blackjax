@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -972,7 +972,7 @@
         <span class="c1"># Cholesky: H = L L^T.  Sample x = theta_star + L^{-T} z, z ~ N(0, I).</span>
         <span class="c1"># This is equivalent to x ~ N(theta_star, H^{-1}).</span>
         <span class="n">L</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">cholesky</span><span class="p">(</span><span class="n">neg_hess</span><span class="p">)</span>
-        <span class="n">z</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="p">(</span><span class="n">d</span><span class="p">,))</span>
+        <span class="n">z</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="p">(</span><span class="n">d</span><span class="p">,),</span> <span class="n">theta_flat_star</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="c1"># Solve L^T x_flat = z  =&gt;  x_flat = (L^T)^{-1} z</span>
         <span class="n">x_flat</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">triangular_solve</span><span class="p">(</span>
             <span class="n">L</span><span class="p">,</span> <span class="n">z</span><span class="p">,</span> <span class="n">left_side</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">lower</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">transpose_a</span><span class="o">=</span><span class="kc">True</span>

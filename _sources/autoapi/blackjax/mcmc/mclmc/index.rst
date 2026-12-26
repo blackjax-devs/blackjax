@@ -42,6 +42,9 @@ Module Contents
        The difference in kinetic energy between the current and previous step.
    energy_change
        The difference in energy between the current and previous step.
+   nonans
+       False if the step diverged, i.e. gave a value that is not finite. The chain
+       then stays where it was, with a new momentum.
 
 
    .. py:attribute:: logdensity
@@ -100,12 +103,12 @@ Module Contents
 
    .. code::
 
-       mclmc = blackjax.mcmc.mclmc.mclmc(
+       mclmc = blackjax.mclmc(
            logdensity_fn=logdensity_fn,
            L=L,
            step_size=step_size
        )
-       state = mclmc.init(position)
+       state = mclmc.init(position, rng_key)
        new_state, info = mclmc.step(rng_key, state)
 
    Kernels are not jit-compiled by default so you will need to do it manually:

@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -497,24 +497,26 @@
 <span class="sd">  (situational; requires position *and* gradient samples; see registry</span>
 <span class="sd">  provenance note for operational guidance).</span>
 <span class="sd">- ``"fisher_low_rank"`` — Fisher-divergence-minimising LOW-RANK estimator;</span>
-<span class="sd">  requires position *and* gradient samples; needs a ``buffer_size``</span>
-<span class="sd">  argument in ``build_core()``.  Algorithm 1 of</span>
+<span class="sd">  requires position *and* gradient samples.  Algorithm 1 of</span>
 <span class="sd">  :cite:p:`seyboldt2026preconditioning` / nutpie's mass-matrix estimator.</span>
 <span class="sd">- ``"sample_cov_low_rank"`` — Sample-covariance low-rank estimator (MEADS</span>
-<span class="sd">  / Scheme-B form); draws only, no gradients, no regularisation.  Needs a</span>
-<span class="sd">  ``buffer_size`` argument in ``build_core()``.</span>
+<span class="sd">  / Scheme-B form); draws only, no gradients, no regularisation.</span>
+
+<span class="sd">The two low-rank recipes keep raw draws in a buffer.  As a ``metric=`` argument</span>
+<span class="sd">its size follows from the length of the warmup (:func:`window_buffer_size`);</span>
+<span class="sd">``build_core()`` needs it as ``buffer_size``.</span>
 
 <span class="sd">Usage::</span>
 
 <span class="sd">    # String sugar (registry lookup):</span>
 <span class="sd">    wu = staged_adaptation(nuts, logdensity_fn, metric="welford_diag")</span>
 
-<span class="sd">    # Low-rank: pre-build the core with buffer_size, then pass to engine:</span>
+<span class="sd">    # Low-rank with other settings: pre-build the core, then pass to engine:</span>
 <span class="sd">    from blackjax.adaptation.metric_recipes import REGISTRY, _build_fisher_low_rank_core</span>
 <span class="sd">    core = _build_fisher_low_rank_core(buffer_size=256, max_rank=10, gamma=1e-5, cutoff=2.0)</span>
 <span class="sd">    wu = staged_adaptation(nuts, logdensity_fn, metric=core, schedule_fn=my_schedule_fn)</span>
 
-<span class="sd">    # Via the recipe (also needs buffer_size):</span>
+<span class="sd">    # Via the recipe (build_core also needs buffer_size):</span>
 <span class="sd">    recipe = REGISTRY["fisher_low_rank"]</span>
 <span class="sd">    core = recipe.build_core(buffer_size=256)</span>
 <span class="sd">    wu = staged_adaptation(nuts, logdensity_fn, metric=core)</span>
@@ -583,6 +585,7 @@
     <span class="s2">"REGISTRY"</span><span class="p">,</span>
     <span class="s2">"lookup_recipe"</span><span class="p">,</span>
     <span class="s2">"seed_low_rank_sigma_from_grad"</span><span class="p">,</span>
+    <span class="s2">"window_buffer_size"</span><span class="p">,</span>
 <span class="p">]</span>
 
 
@@ -698,6 +701,9 @@
 <span class="sd">    recompute_counter</span>
 <span class="sd">        Steps since the last metric recompute (for accumulating periodic</span>
 <span class="sd">        recompute only).  Always 0 under the default ``"reset"`` policy.</span>
+<span class="sd">    has_estimate</span>
+<span class="sd">        Whether ``inverse_mass_matrix`` and ``mu_star`` have been estimated from</span>
+<span class="sd">        draws.  Their values cannot tell: an estimate may equal the initial value.</span>
 <span class="sd">    """</span>
 
 <div class="viewcode-block" id="LowRankMetricCoreState.inverse_mass_matrix">
@@ -718,15 +724,19 @@
 
 <div class="viewcode-block" id="LowRankMetricCoreState.buffer_idx">
 <a class="viewcode-back" href="../../../autoapi/blackjax/adaptation/metric_recipes/index.html#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.buffer_idx">[docs]</a>
-    <span class="n">buffer_idx</span><span class="p">:</span> <span class="nb">int</span></div>
+    <span class="n">buffer_idx</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">Array</span></div>
 
 <div class="viewcode-block" id="LowRankMetricCoreState.background_split">
 <a class="viewcode-back" href="../../../autoapi/blackjax/adaptation/metric_recipes/index.html#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.background_split">[docs]</a>
-    <span class="n">background_split</span><span class="p">:</span> <span class="nb">int</span></div>
+    <span class="n">background_split</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="n">Array</span></div>
 
 <div class="viewcode-block" id="LowRankMetricCoreState.recompute_counter">
 <a class="viewcode-back" href="../../../autoapi/blackjax/adaptation/metric_recipes/index.html#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.recompute_counter">[docs]</a>
     <span class="n">recompute_counter</span><span class="p">:</span> <span class="nb">int</span></div>
+
+<div class="viewcode-block" id="LowRankMetricCoreState.has_estimate">
+<a class="viewcode-back" href="../../../autoapi/blackjax/adaptation/metric_recipes/index.html#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.has_estimate">[docs]</a>
+    <span class="n">has_estimate</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="n">Array</span> <span class="o">=</span> <span class="kc">False</span></div>
 </div>
 
 
@@ -798,14 +808,24 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 
 
+<div class="viewcode-block" id="window_buffer_size">
+<a class="viewcode-back" href="../../../autoapi/blackjax/adaptation/metric_recipes/index.html#blackjax.adaptation.metric_recipes.window_buffer_size">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">window_buffer_size</span><span class="p">(</span><span class="n">num_steps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Number of draws to keep for a warmup that empties its buffer every window.</span>
+
+<span class="sd">    This is the size of a typical large window rather than ``num_steps``, which</span>
+<span class="sd">    would allocate ``O(num_steps * d)`` memory. The cores keep the most recent</span>
+<span class="sd">    draws of a longer window.</span>
+<span class="sd">    """</span>
+    <span class="k">return</span> <span class="nb">min</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="n">num_steps</span> <span class="o">//</span> <span class="mi">5</span><span class="p">,</span> <span class="mi">128</span><span class="p">),</span> <span class="nb">max</span><span class="p">(</span><span class="n">num_steps</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span></div>
+
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_shift_buffer_left</span><span class="p">(</span><span class="n">buf</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span> <span class="n">shift</span><span class="p">:</span> <span class="n">Numeric</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Drop the first ``shift`` rows of ``buf``, shifting the remainder forward.</span>
 
 <span class="sd">    Implements nutpie's partial-forget buffer pop under JAX's static-shape</span>
-<span class="sd">    constraint.  Canonical source: ``blackjax.adaptation.low_rank_adaptation``</span>
-<span class="sd">    ``._shift_buffer_left`` (same logic, defined here to avoid a circular</span>
-<span class="sd">    import since ``low_rank_adaptation`` is downstream of ``metric_recipes``</span>
-<span class="sd">    in the import chain).</span>
+<span class="sd">    constraint.</span>
 
 <span class="sd">    Used by the accumulating buffer policy's ``final()`` (``slow_switch``</span>
 <span class="sd">    logic).  Not used by the default ``"reset"`` policy.</span>
@@ -959,19 +979,16 @@
 <span class="sd">            persistence).  Forwarded to</span>
 <span class="sd">            :func:`~blackjax.adaptation.mass_matrix.mass_matrix_adaptation`.</span>
 <span class="sd">            Not supported for ``"fisher_diag"`` or the low-rank recipes</span>
-<span class="sd">            (``ValueError`` there per ``mass_matrix_adaptation``'s validation).</span>
+<span class="sd">            (``ValueError``).</span>
 <span class="sd">        initial_inverse_mass_matrix</span>
 <span class="sd">            Optional seed array for the initial inverse mass matrix.  ``None``</span>
 <span class="sd">            (default) uses the standard identity initialisation (``ones(d)``</span>
-<span class="sd">            for diagonal, ``identity(d)`` for dense).  Ignored for the</span>
-<span class="sd">            low-rank estimators (``"fisher_low_rank"``, ``"sample_cov_low_rank"``).</span>
+<span class="sd">            for diagonal, ``identity(d)`` for dense).  Not supported for the</span>
+<span class="sd">            low-rank recipes (``ValueError``).</span>
 <span class="sd">        buffer_size</span>
 <span class="sd">            Required for low-rank recipes (``"fisher_low_rank"`` and</span>
 <span class="sd">            ``"sample_cov_low_rank"``).  Size of the circular draw/gradient</span>
-<span class="sd">            buffer (number of rows).  Use the schedule-derived heuristic in</span>
-<span class="sd">            :func:`~blackjax.adaptation.low_rank_adaptation.window_adaptation_low_rank`</span>
-<span class="sd">            or compute it yourself:</span>
-<span class="sd">            ``min(2 * max(num_steps // 5, 128), max(num_steps, 1))`` for the</span>
+<span class="sd">            buffer (number of rows).  Use :func:`window_buffer_size` for the</span>
 <span class="sd">            reset policy; :func:`~blackjax.adaptation.low_rank_adaptation</span>
 <span class="sd">            ._accumulating_buffer_capacity` for the accumulating policy.</span>
 <span class="sd">            Ignored for diag/dense recipes.</span>
@@ -984,9 +1001,18 @@
 <span class="sd">        Raises</span>
 <span class="sd">        ------</span>
 <span class="sd">        ValueError</span>
-<span class="sd">            If the estimator tag is not supported, or if ``buffer_size`` is</span>
-<span class="sd">            ``None`` for a low-rank estimator.</span>
+<span class="sd">            If the estimator tag is not supported, if ``buffer_size`` is</span>
+<span class="sd">            ``None`` for a low-rank estimator, or if an argument is not</span>
+<span class="sd">            supported by the estimator.</span>
 <span class="sd">        """</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">representation</span> <span class="o">==</span> <span class="s2">"low_rank"</span> <span class="ow">and</span> <span class="p">(</span>
+            <span class="n">imm_shrinkage_to_previous</span> <span class="o">!=</span> <span class="mf">0.0</span> <span class="ow">or</span> <span class="n">initial_inverse_mass_matrix</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"MetricRecipe.build_core: imm_shrinkage_to_previous and "</span>
+                <span class="s2">"initial_inverse_mass_matrix are not supported for the "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">estimator</span><span class="si">!r}</span><span class="s2"> estimator."</span>
+            <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">estimator</span> <span class="o">==</span> <span class="s2">"welford"</span><span class="p">:</span>
             <span class="n">is_diagonal</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">representation</span> <span class="o">==</span> <span class="s2">"diag"</span>
             <span class="k">return</span> <span class="n">_build_welford_core</span><span class="p">(</span>
@@ -996,6 +1022,7 @@
             <span class="p">)</span>
         <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">estimator</span> <span class="o">==</span> <span class="s2">"fisher_diag"</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">_build_fisher_diag_core</span><span class="p">(</span>
+                <span class="n">imm_shrinkage_to_previous</span><span class="o">=</span><span class="n">imm_shrinkage_to_previous</span><span class="p">,</span>
                 <span class="n">initial_inverse_mass_matrix</span><span class="o">=</span><span class="n">initial_inverse_mass_matrix</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">estimator</span> <span class="o">==</span> <span class="s2">"fisher_low_rank"</span><span class="p">:</span>
@@ -1099,6 +1126,7 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_fisher_diag_core</span><span class="p">(</span>
     <span class="o">*</span><span class="p">,</span>
+    <span class="n">imm_shrinkage_to_previous</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">initial_inverse_mass_matrix</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MetricCore</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build a MetricCore wrapping the Fisher-diagonal estimator path.</span>
@@ -1112,12 +1140,14 @@
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
+<span class="sd">    imm_shrinkage_to_previous</span>
+<span class="sd">        Must be 0; ``mass_matrix_adaptation`` rejects another value.</span>
 <span class="sd">    initial_inverse_mass_matrix</span>
 <span class="sd">        Optional seed IMM; closed over in ``init``.</span>
 <span class="sd">    """</span>
     <span class="n">mm_init</span><span class="p">,</span> <span class="n">mm_update</span><span class="p">,</span> <span class="n">mm_final</span> <span class="o">=</span> <span class="n">mass_matrix_adaptation</span><span class="p">(</span>
         <span class="n">is_diagonal_matrix</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-        <span class="n">imm_shrinkage_to_previous</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+        <span class="n">imm_shrinkage_to_previous</span><span class="o">=</span><span class="n">imm_shrinkage_to_previous</span><span class="p">,</span>
         <span class="n">diagonal_estimator</span><span class="o">=</span><span class="s2">"fisher"</span><span class="p">,</span>
     <span class="p">)</span>
 
@@ -1139,7 +1169,12 @@
         <span class="n">denom</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">block</span><span class="o">.</span><span class="n">count</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
         <span class="n">var_x</span> <span class="o">=</span> <span class="n">block</span><span class="o">.</span><span class="n">m2_x</span> <span class="o">/</span> <span class="n">denom</span>  <span class="c1"># (d,) Bessel-corrected position variance</span>
         <span class="n">var_g</span> <span class="o">=</span> <span class="n">block</span><span class="o">.</span><span class="n">m2_g</span> <span class="o">/</span> <span class="n">denom</span>  <span class="c1"># (d,) Bessel-corrected gradient variance</span>
-        <span class="n">new_inverse_mass_matrix</span> <span class="o">=</span> <span class="n">fisher_score_diagonal_from_moments</span><span class="p">(</span><span class="n">var_x</span><span class="p">,</span> <span class="n">var_g</span><span class="p">)</span>
+        <span class="c1"># One draw has no variance: keep the metric in force.</span>
+        <span class="n">new_inverse_mass_matrix</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">block</span><span class="o">.</span><span class="n">count</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span>
+            <span class="n">fisher_score_diagonal_from_moments</span><span class="p">(</span><span class="n">var_x</span><span class="p">,</span> <span class="n">var_g</span><span class="p">),</span>
+            <span class="n">state</span><span class="o">.</span><span class="n">inverse_mass_matrix</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="c1"># mm_final resets the block for the next window.</span>
         <span class="n">reset_state</span> <span class="o">=</span> <span class="n">mm_final</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">FisherMassMatrixAdaptationState</span><span class="p">(</span>
@@ -1169,6 +1204,8 @@
 <span class="sd">    3. ``final(state)`` — calls :func:`~blackjax.adaptation.metric_estimators</span>
 <span class="sd">       ._compute_low_rank_metric` on the buffer, stores new sigma/mu_star/U/lam</span>
 <span class="sd">       in ``inverse_mass_matrix`` and ``mu_star``, resets the buffer to zeros.</span>
+<span class="sd">       With fewer than 3 draws the metric in force is kept, as in the</span>
+<span class="sd">       accumulating core.</span>
 
 <span class="sd">    **Step-size/metric decoupling**: the dual-averaging step-size proxy reads</span>
 <span class="sd">    only the scalar Metropolis acceptance rate, NOT an eigenvalue quantity of</span>
@@ -1230,14 +1267,22 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">final</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">LowRankMetricCoreState</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LowRankMetricCoreState</span><span class="p">:</span>
         <span class="c1"># Recompute metric from buffer, then hard-reset for the next window.</span>
-        <span class="n">sigma</span><span class="p">,</span> <span class="n">mu_star</span><span class="p">,</span> <span class="n">U</span><span class="p">,</span> <span class="n">lam</span> <span class="o">=</span> <span class="n">_compute_low_rank_metric</span><span class="p">(</span>
-            <span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="p">,</span>
-            <span class="n">state</span><span class="o">.</span><span class="n">grads_buffer</span><span class="p">,</span>
-            <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span><span class="p">,</span>
-            <span class="n">max_rank</span><span class="p">,</span>
-            <span class="n">gamma</span><span class="p">,</span>
-            <span class="n">cutoff</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="k">def</span><span class="w"> </span><span class="nf">_recompute</span><span class="p">():</span>
+            <span class="k">return</span> <span class="n">_compute_low_rank_metric</span><span class="p">(</span>
+                <span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="p">,</span>
+                <span class="n">state</span><span class="o">.</span><span class="n">grads_buffer</span><span class="p">,</span>
+                <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span><span class="p">,</span>
+                <span class="n">max_rank</span><span class="p">,</span>
+                <span class="n">gamma</span><span class="p">,</span>
+                <span class="n">cutoff</span><span class="p">,</span>
+            <span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">_keep</span><span class="p">():</span>
+            <span class="n">imm</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">inverse_mass_matrix</span>
+            <span class="k">return</span> <span class="n">imm</span><span class="o">.</span><span class="n">sigma</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">mu_star</span><span class="p">,</span> <span class="n">imm</span><span class="o">.</span><span class="n">U</span><span class="p">,</span> <span class="n">imm</span><span class="o">.</span><span class="n">lam</span>
+
+        <span class="n">has_support</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span> <span class="o">&gt;=</span> <span class="mi">3</span>
+        <span class="n">sigma</span><span class="p">,</span> <span class="n">mu_star</span><span class="p">,</span> <span class="n">U</span><span class="p">,</span> <span class="n">lam</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span><span class="n">has_support</span><span class="p">,</span> <span class="n">_recompute</span><span class="p">,</span> <span class="n">_keep</span><span class="p">)</span>
         <span class="n">B</span><span class="p">,</span> <span class="n">d</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">shape</span>
         <span class="k">return</span> <span class="n">LowRankMetricCoreState</span><span class="p">(</span>
             <span class="n">inverse_mass_matrix</span><span class="o">=</span><span class="n">LowRankInverseMassMatrix</span><span class="p">(</span><span class="n">sigma</span><span class="o">=</span><span class="n">sigma</span><span class="p">,</span> <span class="n">U</span><span class="o">=</span><span class="n">U</span><span class="p">,</span> <span class="n">lam</span><span class="o">=</span><span class="n">lam</span><span class="p">),</span>
@@ -1247,6 +1292,7 @@
             <span class="n">buffer_idx</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
             <span class="n">background_split</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
             <span class="n">recompute_counter</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+            <span class="n">has_estimate</span><span class="o">=</span><span class="n">state</span><span class="o">.</span><span class="n">has_estimate</span> <span class="o">|</span> <span class="n">has_support</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">MetricCore</span><span class="p">(</span><span class="n">init</span><span class="o">=</span><span class="n">init</span><span class="p">,</span> <span class="n">update</span><span class="o">=</span><span class="n">update</span><span class="p">,</span> <span class="n">final</span><span class="o">=</span><span class="n">final</span><span class="p">)</span>
@@ -1386,15 +1432,22 @@
             <span class="n">buffer_idx</span><span class="o">=</span><span class="n">new_buffer_idx</span><span class="p">,</span>
             <span class="n">background_split</span><span class="o">=</span><span class="n">state</span><span class="o">.</span><span class="n">background_split</span><span class="p">,</span>
             <span class="n">recompute_counter</span><span class="o">=</span><span class="n">next_counter</span><span class="p">,</span>
+            <span class="n">has_estimate</span><span class="o">=</span><span class="n">state</span><span class="o">.</span><span class="n">has_estimate</span> <span class="o">|</span> <span class="n">due</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">final</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">LowRankMetricCoreState</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LowRankMetricCoreState</span><span class="p">:</span>
         <span class="c1"># Nutpie's switch(): pop background_split oldest rows, keep the rest</span>
         <span class="c1"># as the new background for the next window.</span>
-        <span class="n">shift</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">background_split</span>
-        <span class="n">new_draws</span> <span class="o">=</span> <span class="n">_shift_buffer_left</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="p">,</span> <span class="n">shift</span><span class="p">)</span>
-        <span class="n">new_grads</span> <span class="o">=</span> <span class="n">_shift_buffer_left</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">grads_buffer</span><span class="p">,</span> <span class="n">shift</span><span class="p">)</span>
-        <span class="n">new_n_valid</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span> <span class="o">-</span> <span class="n">shift</span>
+        <span class="n">B</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">n_valid</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">minimum</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span><span class="p">,</span> <span class="n">B</span><span class="p">)</span>
+        <span class="c1"># A wrapped buffer has its oldest row at buffer_idx % B, and the rows it</span>
+        <span class="c1"># already overwrote were the oldest part of the background.</span>
+        <span class="n">oldest</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span> <span class="o">&gt;</span> <span class="n">B</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span> <span class="o">%</span> <span class="n">B</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="n">n_overwritten</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span> <span class="o">-</span> <span class="n">n_valid</span>
+        <span class="n">shift</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">background_split</span> <span class="o">-</span> <span class="n">n_overwritten</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="n">new_draws</span> <span class="o">=</span> <span class="n">_shift_buffer_left</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">roll</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="p">,</span> <span class="o">-</span><span class="n">oldest</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shift</span><span class="p">)</span>
+        <span class="n">new_grads</span> <span class="o">=</span> <span class="n">_shift_buffer_left</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">roll</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">grads_buffer</span><span class="p">,</span> <span class="o">-</span><span class="n">oldest</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">shift</span><span class="p">)</span>
+        <span class="n">new_n_valid</span> <span class="o">=</span> <span class="n">n_valid</span> <span class="o">-</span> <span class="n">shift</span>
 
         <span class="c1"># Force-recompute from shifted buffer.  Overwrites sigma/mu_star/U/lam</span>
         <span class="c1"># unconditionally (including any values written by update()'s spurious</span>
@@ -1408,7 +1461,8 @@
             <span class="n">imm</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">inverse_mass_matrix</span>
             <span class="k">return</span> <span class="n">imm</span><span class="o">.</span><span class="n">sigma</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">mu_star</span><span class="p">,</span> <span class="n">imm</span><span class="o">.</span><span class="n">U</span><span class="p">,</span> <span class="n">imm</span><span class="o">.</span><span class="n">lam</span>
 
-        <span class="n">sigma</span><span class="p">,</span> <span class="n">mu_star</span><span class="p">,</span> <span class="n">U</span><span class="p">,</span> <span class="n">lam</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span><span class="n">new_n_valid</span> <span class="o">&gt;=</span> <span class="mi">3</span><span class="p">,</span> <span class="n">_recompute</span><span class="p">,</span> <span class="n">_keep</span><span class="p">)</span>
+        <span class="n">has_support</span> <span class="o">=</span> <span class="n">new_n_valid</span> <span class="o">&gt;=</span> <span class="mi">3</span>
+        <span class="n">sigma</span><span class="p">,</span> <span class="n">mu_star</span><span class="p">,</span> <span class="n">U</span><span class="p">,</span> <span class="n">lam</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span><span class="n">has_support</span><span class="p">,</span> <span class="n">_recompute</span><span class="p">,</span> <span class="n">_keep</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">LowRankMetricCoreState</span><span class="p">(</span>
             <span class="n">inverse_mass_matrix</span><span class="o">=</span><span class="n">LowRankInverseMassMatrix</span><span class="p">(</span><span class="n">sigma</span><span class="o">=</span><span class="n">sigma</span><span class="p">,</span> <span class="n">U</span><span class="o">=</span><span class="n">U</span><span class="p">,</span> <span class="n">lam</span><span class="o">=</span><span class="n">lam</span><span class="p">),</span>
             <span class="n">mu_star</span><span class="o">=</span><span class="n">mu_star</span><span class="p">,</span>
@@ -1417,6 +1471,7 @@
             <span class="n">buffer_idx</span><span class="o">=</span><span class="n">new_n_valid</span><span class="p">,</span>
             <span class="n">background_split</span><span class="o">=</span><span class="n">new_n_valid</span><span class="p">,</span>
             <span class="n">recompute_counter</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+            <span class="n">has_estimate</span><span class="o">=</span><span class="n">state</span><span class="o">.</span><span class="n">has_estimate</span> <span class="o">|</span> <span class="n">has_support</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">MetricCore</span><span class="p">(</span><span class="n">init</span><span class="o">=</span><span class="n">init</span><span class="p">,</span> <span class="n">update</span><span class="o">=</span><span class="n">update</span><span class="p">,</span> <span class="n">final</span><span class="o">=</span><span class="n">final</span><span class="p">)</span>
@@ -1484,7 +1539,7 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">final</span><span class="p">(</span><span class="n">state</span><span class="p">:</span> <span class="n">LowRankMetricCoreState</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">LowRankMetricCoreState</span><span class="p">:</span>
         <span class="n">B</span><span class="p">,</span> <span class="n">d</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">shape</span>
-        <span class="n">n</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span>
+        <span class="n">n</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">minimum</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">buffer_idx</span><span class="p">,</span> <span class="n">B</span><span class="p">)</span>
         <span class="c1"># Compute masked mean and accumulated sum of squared deviations from</span>
         <span class="c1"># the buffer (same masking pattern as _compute_low_rank_metric).</span>
         <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">B</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">n</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
@@ -1492,7 +1547,12 @@
         <span class="n">mean</span> <span class="o">=</span> <span class="p">(</span><span class="n">mask</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">/</span> <span class="n">n_safe</span>  <span class="c1"># (d,)</span>
         <span class="n">diff</span> <span class="o">=</span> <span class="n">mask</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">draws_buffer</span> <span class="o">-</span> <span class="n">mean</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:])</span>  <span class="c1"># (B, d)</span>
         <span class="n">m2</span> <span class="o">=</span> <span class="n">diff</span><span class="o">.</span><span class="n">T</span> <span class="o">@</span> <span class="n">diff</span>  <span class="c1"># (d, d) accumulated sum of squared deviations</span>
-        <span class="n">new_imm</span> <span class="o">=</span> <span class="n">sample_covariance_eigh_low_rank</span><span class="p">(</span><span class="n">m2</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">max_rank</span><span class="p">)</span>
+        <span class="c1"># One draw has no covariance: keep the metric in force.</span>
+        <span class="n">new_imm</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+            <span class="k">lambda</span> <span class="n">new</span><span class="p">,</span> <span class="n">old</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">n</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span> <span class="n">new</span><span class="p">,</span> <span class="n">old</span><span class="p">),</span>
+            <span class="n">sample_covariance_eigh_low_rank</span><span class="p">(</span><span class="n">m2</span><span class="p">,</span> <span class="n">n</span><span class="p">,</span> <span class="n">max_rank</span><span class="p">),</span>
+            <span class="n">state</span><span class="o">.</span><span class="n">inverse_mass_matrix</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="k">return</span> <span class="n">LowRankMetricCoreState</span><span class="p">(</span>
             <span class="n">inverse_mass_matrix</span><span class="o">=</span><span class="n">new_imm</span><span class="p">,</span>
             <span class="n">mu_star</span><span class="o">=</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">d</span><span class="p">),</span>  <span class="c1"># no optimal translation for this estimator</span>
@@ -1501,6 +1561,7 @@
             <span class="n">buffer_idx</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
             <span class="n">background_split</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
             <span class="n">recompute_counter</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+            <span class="n">has_estimate</span><span class="o">=</span><span class="n">state</span><span class="o">.</span><span class="n">has_estimate</span> <span class="o">|</span> <span class="p">(</span><span class="n">n</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">),</span>
         <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">MetricCore</span><span class="p">(</span><span class="n">init</span><span class="o">=</span><span class="n">init</span><span class="p">,</span> <span class="n">update</span><span class="o">=</span><span class="n">update</span><span class="p">,</span> <span class="n">final</span><span class="o">=</span><span class="n">final</span><span class="p">)</span>
@@ -1630,8 +1691,8 @@
 <span class="sd">        - ``"welford_diag"`` (default; reproduces ``window_adaptation`` exactly)</span>
 <span class="sd">        - ``"welford_dense"``</span>
 <span class="sd">        - ``"fisher_diag"``</span>
-<span class="sd">        - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026; needs ``buffer_size``)</span>
-<span class="sd">        - ``"sample_cov_low_rank"`` (MEADS/Scheme-B; needs ``buffer_size``)</span>
+<span class="sd">        - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026)</span>
+<span class="sd">        - ``"sample_cov_low_rank"`` (MEADS/Scheme-B)</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>

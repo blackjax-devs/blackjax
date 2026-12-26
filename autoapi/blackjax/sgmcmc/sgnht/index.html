@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.sgmcmc.sgld" href="../sgld/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -588,7 +588,7 @@ function. Here for a constant step size, and <cite>data_size</cite> data samples
 </div>
 <p>We can now initialize the sgnht kernel and the state.</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">sgnht</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">sgnht</span><span class="p">(</span><span class="n">grad_estimator</span><span class="p">)</span>
-<span class="n">state</span> <span class="o">=</span> <span class="n">sgnht</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
+<span class="n">state</span> <span class="o">=</span> <span class="n">sgnht</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">rng_key</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>Assuming we have an iterator <cite>batches</cite> that yields batches of data we can

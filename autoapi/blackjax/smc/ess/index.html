@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.smc.base" href="../base/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -555,7 +555,9 @@
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>logdensity_fn</strong> (<em>Callable</em>) – The log probability function we wish to sample from.</p></li>
 <li><p><strong>particles</strong> (<em>ArrayLikeTree</em>) – Current particles of the tempered SMC algorithm.</p></li>
-<li><p><strong>target_ess</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>Array</em>) – Target effective sample size (ESS) for the next increment of SMC tempering.</p></li>
+<li><p><strong>target_ess</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>Array</em>) – Target effective sample size (ESS) for the next increment of SMC tempering.
+When too few particles have a non-zero likelihood to reach it, the
+target applies to those particles alone.</p></li>
 <li><p><strong>max_delta</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>Array</em>) – Maximum acceptable delta increment.</p></li>
 <li><p><strong>root_solver</strong> (<em>Callable</em>) – A solver to find the root of a function. Signature is
 root_solver(fun, min_delta, max_delta). Use e.g. dichotomy from

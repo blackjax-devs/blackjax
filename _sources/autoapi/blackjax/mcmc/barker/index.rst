@@ -132,7 +132,7 @@ Module Contents
 
    .. code::
 
-      kernel = blackjax.barker.build_kernel(logdensity_fn)
+      kernel = blackjax.barker.build_kernel()
       state = blackjax.barker.init(position, logdensity_fn)
       state, info = kernel(rng_key, state, logdensity_fn, step_size)
 

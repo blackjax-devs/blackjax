@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -553,6 +553,8 @@
 <span class="sd">        Current particles of the tempered SMC algorithm.</span>
 <span class="sd">    target_ess: float | Array</span>
 <span class="sd">        Target effective sample size (ESS) for the next increment of SMC tempering.</span>
+<span class="sd">        When too few particles have a non-zero likelihood to reach it, the</span>
+<span class="sd">        target applies to those particles alone.</span>
 <span class="sd">    max_delta: float | Array</span>
 <span class="sd">        Maximum acceptable delta increment.</span>
 <span class="sd">    root_solver: Callable</span>
@@ -568,7 +570,14 @@
 <span class="sd">    """</span>
     <span class="n">logdensity</span> <span class="o">=</span> <span class="n">logdensity_fn</span><span class="p">(</span><span class="n">particles</span><span class="p">)</span>
     <span class="n">n_particles</span> <span class="o">=</span> <span class="n">logdensity</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-    <span class="n">target_val</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">n_particles</span> <span class="o">*</span> <span class="n">target_ess</span><span class="p">)</span>
+    <span class="c1"># Any delta &gt; 0 removes the particles whose likelihood is zero, so the ESS</span>
+    <span class="c1"># cannot exceed the number of the others. A higher target has no solution but</span>
+    <span class="c1"># delta = 0, and the temperature would never move.</span>
+    <span class="n">n_nonzero</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="o">~</span><span class="n">jnp</span><span class="o">.</span><span class="n">isneginf</span><span class="p">(</span><span class="n">logdensity</span><span class="p">))</span>
+    <span class="n">n_available</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+        <span class="n">n_nonzero</span> <span class="o">&gt;</span> <span class="n">n_particles</span> <span class="o">*</span> <span class="n">target_ess</span><span class="p">,</span> <span class="n">n_particles</span><span class="p">,</span> <span class="n">n_nonzero</span>
+    <span class="p">)</span>
+    <span class="n">target_val</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">n_available</span> <span class="o">*</span> <span class="n">target_ess</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">fun_to_solve</span><span class="p">(</span><span class="n">delta</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">Array</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
         <span class="c1"># NOTE: sign must match the SMC weight update in</span>

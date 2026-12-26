@@ -48,9 +48,18 @@ Module Contents
    :func:`~blackjax.adaptation.meta.builders.build_multi_chain_meta_core`.
 
    :param final_state: Final :class:`~blackjax.adaptation.meta._state.MultiChainMetaAdaptationCoreState` after ``warmup.run()``.
-   :param max_grad_budget: Same semantics as :func:`extract_meta_verdict`.
-   :param num_warmup_steps: Same semantics as :func:`extract_meta_verdict`.
-   :param adaptation_info: Same semantics as :func:`extract_meta_verdict`.
+   :param max_grad_budget: Same semantics as :func:`extract_meta_verdict`.  ``num_warmup_steps`` is
+                           the number of steps of each chain, as passed to ``warmup.run()``, and the
+                           verdict reports its steps in the same unit.  Gradients are counted over
+                           all chains.
+   :param num_warmup_steps: Same semantics as :func:`extract_meta_verdict`.  ``num_warmup_steps`` is
+                            the number of steps of each chain, as passed to ``warmup.run()``, and the
+                            verdict reports its steps in the same unit.  Gradients are counted over
+                            all chains.
+   :param adaptation_info: Same semantics as :func:`extract_meta_verdict`.  ``num_warmup_steps`` is
+                           the number of steps of each chain, as passed to ``warmup.run()``, and the
+                           verdict reports its steps in the same unit.  Gradients are counted over
+                           all chains.
    :param pooled_draws_by_window: Optional per-window pooled draw array exposed for nested-R̂ diagnostics
                                   (shape ``(n_chains, n_per_window, d)`` per window).  Not used internally
                                   — passed through as ``flags["pooled_draws_by_window"]`` for the

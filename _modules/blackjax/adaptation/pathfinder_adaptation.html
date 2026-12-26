@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -589,7 +589,6 @@
     <span class="p">)</span>
     <span class="n">w</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">log_path_weights_norm</span><span class="p">)</span>  <span class="c1"># (n_paths,)</span>
 
-    <span class="c1"># Per-path means: mu_i = path_states.position[i], shape (n_paths, d).</span>
     <span class="c1"># PathfinderState.position is stored in the user's *pytree* shape (e.g.</span>
     <span class="c1"># ``{'x': (n_paths, d_x), 'y': (n_paths, d_y)}`` for a dict-position</span>
     <span class="c1"># model).  Ravel each path's pytree into a flat ``(d,)`` array via</span>
@@ -601,13 +600,19 @@
         <span class="n">flat</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">ravel_pytree</span><span class="p">(</span><span class="n">pos_pytree</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">flat</span>
 
-    <span class="n">mu_per_path</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">_ravel_one_path</span><span class="p">)(</span><span class="n">path_states</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>  <span class="c1"># (n_paths, d)</span>
+    <span class="n">positions</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">_ravel_one_path</span><span class="p">)(</span><span class="n">path_states</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>  <span class="c1"># (n_paths, d)</span>
+    <span class="n">grads</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">_ravel_one_path</span><span class="p">)(</span><span class="n">path_states</span><span class="o">.</span><span class="n">grad_position</span><span class="p">)</span>  <span class="c1"># (n_paths, d)</span>
 
     <span class="c1"># Per-path covariance Sigma_i = lbfgs_inverse_hessian_formula_1(alpha_i, beta_i, gamma_i)</span>
     <span class="c1"># Returns (d, d) per path; vmap over paths gives (n_paths, d, d)</span>
     <span class="n">sigmas</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">lbfgs_inverse_hessian_formula_1</span><span class="p">)(</span>
         <span class="n">path_states</span><span class="o">.</span><span class="n">alpha</span><span class="p">,</span> <span class="n">path_states</span><span class="o">.</span><span class="n">beta</span><span class="p">,</span> <span class="n">path_states</span><span class="o">.</span><span class="n">gamma</span>
     <span class="p">)</span>  <span class="c1"># (n_paths, d, d)</span>
+
+    <span class="c1"># Path i draws from N(mu_i, Sigma_i), centered one Newton step away from the</span>
+    <span class="c1"># iterate (see `bfgs_sample`): the two agree only at the mode. The gradient is</span>
+    <span class="c1"># that of the negative log density.</span>
+    <span class="n">mu_per_path</span> <span class="o">=</span> <span class="n">positions</span> <span class="o">-</span> <span class="n">jnp</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">"ijk,ik-&gt;ij"</span><span class="p">,</span> <span class="n">sigmas</span><span class="p">,</span> <span class="n">grads</span><span class="p">)</span>
 
     <span class="c1"># Mixture mean: mu_mix = sum_i w_i mu_i</span>
     <span class="n">mu_mix</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">"i,id-&gt;d"</span><span class="p">,</span> <span class="n">w</span><span class="p">,</span> <span class="n">mu_per_path</span><span class="p">)</span>  <span class="c1"># (d,)</span>
@@ -883,8 +888,9 @@
 <span class="sd">    **PSIS-weighted mixture covariance math** (``imm_estimator="lbfgs_psis_mixture"``):</span>
 
 <span class="sd">    Multipathfinder produces a mixture of Laplace approximations</span>
-<span class="sd">    ``p(theta) approx sum_i w_i * N(mu_i, Sigma_i)`` where ``mu_i`` is path ``i``'s</span>
-<span class="sd">    L-BFGS optimum position and ``Sigma_i`` is its L-BFGS inverse-Hessian estimate.</span>
+<span class="sd">    ``p(theta) approx sum_i w_i * N(mu_i, Sigma_i)`` where ``Sigma_i`` is path ``i``'s</span>
+<span class="sd">    L-BFGS inverse-Hessian estimate and ``mu_i`` is one Newton step with it from the</span>
+<span class="sd">    selected iterate.</span>
 <span class="sd">    Weights ``w_i`` are aggregate (per-path sum) PSIS weights.</span>
 
 <span class="sd">    By the law of total variance:</span>
@@ -901,6 +907,11 @@
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"num_chains must be &gt;= 1, got </span><span class="si">{</span><span class="n">num_chains</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">n_paths</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">n_paths</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"n_paths must be &gt;= 1 or None, got </span><span class="si">{</span><span class="n">n_paths</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">imm_estimator</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"lbfgs_psis_mixture"</span><span class="p">,</span> <span class="s2">"psis_empirical"</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"imm_estimator must be 'lbfgs_psis_mixture' or 'psis_empirical', "</span>
+            <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="n">imm_estimator</span><span class="si">!r}</span><span class="s2">"</span>
+        <span class="p">)</span>
 
     <span class="n">effective_n_paths</span> <span class="o">=</span> <span class="n">n_paths</span> <span class="k">if</span> <span class="n">n_paths</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">num_chains</span>
 

@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -545,9 +545,10 @@
         <span class="c1"># re-checking the already-sanitised new_state with no_nans().  Pre-fix,</span>
         <span class="c1"># no_nans(new_state) was always True after the kernel's own revert, so</span>
         <span class="c1"># the "nans" diagnostic and the eps_factor 0.5 halving safety in</span>
-        <span class="c1"># Adaptation.update() (:332-334) were dead code.</span>
+        <span class="c1"># Adaptation.update() were dead code.</span>
+        <span class="c1"># The kernel has also reverted new_state and refreshed its momentum.</span>
+        <span class="c1"># Reverting it again would restore the momentum that diverged.</span>
         <span class="n">nonans</span> <span class="o">=</span> <span class="n">info</span><span class="o">.</span><span class="n">nonans</span>
-        <span class="n">new_state</span> <span class="o">=</span> <span class="n">nan_reject</span><span class="p">(</span><span class="n">nonans</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">new_state</span><span class="p">)</span>
 
         <span class="k">return</span> <span class="n">new_state</span><span class="p">,</span> <span class="p">{</span>
             <span class="s2">"nans"</span><span class="p">:</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">nonans</span><span class="p">,</span>

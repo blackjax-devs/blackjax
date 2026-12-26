@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -575,8 +575,9 @@
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    sigma</span>
-<span class="sd">        Vector or matrix that contains the standard deviation of the centered</span>
-<span class="sd">        normal distribution from which we draw the move proposals.</span>
+<span class="sd">        Scale of the centered normal distribution from which we draw the move</span>
+<span class="sd">        proposals: a vector of standard deviations, or a matrix ``A``, such as a</span>
+<span class="sd">        Cholesky factor, for the covariance ``A @ A.T``.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -703,7 +704,8 @@
 <span class="sd">    logdensity_fn</span>
 <span class="sd">        The log density probability density function from which we wish to sample.</span>
 <span class="sd">    sigma</span>
-<span class="sd">        The value of the covariance matrix of the gaussian proposal distribution.</span>
+<span class="sd">        The scale of the gaussian proposal distribution, see :func:`normal`: a vector</span>
+<span class="sd">        of standard deviations, or a matrix ``A`` for the covariance ``A @ A.T``.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -732,11 +734,12 @@
 <span class="sd">        new_state, info = rw.step(rng_key, state)</span>
 
 <span class="sd">    The specific case of a Gaussian `random_step` is already implemented, either with independent components</span>
-<span class="sd">    when `covariance_matrix` is a one dimensional array or with dependent components if a two dimensional array:</span>
+<span class="sd">    when `sigma` is a one dimensional array of standard deviations, or with dependent components if it is a two</span>
+<span class="sd">    dimensional array, a square root of the covariance matrix such as its Cholesky factor:</span>
 
 <span class="sd">    .. code::</span>
 
-<span class="sd">        rw_gaussian = blackjax.additive_step_random_walk.normal_random_walk(logdensity_fn, covariance_matrix)</span>
+<span class="sd">        rw_gaussian = blackjax.additive_step_random_walk.normal_random_walk(logdensity_fn, sigma)</span>
 <span class="sd">        state = rw_gaussian.init(position)</span>
 <span class="sd">        new_state, info = rw_gaussian.step(rng_key, state)</span>
 
@@ -925,11 +928,22 @@
             <span class="n">transition_energy</span>
         <span class="p">)</span>
 
+        <span class="k">def</span><span class="w"> </span><span class="nf">sample_and_keep_proposal</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">log_p_accept</span><span class="p">,</span> <span class="n">previous</span><span class="p">,</span> <span class="n">proposed</span><span class="p">):</span>
+            <span class="n">new_state</span><span class="p">,</span> <span class="n">info</span> <span class="o">=</span> <span class="n">proposal</span><span class="o">.</span><span class="n">static_binomial_sampling</span><span class="p">(</span>
+                <span class="n">key</span><span class="p">,</span> <span class="n">log_p_accept</span><span class="p">,</span> <span class="n">previous</span><span class="p">,</span> <span class="n">proposed</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="p">(</span><span class="n">new_state</span><span class="p">,</span> <span class="n">proposed</span><span class="p">),</span> <span class="n">info</span>
+
         <span class="n">proposal_generator</span> <span class="o">=</span> <span class="n">rmh_proposal</span><span class="p">(</span>
-            <span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">transition_generator</span><span class="p">,</span> <span class="n">compute_acceptance_ratio</span>
+            <span class="n">logdensity_fn</span><span class="p">,</span>
+            <span class="n">transition_generator</span><span class="p">,</span>
+            <span class="n">compute_acceptance_ratio</span><span class="p">,</span>
+            <span class="n">sample_and_keep_proposal</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">new_state</span><span class="p">,</span> <span class="n">do_accept</span><span class="p">,</span> <span class="n">p_accept</span> <span class="o">=</span> <span class="n">proposal_generator</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">new_state</span><span class="p">,</span> <span class="n">RWInfo</span><span class="p">(</span><span class="n">p_accept</span><span class="p">,</span> <span class="n">do_accept</span><span class="p">,</span> <span class="n">new_state</span><span class="p">)</span>
+        <span class="p">(</span><span class="n">new_state</span><span class="p">,</span> <span class="n">proposed_state</span><span class="p">),</span> <span class="n">do_accept</span><span class="p">,</span> <span class="n">p_accept</span> <span class="o">=</span> <span class="n">proposal_generator</span><span class="p">(</span>
+            <span class="n">rng_key</span><span class="p">,</span> <span class="n">state</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">new_state</span><span class="p">,</span> <span class="n">RWInfo</span><span class="p">(</span><span class="n">p_accept</span><span class="p">,</span> <span class="n">do_accept</span><span class="p">,</span> <span class="n">proposed_state</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">kernel</span></div>
 

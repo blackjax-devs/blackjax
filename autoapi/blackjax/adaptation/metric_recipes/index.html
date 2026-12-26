@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.adaptation.metric_estimators" href="../metric_estimators/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -492,9 +492,11 @@
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.buffer_idx"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.buffer_idx</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.background_split"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.background_split</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.recompute_counter"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.recompute_counter</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.has_estimate"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.has_estimate</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.seed_low_rank_sigma_from_grad"><code class="docutils literal notranslate"><span class="pre">seed_low_rank_sigma_from_grad()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.window_buffer_size"><code class="docutils literal notranslate"><span class="pre">window_buffer_size()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.MetricRecipe"><code class="docutils literal notranslate"><span class="pre">MetricRecipe</span></code></a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.MetricRecipe.representation"><code class="docutils literal notranslate"><span class="pre">MetricRecipe.representation</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.MetricRecipe.estimator"><code class="docutils literal notranslate"><span class="pre">MetricRecipe.estimator</span></code></a></li>
@@ -540,23 +542,24 @@
 (situational; requires position <em>and</em> gradient samples; see registry
 provenance note for operational guidance).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;fisher_low_rank&quot;</span></code> — Fisher-divergence-minimising LOW-RANK estimator;
-requires position <em>and</em> gradient samples; needs a <code class="docutils literal notranslate"><span class="pre">buffer_size</span></code>
-argument in <code class="docutils literal notranslate"><span class="pre">build_core()</span></code>.  Algorithm 1 of
+requires position <em>and</em> gradient samples.  Algorithm 1 of
 <span class="bibtex-citation" id="id1">[<a class="reference internal" href="../../../../bib.html#id3" title="Adrian Seyboldt, Eliot L. Carlson, and Bob Carpenter. Preconditioning hamiltonian monte carlo by minimizing fisher divergence. arXiv preprint arXiv:2603.18845, 2026.">SCC26</a>]</span> / nutpie’s mass-matrix estimator.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;sample_cov_low_rank&quot;</span></code> — Sample-covariance low-rank estimator (MEADS
-/ Scheme-B form); draws only, no gradients, no regularisation.  Needs a
-<code class="docutils literal notranslate"><span class="pre">buffer_size</span></code> argument in <code class="docutils literal notranslate"><span class="pre">build_core()</span></code>.</p></li>
+/ Scheme-B form); draws only, no gradients, no regularisation.</p></li>
 </ul>
+<p>The two low-rank recipes keep raw draws in a buffer.  As a <code class="docutils literal notranslate"><span class="pre">metric=</span></code> argument
+its size follows from the length of the warmup (<a class="reference internal" href="#blackjax.adaptation.metric_recipes.window_buffer_size" title="blackjax.adaptation.metric_recipes.window_buffer_size"><code class="xref py py-func docutils literal notranslate"><span class="pre">window_buffer_size()</span></code></a>);
+<code class="docutils literal notranslate"><span class="pre">build_core()</span></code> needs it as <code class="docutils literal notranslate"><span class="pre">buffer_size</span></code>.</p>
 <p>Usage:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="c1"># String sugar (registry lookup):</span>
 <span class="n">wu</span> <span class="o">=</span> <span class="n">staged_adaptation</span><span class="p">(</span><span class="n">nuts</span><span class="p">,</span> <span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">metric</span><span class="o">=</span><span class="s2">"welford_diag"</span><span class="p">)</span>
 
-<span class="c1"># Low-rank: pre-build the core with buffer_size, then pass to engine:</span>
+<span class="c1"># Low-rank with other settings: pre-build the core, then pass to engine:</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.adaptation.metric_recipes</span><span class="w"> </span><span class="kn">import</span> <span class="n">REGISTRY</span><span class="p">,</span> <span class="n">_build_fisher_low_rank_core</span>
 <span class="n">core</span> <span class="o">=</span> <span class="n">_build_fisher_low_rank_core</span><span class="p">(</span><span class="n">buffer_size</span><span class="o">=</span><span class="mi">256</span><span class="p">,</span> <span class="n">max_rank</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">gamma</span><span class="o">=</span><span class="mf">1e-5</span><span class="p">,</span> <span class="n">cutoff</span><span class="o">=</span><span class="mf">2.0</span><span class="p">)</span>
 <span class="n">wu</span> <span class="o">=</span> <span class="n">staged_adaptation</span><span class="p">(</span><span class="n">nuts</span><span class="p">,</span> <span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">metric</span><span class="o">=</span><span class="n">core</span><span class="p">,</span> <span class="n">schedule_fn</span><span class="o">=</span><span class="n">my_schedule_fn</span><span class="p">)</span>
 
-<span class="c1"># Via the recipe (also needs buffer_size):</span>
+<span class="c1"># Via the recipe (build_core also needs buffer_size):</span>
 <span class="n">recipe</span> <span class="o">=</span> <span class="n">REGISTRY</span><span class="p">[</span><span class="s2">"fisher_low_rank"</span><span class="p">]</span>
 <span class="n">core</span> <span class="o">=</span> <span class="n">recipe</span><span class="o">.</span><span class="n">build_core</span><span class="p">(</span><span class="n">buffer_size</span><span class="o">=</span><span class="mi">256</span><span class="p">)</span>
 <span class="n">wu</span> <span class="o">=</span> <span class="n">staged_adaptation</span><span class="p">(</span><span class="n">nuts</span><span class="p">,</span> <span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">metric</span><span class="o">=</span><span class="n">core</span><span class="p">)</span>
@@ -630,7 +633,10 @@ all recipe families.  Import directly from <code class="docutils literal notrans
 <tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.adaptation.metric_recipes.seed_low_rank_sigma_from_grad" title="blackjax.adaptation.metric_recipes.seed_low_rank_sigma_from_grad"><code class="xref py py-obj docutils literal notranslate"><span class="pre">seed_low_rank_sigma_from_grad</span></code></a>(→ LowRankMetricCoreState)</p></td>
 <td><p>Seed the diagonal scale <code class="docutils literal notranslate"><span class="pre">sigma</span></code> from the initial log-density gradient.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.adaptation.metric_recipes.lookup_recipe" title="blackjax.adaptation.metric_recipes.lookup_recipe"><code class="xref py py-obj docutils literal notranslate"><span class="pre">lookup_recipe</span></code></a>(→ MetricRecipe)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.adaptation.metric_recipes.window_buffer_size" title="blackjax.adaptation.metric_recipes.window_buffer_size"><code class="xref py py-obj docutils literal notranslate"><span class="pre">window_buffer_size</span></code></a>(→ int)</p></td>
+<td><p>Number of draws to keep for a warmup that empties its buffer every window.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.adaptation.metric_recipes.lookup_recipe" title="blackjax.adaptation.metric_recipes.lookup_recipe"><code class="xref py py-obj docutils literal notranslate"><span class="pre">lookup_recipe</span></code></a>(→ MetricRecipe)</p></td>
 <td><p>Look up a named recipe from the <a class="reference internal" href="#blackjax.adaptation.metric_recipes.REGISTRY" title="blackjax.adaptation.metric_recipes.REGISTRY"><code class="xref py py-data docutils literal notranslate"><span class="pre">REGISTRY</span></code></a>.</p></td>
 </tr>
 </tbody>
@@ -729,6 +735,8 @@ accumulating buffer policy only).  Always 0 under the default
 <code class="docutils literal notranslate"><span class="pre">&quot;reset&quot;</span></code> policy.</p></li>
 <li><p><strong>recompute_counter</strong> – Steps since the last metric recompute (for accumulating periodic
 recompute only).  Always 0 under the default <code class="docutils literal notranslate"><span class="pre">&quot;reset&quot;</span></code> policy.</p></li>
+<li><p><strong>has_estimate</strong> – Whether <code class="docutils literal notranslate"><span class="pre">inverse_mass_matrix</span></code> and <code class="docutils literal notranslate"><span class="pre">mu_star</span></code> have been estimated from
+draws.  Their values cannot tell: an estimate may equal the initial value.</p></li>
 </ul>
 </dd>
 </dl>
@@ -754,17 +762,22 @@ recompute only).  Always 0 under the default <code class="docutils literal notra
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.adaptation.metric_recipes.LowRankMetricCoreState.buffer_idx">
-<span class="sig-name descname"><span class="pre">buffer_idx</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#LowRankMetricCoreState.buffer_idx"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.buffer_idx" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">buffer_idx</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#LowRankMetricCoreState.buffer_idx"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.buffer_idx" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.adaptation.metric_recipes.LowRankMetricCoreState.background_split">
-<span class="sig-name descname"><span class="pre">background_split</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#LowRankMetricCoreState.background_split"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.background_split" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">background_split</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#LowRankMetricCoreState.background_split"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.background_split" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.adaptation.metric_recipes.LowRankMetricCoreState.recompute_counter">
 <span class="sig-name descname"><span class="pre">recompute_counter</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#LowRankMetricCoreState.recompute_counter"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.recompute_counter" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="blackjax.adaptation.metric_recipes.LowRankMetricCoreState.has_estimate">
+<span class="sig-name descname"><span class="pre">has_estimate</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">False</span></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#LowRankMetricCoreState.has_estimate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.has_estimate" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -807,6 +820,15 @@ structure as the chain’s position.</p></li>
 <dd class="field-odd"><p><a class="reference internal" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState" title="blackjax.adaptation.metric_recipes.LowRankMetricCoreState">LowRankMetricCoreState</a></p>
 </dd>
 </dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="blackjax.adaptation.metric_recipes.window_buffer_size">
+<span class="sig-name descname"><span class="pre">window_buffer_size</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">num_steps</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/metric_recipes.html#window_buffer_size"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.metric_recipes.window_buffer_size" title="Link to this definition">#</a></dt>
+<dd><p>Number of draws to keep for a warmup that empties its buffer every window.</p>
+<p>This is the size of a typical large window rather than <code class="docutils literal notranslate"><span class="pre">num_steps</span></code>, which
+would allocate <code class="docutils literal notranslate"><span class="pre">O(num_steps</span> <span class="pre">*</span> <span class="pre">d)</span></code> memory. The cores keep the most recent
+draws of a longer window.</p>
 </dd></dl>
 
 <dl class="py class">
@@ -916,17 +938,14 @@ previous window’s IMM.  Default <code class="docutils literal notranslate"><sp
 persistence).  Forwarded to
 <a class="reference internal" href="../mass_matrix/index.html#blackjax.adaptation.mass_matrix.mass_matrix_adaptation" title="blackjax.adaptation.mass_matrix.mass_matrix_adaptation"><code class="xref py py-func docutils literal notranslate"><span class="pre">mass_matrix_adaptation()</span></code></a>.
 Not supported for <code class="docutils literal notranslate"><span class="pre">&quot;fisher_diag&quot;</span></code> or the low-rank recipes
-(<code class="docutils literal notranslate"><span class="pre">ValueError</span></code> there per <code class="docutils literal notranslate"><span class="pre">mass_matrix_adaptation</span></code>’s validation).</p></li>
+(<code class="docutils literal notranslate"><span class="pre">ValueError</span></code>).</p></li>
 <li><p><strong>initial_inverse_mass_matrix</strong> – Optional seed array for the initial inverse mass matrix.  <code class="docutils literal notranslate"><span class="pre">None</span></code>
 (default) uses the standard identity initialisation (<code class="docutils literal notranslate"><span class="pre">ones(d)</span></code>
-for diagonal, <code class="docutils literal notranslate"><span class="pre">identity(d)</span></code> for dense).  Ignored for the
-low-rank estimators (<code class="docutils literal notranslate"><span class="pre">&quot;fisher_low_rank&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;sample_cov_low_rank&quot;</span></code>).</p></li>
+for diagonal, <code class="docutils literal notranslate"><span class="pre">identity(d)</span></code> for dense).  Not supported for the
+low-rank recipes (<code class="docutils literal notranslate"><span class="pre">ValueError</span></code>).</p></li>
 <li><p><strong>buffer_size</strong> – Required for low-rank recipes (<code class="docutils literal notranslate"><span class="pre">&quot;fisher_low_rank&quot;</span></code> and
 <code class="docutils literal notranslate"><span class="pre">&quot;sample_cov_low_rank&quot;</span></code>).  Size of the circular draw/gradient
-buffer (number of rows).  Use the schedule-derived heuristic in
-<a class="reference internal" href="../low_rank_adaptation/index.html#blackjax.adaptation.low_rank_adaptation.window_adaptation_low_rank" title="blackjax.adaptation.low_rank_adaptation.window_adaptation_low_rank"><code class="xref py py-func docutils literal notranslate"><span class="pre">window_adaptation_low_rank()</span></code></a>
-or compute it yourself:
-<code class="docutils literal notranslate"><span class="pre">min(2</span> <span class="pre">*</span> <span class="pre">max(num_steps</span> <span class="pre">//</span> <span class="pre">5,</span> <span class="pre">128),</span> <span class="pre">max(num_steps,</span> <span class="pre">1))</span></code> for the
+buffer (number of rows).  Use <a class="reference internal" href="#blackjax.adaptation.metric_recipes.window_buffer_size" title="blackjax.adaptation.metric_recipes.window_buffer_size"><code class="xref py py-func docutils literal notranslate"><span class="pre">window_buffer_size()</span></code></a> for the
 reset policy; <code class="xref py py-func docutils literal notranslate"><span class="pre">_accumulating_buffer_capacity()</span></code> for the accumulating policy.
 Ignored for diag/dense recipes.</p></li>
 </ul>
@@ -938,8 +957,9 @@ Ignored for diag/dense recipes.</p></li>
 <dd class="field-odd"><p><a class="reference internal" href="#blackjax.adaptation.metric_recipes.MetricCore" title="blackjax.adaptation.metric_recipes.MetricCore">MetricCore</a></p>
 </dd>
 <dt class="field-even">Raises<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the estimator tag is not supported, or if <code class="docutils literal notranslate"><span class="pre">buffer_size</span></code> is
-<code class="docutils literal notranslate"><span class="pre">None</span></code> for a low-rank estimator.</p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the estimator tag is not supported, if <code class="docutils literal notranslate"><span class="pre">buffer_size</span></code> is
+<code class="docutils literal notranslate"><span class="pre">None</span></code> for a low-rank estimator, or if an argument is not
+supported by the estimator.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -962,8 +982,8 @@ Ignored for diag/dense recipes.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;welford_diag&quot;</span></code> (default; reproduces <code class="docutils literal notranslate"><span class="pre">window_adaptation</span></code> exactly)</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;welford_dense&quot;</span></code></p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;fisher_diag&quot;</span></code></p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">&quot;fisher_low_rank&quot;</span></code> (Algorithm 1, seyboldt2026; needs <code class="docutils literal notranslate"><span class="pre">buffer_size</span></code>)</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">&quot;sample_cov_low_rank&quot;</span></code> (MEADS/Scheme-B; needs <code class="docutils literal notranslate"><span class="pre">buffer_size</span></code>)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;fisher_low_rank&quot;</span></code> (Algorithm 1, seyboldt2026)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;sample_cov_low_rank&quot;</span></code> (MEADS/Scheme-B)</p></li>
 </ul>
 </p>
 </dd>
@@ -1051,9 +1071,11 @@ custom or experimental recipes that are not registry-stamped.</p>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.buffer_idx"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.buffer_idx</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.background_split"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.background_split</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.recompute_counter"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.recompute_counter</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.LowRankMetricCoreState.has_estimate"><code class="docutils literal notranslate"><span class="pre">LowRankMetricCoreState.has_estimate</span></code></a></li>
 </ul>
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.seed_low_rank_sigma_from_grad"><code class="docutils literal notranslate"><span class="pre">seed_low_rank_sigma_from_grad()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.window_buffer_size"><code class="docutils literal notranslate"><span class="pre">window_buffer_size()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.MetricRecipe"><code class="docutils literal notranslate"><span class="pre">MetricRecipe</span></code></a><ul class="nav section-nav flex-column">
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.MetricRecipe.representation"><code class="docutils literal notranslate"><span class="pre">MetricRecipe.representation</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adaptation.metric_recipes.MetricRecipe.estimator"><code class="docutils literal notranslate"><span class="pre">MetricRecipe.estimator</span></code></a></li>

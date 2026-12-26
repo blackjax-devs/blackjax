@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.mcmc.proposal" href="../proposal/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -620,8 +620,9 @@ proposed position instead, i.e. <code class="docutils literal notranslate"><span
 for an array <code class="docutils literal notranslate"><span class="pre">x</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>sigma</strong> – Vector or matrix that contains the standard deviation of the centered
-normal distribution from which we draw the move proposals.</p>
+<dd class="field-odd"><p><strong>sigma</strong> – Scale of the centered normal distribution from which we draw the move
+proposals: a vector of standard deviations, or a matrix <code class="docutils literal notranslate"><span class="pre">A</span></code>, such as a
+Cholesky factor, for the covariance <code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">&#64;</span> <span class="pre">A.T</span></code>.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p>A callable that takes a PRNGKey and a position and returns a proposed move.</p>
@@ -707,7 +708,8 @@ was returned.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>logdensity_fn</strong> – The log density probability density function from which we wish to sample.</p></li>
-<li><p><strong>sigma</strong> – The value of the covariance matrix of the gaussian proposal distribution.</p></li>
+<li><p><strong>sigma</strong> – The scale of the gaussian proposal distribution, see <a class="reference internal" href="#blackjax.mcmc.random_walk.normal" title="blackjax.mcmc.random_walk.normal"><code class="xref py py-func docutils literal notranslate"><span class="pre">normal()</span></code></a>: a vector
+of standard deviations, or a matrix <code class="docutils literal notranslate"><span class="pre">A</span></code> for the covariance <code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">&#64;</span> <span class="pre">A.T</span></code>.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
@@ -728,8 +730,9 @@ was returned.</p>
 </pre></div>
 </div>
 <p>The specific case of a Gaussian <cite>random_step</cite> is already implemented, either with independent components
-when <cite>covariance_matrix</cite> is a one dimensional array or with dependent components if a two dimensional array:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">rw_gaussian</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">additive_step_random_walk</span><span class="o">.</span><span class="n">normal_random_walk</span><span class="p">(</span><span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">covariance_matrix</span><span class="p">)</span>
+when <cite>sigma</cite> is a one dimensional array of standard deviations, or with dependent components if it is a two
+dimensional array, a square root of the covariance matrix such as its Cholesky factor:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">rw_gaussian</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">additive_step_random_walk</span><span class="o">.</span><span class="n">normal_random_walk</span><span class="p">(</span><span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">sigma</span><span class="p">)</span>
 <span class="n">state</span> <span class="o">=</span> <span class="n">rw_gaussian</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">position</span><span class="p">)</span>
 <span class="n">new_state</span><span class="p">,</span> <span class="n">info</span> <span class="o">=</span> <span class="n">rw_gaussian</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
 </pre></div>

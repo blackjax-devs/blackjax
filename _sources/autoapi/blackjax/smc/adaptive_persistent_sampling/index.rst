@@ -140,7 +140,8 @@ Module Contents
    :returns: A ``SamplingAlgorithm`` instance with init and step methods. See
              blackjax.base.SamplingAlgorithm for details.
              The init method has signature
-             (position: ArrayLikeTree) -> PersistentSMCState
+             (position: ArrayLikeTree, rng_key: PRNGKey | None = None) ->
+             PersistentSMCState, where the key is not used.
              The step method has signature
              (rng_key: PRNGKey, state: PersistentSMCState) ->
              (new_state: PersistentSMCState, info: PersistentStateInfo)

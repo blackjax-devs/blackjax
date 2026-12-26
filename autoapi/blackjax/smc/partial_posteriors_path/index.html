@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.smc.inner_kernel_tuning" href="../inner_kernel_tuning/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -576,8 +576,10 @@ datapoints to the likelihood. See Section 2.2 of <a class="reference external" h
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>mcmc_step_fn</strong> – A function that computes the log density of the prior distribution</p></li>
-<li><p><strong>mcmc_init_fn</strong> – A function that returns the probability at a given position.</p></li>
+<li><p><strong>mcmc_step_fn</strong> – A function that makes one step of the inner MCMC kernel, with the signature
+<code class="docutils literal notranslate"><span class="pre">(rng_key,</span> <span class="pre">state,</span> <span class="pre">logdensity_fn,</span> <span class="pre">**mcmc_parameters)</span> <span class="pre">-&gt;</span> <span class="pre">(state,</span> <span class="pre">info)</span></code>.</p></li>
+<li><p><strong>mcmc_init_fn</strong> – A function that creates the state of the inner MCMC kernel from a position
+and a log-density function.</p></li>
 <li><p><strong>resampling_fn</strong> – A random function that resamples generated particles based of weights</p></li>
 <li><p><strong>num_mcmc_steps</strong> – Number of iterations in the MCMC chain.</p></li>
 <li><p><strong>mcmc_parameters</strong> – A dictionary of parameters to be used by the inner MCMC kernels</p></li>

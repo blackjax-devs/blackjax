@@ -64,7 +64,8 @@ Module Contents
    Extra information of the full-rank VI algorithm.
 
    elbo:
-       ELBO of approximation wrt target distribution.
+       Estimate of the ELBO of the approximation wrt the target distribution, or of
+       the Renyi bound with that objective. It is the value being maximized.
 
 
 

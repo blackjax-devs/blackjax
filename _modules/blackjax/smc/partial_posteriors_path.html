@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -544,9 +544,11 @@
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    mcmc_step_fn</span>
-<span class="sd">        A function that computes the log density of the prior distribution</span>
+<span class="sd">        A function that makes one step of the inner MCMC kernel, with the signature</span>
+<span class="sd">        ``(rng_key, state, logdensity_fn, **mcmc_parameters) -&gt; (state, info)``.</span>
 <span class="sd">    mcmc_init_fn</span>
-<span class="sd">        A function that returns the probability at a given position.</span>
+<span class="sd">        A function that creates the state of the inner MCMC kernel from a position</span>
+<span class="sd">        and a log-density function.</span>
 <span class="sd">    resampling_fn</span>
 <span class="sd">        A random function that resamples generated particles based of weights</span>
 <span class="sd">    num_mcmc_steps</span>

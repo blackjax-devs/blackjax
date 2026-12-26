@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -549,11 +549,9 @@
 <span class="sd">sample-covariance estimator path (``sample_covariance_eigh_low_rank``).</span>
 <span class="sd">It is NOT a drop-in for the Fisher-score path (``fisher_score_low_rank``),</span>
 <span class="sd">which still takes raw draws; that wiring is deliberate follow-up work.</span>
-<span class="sd">Additionally, in the current in-tree ``window_adaptation`` the wrap-buffer</span>
-<span class="sd">normalizes by the full ``n`` even when ``n &gt; B`` (buffer size); this</span>
-<span class="sd">module's accumulate-all semantics is the correct Stan-reset behavior —</span>
-<span class="sd">a future consumer swap is behavior-improving (not bit-identical) in</span>
-<span class="sd">the wrap regime.</span>
+<span class="sd">Additionally, the raw-draw buffers of the in-tree low-rank cores keep only</span>
+<span class="sd">the last ``B`` (buffer size) draws of a longer window, whereas this module</span>
+<span class="sd">accumulates all of them, so a consumer swap is not bit-identical there.</span>
 
 <span class="sd">**Cross-context dtype.** Create buffer state in the same x64 regime you</span>
 <span class="sd">sample in.  Calling ``init`` outside a ``jax.enable_x64()`` context and</span>
@@ -752,7 +750,7 @@
 <span class="sd">    """</span>
 
     <span class="c1"># `count` is scalar, shape (), ambient float dtype. It shadows</span>
-    <span class="c1"># tuple.count (Callable[[Any], int]); see _MomentBlock.</span>
+    <span class="c1"># tuple.count (Callable[[Any], int]); see MomentBlock.</span>
     <span class="n">count</span><span class="p">:</span> <span class="n">Array</span>  <span class="c1"># type: ignore[assignment]</span>
     <span class="n">mean_x</span><span class="p">:</span> <span class="n">Array</span>  <span class="c1"># (d,)</span>
     <span class="n">m2_x</span><span class="p">:</span> <span class="n">Array</span>  <span class="c1"># (d,)  diagonal, sum of squared deviations</span>

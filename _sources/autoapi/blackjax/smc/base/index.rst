@@ -20,6 +20,7 @@ Functions
 
    blackjax.smc.base.init
    blackjax.smc.base.step
+   blackjax.smc.base.temper
    blackjax.smc.base.extend_params
    blackjax.smc.base.map_fn
    blackjax.smc.base.map_kernel
@@ -155,6 +156,14 @@ Module Contents
    :returns: * **new_state** (*SMCState*) -- The new SMCState containing updated particles and weights.
              * **info** (*SMCInfo*) -- An `SMCInfo` object that contains extra information about the SMC
                transition.
+
+
+.. py:function:: temper(tempering_param: float | blackjax.types.Array, loglikelihood: blackjax.types.Array) -> blackjax.types.Array
+
+   Multiply a log-likelihood by a tempering parameter or an increment of it.
+
+   A likelihood to the power 0 is 1, also where the likelihood is zero:
+   ``0 * -inf`` would be NaN there.
 
 
 .. py:function:: extend_params(params: blackjax.types.ArrayLikeTree) -> blackjax.types.ArrayTree

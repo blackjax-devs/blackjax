@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.adaptation.meta_adaptation" href="../meta_adaptation/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -584,11 +584,9 @@ contract is:</p>
 sample-covariance estimator path (<code class="docutils literal notranslate"><span class="pre">sample_covariance_eigh_low_rank</span></code>).
 It is NOT a drop-in for the Fisher-score path (<code class="docutils literal notranslate"><span class="pre">fisher_score_low_rank</span></code>),
 which still takes raw draws; that wiring is deliberate follow-up work.
-Additionally, in the current in-tree <code class="docutils literal notranslate"><span class="pre">window_adaptation</span></code> the wrap-buffer
-normalizes by the full <code class="docutils literal notranslate"><span class="pre">n</span></code> even when <code class="docutils literal notranslate"><span class="pre">n</span> <span class="pre">&gt;</span> <span class="pre">B</span></code> (buffer size); this
-module’s accumulate-all semantics is the correct Stan-reset behavior —
-a future consumer swap is behavior-improving (not bit-identical) in
-the wrap regime.</p>
+Additionally, the raw-draw buffers of the in-tree low-rank cores keep only
+the last <code class="docutils literal notranslate"><span class="pre">B</span></code> (buffer size) draws of a longer window, whereas this module
+accumulates all of them, so a consumer swap is not bit-identical there.</p>
 <p><strong>Cross-context dtype.</strong> Create buffer state in the same x64 regime you
 sample in.  Calling <code class="docutils literal notranslate"><span class="pre">init</span></code> outside a <code class="docutils literal notranslate"><span class="pre">jax.enable_x64()</span></code> context and
 then calling <code class="docutils literal notranslate"><span class="pre">update</span></code> inside one silently degrades merge weights to f32

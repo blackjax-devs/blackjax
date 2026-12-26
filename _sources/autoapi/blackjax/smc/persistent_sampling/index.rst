@@ -71,7 +71,8 @@ Module Contents
    :type log_Z: float | Array
    :param persistent_weights: Normalized weights for all persistent particles, updated for current iteration.
                               Shape is (n_schedule + 1, n_particles), where n_schedule is the number of
-                              tempering steps. Normalized such that they sum to iteration * n_particles.
+                              tempering steps. Normalized such that they sum to
+                              (iteration + 1) * n_particles, the number of persistent particles.
                               Calculated using persistent_log_likelihoods, persistent_log_Z,
                               tempering_schedule, and iteration.
                               NOTE: The weights are calculated on-the-fly, rather than than stored during
@@ -129,7 +130,7 @@ Module Contents
 
 
       Weights for all persistent particles in current iteration, normalized
-      to sum to iteration * n_particles.
+      to sum to (iteration + 1) * n_particles.
 
 
    .. py:property:: num_particles
@@ -316,8 +317,8 @@ Module Contents
    :returns: * **new_state** (*PersistentSMCState*) -- The updated PersistentSMCState with particles, weights, log-likelihoods,
                log normalizing constants, and tempering parameters from all iterations.
                Iteration counter is incremented by 1.
-             * **info** (*PersistentStateInfo*) -- Extra information about the transition: ancestors (resampling indices),
-               ess (effective sample size), and update_info from the MCMC update step.
+             * **info** (*PersistentStateInfo*) -- Extra information about the transition: ancestors (resampling indices)
+               and update_info from the MCMC update step.
 
 
 .. py:function:: build_kernel(logprior_fn: collections.abc.Callable, loglikelihood_fn: collections.abc.Callable, mcmc_step_fn: collections.abc.Callable, mcmc_init_fn: collections.abc.Callable, resampling_fn: collections.abc.Callable, update_strategy: collections.abc.Callable = update_and_take_last, batch_size: int = 0) -> collections.abc.Callable
@@ -428,7 +429,8 @@ Module Contents
    :returns: A ``SamplingAlgorithm`` instance with init and step methods. See
              blackjax.base.SamplingAlgorithm for details.
              The init method has signature
-             (position: ArrayLikeTree) -> PersistentSMCState
+             (position: ArrayLikeTree, rng_key: PRNGKey | None = None) ->
+             PersistentSMCState, where the key is not used.
              The step method has signature
              (rng_key: PRNGKey, state: PersistentSMCState, lmbda: float | Array) ->
              (new_state: PersistentSMCState, info: PersistentStateInfo)

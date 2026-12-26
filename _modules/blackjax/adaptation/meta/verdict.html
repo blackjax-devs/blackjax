@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -519,6 +519,20 @@
 <span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_count_gradients</span><span class="p">(</span><span class="n">adaptation_info</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Leapfrog steps of the warmup, or -1 if ``adaptation_info`` lacks them.</span>
+
+<span class="sd">    By default ``warmup.run()`` returns an ``AdaptationInfo``, which holds the</span>
+<span class="sd">    information of the kernel in its ``info`` field.  An ``adaptation_info_fn`` may</span>
+<span class="sd">    return that information itself.</span>
+<span class="sd">    """</span>
+    <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+    <span class="n">kernel_info</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">adaptation_info</span><span class="p">,</span> <span class="s2">"info"</span><span class="p">,</span> <span class="n">adaptation_info</span><span class="p">)</span>
+    <span class="n">num_steps</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">kernel_info</span><span class="p">,</span> <span class="s2">"num_integration_steps"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">return</span> <span class="o">-</span><span class="mi">1</span> <span class="k">if</span> <span class="n">num_steps</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">num_steps</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span>
+
+
 <div class="viewcode-block" id="extract_meta_verdict">
 <a class="viewcode-back" href="../../../../autoapi/blackjax/adaptation/meta/verdict/index.html#blackjax.adaptation.meta.verdict.extract_meta_verdict">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">extract_meta_verdict</span><span class="p">(</span>
@@ -539,7 +553,6 @@
 
     <span class="n">has_esc</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">has_escalated</span><span class="p">))</span>
     <span class="n">nominal_rank</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">escalation_rank</span><span class="p">))</span>
-    <span class="n">k</span> <span class="o">=</span> <span class="n">nominal_rank</span>  <span class="c1"># kept for clarity; not used in escalation decisions</span>
     <span class="n">budget_used</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">budget_used</span><span class="p">))</span>
     <span class="n">s_gap</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">s_gap_curr</span><span class="p">))</span>
     <span class="n">r2</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">r2_latest</span><span class="p">))</span>
@@ -590,16 +603,6 @@
         <span class="nb">max</span><span class="p">(</span><span class="n">num_warmup_steps</span> <span class="o">-</span> <span class="n">converged_at</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="k">if</span> <span class="n">converged_at</span> <span class="o">&gt;=</span> <span class="mi">0</span> <span class="k">else</span> <span class="mi">0</span>
     <span class="p">)</span>
 
-    <span class="c1"># True gradient count from info stream</span>
-    <span class="n">budget_used_grads</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
-    <span class="k">if</span> <span class="n">adaptation_info</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="n">budget_used_grads</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span>
-                <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">adaptation_info</span><span class="o">.</span><span class="n">num_integration_steps</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-            <span class="p">)</span>
-        <span class="k">except</span> <span class="ne">AttributeError</span><span class="p">:</span>
-            <span class="k">pass</span>
-
     <span class="c1"># Flags — mode_int is observed from the carry, not inferred.</span>
     <span class="n">high_d_r2_mode</span> <span class="o">=</span> <span class="p">{</span>
         <span class="n">_R2_DEFERRED</span><span class="p">:</span> <span class="s2">"deferred"</span><span class="p">,</span>
@@ -619,7 +622,7 @@
     <span class="n">flags</span> <span class="o">=</span> <span class="p">{</span>
         <span class="s2">"reparam_hint"</span><span class="p">:</span> <span class="n">route</span> <span class="o">==</span> <span class="s2">"reparam_suggested"</span><span class="p">,</span>
         <span class="s2">"marginal_s_gap"</span><span class="p">:</span> <span class="n">marginal_s_gap</span><span class="p">,</span>
-        <span class="s2">"wall_cost_discount"</span><span class="p">:</span> <span class="n">k</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="s2">"wall_cost_discount"</span><span class="p">:</span> <span class="n">effective_rank</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
         <span class="s2">"high_d_r2_mode"</span><span class="p">:</span> <span class="n">high_d_r2_mode</span><span class="p">,</span>
         <span class="s2">"mode_coverage"</span><span class="p">:</span> <span class="s2">"single_chain_uncertified"</span><span class="p">,</span>
         <span class="s2">"metric_route_status"</span><span class="p">:</span> <span class="n">metric_route_status</span><span class="p">,</span>
@@ -644,7 +647,7 @@
         <span class="n">exit_reason</span><span class="o">=</span><span class="n">exit_reason</span><span class="p">,</span>
         <span class="n">budget_used_steps</span><span class="o">=</span><span class="n">budget_used</span><span class="p">,</span>
         <span class="n">budget_returned_steps</span><span class="o">=</span><span class="n">budget_returned</span><span class="p">,</span>
-        <span class="n">budget_used_grads</span><span class="o">=</span><span class="n">budget_used_grads</span><span class="p">,</span>
+        <span class="n">budget_used_grads</span><span class="o">=</span><span class="n">_count_gradients</span><span class="p">(</span><span class="n">adaptation_info</span><span class="p">),</span>
         <span class="n">r2_final</span><span class="o">=</span><span class="n">r2</span><span class="p">,</span>
         <span class="n">s_gap_final</span><span class="o">=</span><span class="n">s_gap</span><span class="p">,</span>
         <span class="n">transient_mixing_class</span><span class="o">=</span><span class="s2">"slow"</span> <span class="k">if</span> <span class="n">is_slow</span> <span class="k">else</span> <span class="s2">"fast"</span><span class="p">,</span>
@@ -675,7 +678,10 @@
 <span class="sd">    final_state</span>
 <span class="sd">        Final :class:`~blackjax.adaptation.meta._state.MultiChainMetaAdaptationCoreState` after ``warmup.run()``.</span>
 <span class="sd">    max_grad_budget, num_warmup_steps, adaptation_info</span>
-<span class="sd">        Same semantics as :func:`extract_meta_verdict`.</span>
+<span class="sd">        Same semantics as :func:`extract_meta_verdict`.  ``num_warmup_steps`` is</span>
+<span class="sd">        the number of steps of each chain, as passed to ``warmup.run()``, and the</span>
+<span class="sd">        verdict reports its steps in the same unit.  Gradients are counted over</span>
+<span class="sd">        all chains.</span>
 <span class="sd">    pooled_draws_by_window</span>
 <span class="sd">        Optional per-window pooled draw array exposed for nested-R̂ diagnostics</span>
 <span class="sd">        (shape ``(n_chains, n_per_window, d)`` per window).  Not used internally</span>
@@ -694,8 +700,9 @@
 
     <span class="n">has_esc</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">has_escalated</span><span class="p">))</span>
     <span class="n">nominal_rank</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">escalation_rank</span><span class="p">))</span>
-    <span class="n">k</span> <span class="o">=</span> <span class="n">nominal_rank</span>
-    <span class="n">budget_used</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">budget_used</span><span class="p">))</span>
+    <span class="n">n_chains_actual</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">final_state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>  <span class="c1"># static</span>
+    <span class="c1"># The controller counts the steps of all chains, a warmup those of one chain.</span>
+    <span class="n">budget_used</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">budget_used</span><span class="p">))</span> <span class="o">//</span> <span class="n">n_chains_actual</span>
     <span class="c1"># s_gap fields are NaN in multi-chain path (not the primary signal)</span>
     <span class="n">s_gap</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">s_gap_curr</span><span class="p">))</span>
     <span class="n">r2</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">r2_latest</span><span class="p">))</span>
@@ -703,12 +710,13 @@
     <span class="n">airm_v_prev</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">airm_vel_prev</span><span class="p">))</span>
     <span class="n">airm_v_curr</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">airm_vel_curr</span><span class="p">))</span>
     <span class="n">converged_at</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">converged_at_step</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">converged_at</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="n">converged_at</span> <span class="o">//=</span> <span class="n">n_chains_actual</span>
     <span class="n">is_slow</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">is_slow_mixing</span><span class="p">))</span>
     <span class="n">chain_collinearity_raw</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">chain_collinearity</span><span class="p">))</span>
     <span class="n">unimodality_passed_raw</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">unimodality_passed</span><span class="p">))</span>
     <span class="n">deferred_raw</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">deferred_to_ensemble</span><span class="p">))</span>
     <span class="n">unimodality_flag_count_raw</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">unimodality_flag_count</span><span class="p">))</span>
-    <span class="n">n_chains_actual</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">final_state</span><span class="o">.</span><span class="n">draws_buffer</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>  <span class="c1"># static</span>
 
     <span class="n">lam_np</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">final_state</span><span class="o">.</span><span class="n">inverse_mass_matrix</span><span class="o">.</span><span class="n">lam</span><span class="p">)</span>
     <span class="n">effective_rank</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">lam_np</span> <span class="o">-</span> <span class="mf">1.0</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">_LAM_NONTRIVIAL_TOL</span><span class="p">))</span>
@@ -747,15 +755,6 @@
     <span class="n">budget_returned</span> <span class="o">=</span> <span class="p">(</span>
         <span class="nb">max</span><span class="p">(</span><span class="n">num_warmup_steps</span> <span class="o">-</span> <span class="n">converged_at</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="k">if</span> <span class="n">converged_at</span> <span class="o">&gt;=</span> <span class="mi">0</span> <span class="k">else</span> <span class="mi">0</span>
     <span class="p">)</span>
-
-    <span class="n">budget_used_grads</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
-    <span class="k">if</span> <span class="n">adaptation_info</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="n">budget_used_grads</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span>
-                <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">adaptation_info</span><span class="o">.</span><span class="n">num_integration_steps</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-            <span class="p">)</span>
-        <span class="k">except</span> <span class="ne">AttributeError</span><span class="p">:</span>
-            <span class="k">pass</span>
 
     <span class="n">high_d_r2_mode</span> <span class="o">=</span> <span class="p">{</span>
         <span class="n">_R2_DEFERRED</span><span class="p">:</span> <span class="s2">"deferred"</span><span class="p">,</span>
@@ -843,7 +842,7 @@
     <span class="n">flags</span> <span class="o">=</span> <span class="p">{</span>
         <span class="s2">"reparam_hint"</span><span class="p">:</span> <span class="n">route</span> <span class="o">==</span> <span class="s2">"reparam_suggested"</span><span class="p">,</span>
         <span class="s2">"marginal_s_gap"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>  <span class="c1"># s_gap not primary signal in multi-chain path</span>
-        <span class="s2">"wall_cost_discount"</span><span class="p">:</span> <span class="n">k</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="s2">"wall_cost_discount"</span><span class="p">:</span> <span class="n">effective_rank</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
         <span class="s2">"high_d_r2_mode"</span><span class="p">:</span> <span class="n">high_d_r2_mode</span><span class="p">,</span>
         <span class="s2">"mode_coverage"</span><span class="p">:</span> <span class="n">mode_coverage</span><span class="p">,</span>
         <span class="s2">"metric_route_status"</span><span class="p">:</span> <span class="n">metric_route_status</span><span class="p">,</span>
@@ -878,7 +877,7 @@
         <span class="n">exit_reason</span><span class="o">=</span><span class="n">exit_reason</span><span class="p">,</span>
         <span class="n">budget_used_steps</span><span class="o">=</span><span class="n">budget_used</span><span class="p">,</span>
         <span class="n">budget_returned_steps</span><span class="o">=</span><span class="n">budget_returned</span><span class="p">,</span>
-        <span class="n">budget_used_grads</span><span class="o">=</span><span class="n">budget_used_grads</span><span class="p">,</span>
+        <span class="n">budget_used_grads</span><span class="o">=</span><span class="n">_count_gradients</span><span class="p">(</span><span class="n">adaptation_info</span><span class="p">),</span>
         <span class="n">r2_final</span><span class="o">=</span><span class="n">r2</span><span class="p">,</span>
         <span class="n">s_gap_final</span><span class="o">=</span><span class="n">s_gap</span><span class="p">,</span>
         <span class="n">transient_mixing_class</span><span class="o">=</span><span class="s2">"slow"</span> <span class="k">if</span> <span class="n">is_slow</span> <span class="k">else</span> <span class="s2">"fast"</span><span class="p">,</span>

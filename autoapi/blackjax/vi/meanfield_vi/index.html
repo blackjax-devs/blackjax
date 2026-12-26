@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.vi.fullrank_vi" href="../fullrank_vi/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -512,7 +512,7 @@
 <td><p></p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="#blackjax.vi.meanfield_vi.MFVIInfo" title="blackjax.vi.meanfield_vi.MFVIInfo"><code class="xref py py-obj docutils literal notranslate"><span class="pre">MFVIInfo</span></code></a></p></td>
-<td><p></p></td>
+<td><p>Extra information of the mean-field VI algorithm.</p></td>
 </tr>
 </tbody>
 </table>
@@ -563,7 +563,13 @@
 <dl class="py class">
 <dt class="sig sig-object py" id="blackjax.vi.meanfield_vi.MFVIInfo">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">MFVIInfo</span></span><a class="reference internal" href="../../../../_modules/blackjax/vi/meanfield_vi.html#MFVIInfo"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.vi.meanfield_vi.MFVIInfo" title="Link to this definition">#</a></dt>
-<dd><dl class="py attribute">
+<dd><p>Extra information of the mean-field VI algorithm.</p>
+<dl class="simple">
+<dt>elbo:</dt><dd><p>Estimate of the ELBO of the approximation wrt the target distribution, or of
+the Renyi bound with that objective. It is the value being maximized.</p>
+</dd>
+</dl>
+<dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.vi.meanfield_vi.MFVIInfo.elbo">
 <span class="sig-name descname"><span class="pre">elbo</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a></span><a class="reference internal" href="../../../../_modules/blackjax/vi/meanfield_vi.html#MFVIInfo.elbo"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.vi.meanfield_vi.MFVIInfo.elbo" title="Link to this definition">#</a></dt>
 <dd></dd></dl>

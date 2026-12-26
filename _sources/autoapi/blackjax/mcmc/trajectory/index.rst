@@ -231,7 +231,7 @@ Module Contents
    2. Integrate `num_step` steps in this direction;
    3. If the integration has stopped prematurely, do not update the proposal;
    4. Else if the trajectory is performing a U-turn, return current proposal;
-   5. Else update proposal, `num_steps = num_steps ** rate` and repeat from (1).
+   5. Else update proposal, `num_steps = num_steps * rate` and repeat from (1).
 
    :param trajectory_integrator: A function that runs the symplectic integrators and returns a new proposal
                                  and the integrated trajectory.

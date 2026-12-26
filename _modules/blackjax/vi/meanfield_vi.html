@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -528,6 +528,14 @@
 <div class="viewcode-block" id="MFVIInfo">
 <a class="viewcode-back" href="../../../autoapi/blackjax/vi/meanfield_vi/index.html#blackjax.vi.meanfield_vi.MFVIInfo">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">MFVIInfo</span><span class="p">(</span><span class="n">NamedTuple</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Extra information of the mean-field VI algorithm.</span>
+
+<span class="sd">    elbo:</span>
+<span class="sd">        Estimate of the ELBO of the approximation wrt the target distribution, or of</span>
+<span class="sd">        the Renyi bound with that objective. It is the value being maximized.</span>
+
+<span class="sd">    """</span>
+
 <div class="viewcode-block" id="MFVIInfo.elbo">
 <a class="viewcode-back" href="../../../autoapi/blackjax/vi/meanfield_vi/index.html#blackjax.vi.meanfield_vi.MFVIInfo.elbo">[docs]</a>
     <span class="n">elbo</span><span class="p">:</span> <span class="nb">float</span></div>
@@ -610,7 +618,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">logq_fn</span><span class="p">(</span><span class="n">parameters</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">generate_meanfield_logdensity</span><span class="p">(</span><span class="n">parameters</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">parameters</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
 
-    <span class="n">new_parameters</span><span class="p">,</span> <span class="n">new_opt_state</span><span class="p">,</span> <span class="n">elbo</span> <span class="o">=</span> <span class="n">_elbo_step</span><span class="p">(</span>
+    <span class="n">new_parameters</span><span class="p">,</span> <span class="n">new_opt_state</span><span class="p">,</span> <span class="n">loss</span> <span class="o">=</span> <span class="n">_elbo_step</span><span class="p">(</span>
         <span class="n">rng_key</span><span class="p">,</span>
         <span class="n">parameters</span><span class="p">,</span>
         <span class="n">state</span><span class="o">.</span><span class="n">opt_state</span><span class="p">,</span>
@@ -623,7 +631,7 @@
         <span class="n">stl_estimator</span><span class="o">=</span><span class="n">stl_estimator</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">new_state</span> <span class="o">=</span> <span class="n">MFVIState</span><span class="p">(</span><span class="n">new_parameters</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">new_parameters</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">new_opt_state</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">new_state</span><span class="p">,</span> <span class="n">MFVIInfo</span><span class="p">(</span><span class="n">elbo</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">new_state</span><span class="p">,</span> <span class="n">MFVIInfo</span><span class="p">(</span><span class="o">-</span><span class="n">loss</span><span class="p">)</span></div>
 
 
 
@@ -707,10 +715,10 @@
     <span class="n">sigma</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">,</span> <span class="n">rho</span><span class="p">)</span>
     <span class="n">mu_flatten</span><span class="p">,</span> <span class="n">unravel_fn</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">flatten_util</span><span class="o">.</span><span class="n">ravel_pytree</span><span class="p">(</span><span class="n">mu</span><span class="p">)</span>
     <span class="n">sigma_flat</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">flatten_util</span><span class="o">.</span><span class="n">ravel_pytree</span><span class="p">(</span><span class="n">sigma</span><span class="p">)</span>
-    <span class="n">flatten_sample</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="p">(</span><span class="n">num_samples</span><span class="p">,)</span> <span class="o">+</span> <span class="n">mu_flatten</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">*</span> <span class="n">sigma_flat</span>
-        <span class="o">+</span> <span class="n">mu_flatten</span>
+    <span class="n">eps</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span>
+        <span class="n">rng_key</span><span class="p">,</span> <span class="p">(</span><span class="n">num_samples</span><span class="p">,)</span> <span class="o">+</span> <span class="n">mu_flatten</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">mu_flatten</span><span class="o">.</span><span class="n">dtype</span>
     <span class="p">)</span>
+    <span class="n">flatten_sample</span> <span class="o">=</span> <span class="n">eps</span> <span class="o">*</span> <span class="n">sigma_flat</span> <span class="o">+</span> <span class="n">mu_flatten</span>
     <span class="k">return</span> <span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">unravel_fn</span><span class="p">)(</span><span class="n">flatten_sample</span><span class="p">)</span>
 
 

@@ -151,9 +151,13 @@ Module Contents
        new_state, info = step(rng_key, state)
 
    :param logdensity_fn: The logarithm of the likelihood function for the latent Gaussian model.
-   :param covariance: The covariance of the prior Gaussian density.
+   :param covariance: The covariance of the prior Gaussian density. Not needed with ``cov_svd``.
    :param mean: Mean of the prior Gaussian density. Default is zero.
    :type mean: optional
+   :param cov_svd: The singular value decomposition of the covariance, from
+                   ``svd_from_covariance``.
+   :type cov_svd: optional
+   :param step_size: The step size delta.
 
    :rtype: A ``SamplingAlgorithm``.
 

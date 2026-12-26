@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.mcmc.elliptical_slice" href="../elliptical_slice/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -590,9 +590,8 @@ be re-used to perform Generalized HMC sampling.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>noise_fn</strong> – A function that takes as input the slice variable and outputs a random
-variable used as a noise correction of the persistent slice update.
-The parameter defaults to a random variable with a single atom at 0.</p></li>
+<li><p><strong>noise_fn</strong> – A function that takes a PRNG key and returns a random value, added to
+the persistent slice variable at each step. By default it is always 0.</p></li>
 <li><p><strong>divergence_threshold</strong> – Value of the difference in energy above which we consider that the
 transition is divergent.</p></li>
 </ul>
@@ -626,8 +625,10 @@ one iteration of the velocity verlet integrator with a given step size, making
 the algorithm a good candiate for running many chains in parallel.</p>
 <p class="rubric">Examples</p>
 <p>A new Generalized HMC kernel can be initialized and used with the following code:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">ghmc_kernel</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">ghmc</span><span class="p">(</span><span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">alpha</span><span class="p">,</span> <span class="n">delta</span><span class="p">)</span>
-<span class="n">state</span> <span class="o">=</span> <span class="n">ghmc_kernel</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">ghmc_kernel</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">ghmc</span><span class="p">(</span>
+    <span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">step_size</span><span class="p">,</span> <span class="n">momentum_inverse_scale</span><span class="p">,</span> <span class="n">alpha</span><span class="p">,</span> <span class="n">delta</span>
+<span class="p">)</span>
+<span class="n">state</span> <span class="o">=</span> <span class="n">ghmc_kernel</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">rng_key</span><span class="p">)</span>
 <span class="n">new_state</span><span class="p">,</span> <span class="n">info</span> <span class="o">=</span> <span class="n">ghmc_kernel</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
 </pre></div>
 </div>
@@ -640,9 +641,7 @@ the algorithm a good candiate for running many chains in parallel.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>logdensity_fn</strong> – The log-density function we wish to draw samples from.</p></li>
-<li><p><strong>step_size</strong> – A PyTree of the same structure as the target PyTree (position) with the
-values used for as a step size for each dimension of the target space in
-the velocity verlet integrator.</p></li>
+<li><p><strong>step_size</strong> – The value to use for the step size in the velocity verlet integrator.</p></li>
 <li><p><strong>momentum_inverse_scale</strong> – Legacy usage: a Pytree with the same structure as the targeted
 position variable (or a scalar/1-D array) specifying the per
 dimension inverse <em>scale</em> applied to the persistent momentum
@@ -659,9 +658,8 @@ unchanged.</p></li>
 <li><p><strong>divergence_threshold</strong> – The absolute value of the difference in energy between two states above
 which we say that the transition is divergent. The default value is
 commonly found in other libraries, and yet is arbitrary.</p></li>
-<li><p><strong>noise_fn</strong> – A function that takes as input the slice variable and outputs a random
-variable used as a noise correction of the persistent slice update.
-The parameter defaults to a random variable with a single atom at 0.</p></li>
+<li><p><strong>noise_fn</strong> – A function that takes a PRNG key and returns a random value, added to
+the persistent slice variable at each step. By default it is always 0.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>

@@ -101,7 +101,8 @@ Module Contents
    randomly across folds to prevent fold-assignment bias.
 
    :param logdensity_fn: The log density probability density function from which we wish to sample.
-   :param num_chains: Total number of chains. Must be divisible by ``num_folds``.
+   :param num_chains: Total number of chains. Must be divisible by ``num_folds``, with at
+                      least 2 chains per fold.
    :param num_folds: Number of folds K to split chains into. Default is 4 as in the paper.
    :param step_size_multiplier: Multiplicative factor for the step size heuristic. Default is 0.5 as in
                                 the paper.
@@ -225,6 +226,6 @@ Module Contents
    :param matrix: A PyTree with equal batch shape as the first dimension of every leaf.
                   The PyTree for each batch is flattened into a one dimensional array and
                   these arrays are stacked vertically, giving a matrix with one row
-                  for every batch.
+                  for every batch. At least 2 rows are needed.
 
 

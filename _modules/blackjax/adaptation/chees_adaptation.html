@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -565,6 +565,36 @@
     <span class="n">step</span><span class="p">:</span> <span class="nb">int</span></div>
 </div>
 
+
+
+<span class="nd">@jax</span><span class="o">.</span><span class="n">tree_util</span><span class="o">.</span><span class="n">register_pytree_node_class</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_AdaptationInfoWithFloorFlag</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""What ``adaptation_info_fn`` returned, plus ``floor_clipped_by_cap``.</span>
+
+<span class="sd">    ``adaptation_info_fn`` may return any pytree. Attributes and unpacking are</span>
+<span class="sd">    those of its result.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">wrapped_info</span><span class="p">,</span> <span class="n">floor_clipped_by_cap</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_wrapped_info</span> <span class="o">=</span> <span class="n">wrapped_info</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">floor_clipped_by_cap</span> <span class="o">=</span> <span class="n">floor_clipped_by_cap</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__getattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">):</span>
+        <span class="c1"># Unpickling looks up attributes before the instance has any.</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="o">==</span> <span class="s2">"_wrapped_info"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">AttributeError</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+        <span class="k">return</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_wrapped_info</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">iter</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_wrapped_info</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">tree_flatten</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_wrapped_info</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">floor_clipped_by_cap</span><span class="p">),</span> <span class="kc">None</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">tree_unflatten</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">aux_data</span><span class="p">,</span> <span class="n">children</span><span class="p">):</span>
+        <span class="k">del</span> <span class="n">aux_data</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="o">*</span><span class="n">children</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_mass_matrix_engagement_threshold</span><span class="p">(</span><span class="n">num_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
@@ -1535,23 +1565,10 @@
             <span class="s2">"integration_steps_params"</span><span class="p">:</span> <span class="p">(</span><span class="n">num_leapfrog_steps</span><span class="p">,),</span>
         <span class="p">}</span>
 
-        <span class="c1"># Attach floor_clipped_by_cap diagnostic to final info via a transparent</span>
-        <span class="c1"># wrapper that delegates to the original info but adds the diagnostic flag</span>
-        <span class="c1"># as an additional attribute. This ensures the flag is accessible without</span>
-        <span class="c1"># breaking the existing API.</span>
-        <span class="k">class</span><span class="w"> </span><span class="nc">_AdaptationInfoWrapper</span><span class="p">:</span>
-<span class="w">            </span><span class="sd">"""Transparent wrapper for adaptation info with floor diagnostic flag."""</span>
-
-            <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">info_obj</span><span class="p">,</span> <span class="n">floor_flag</span><span class="p">):</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_wrapped_info</span> <span class="o">=</span> <span class="n">info_obj</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">floor_clipped_by_cap</span> <span class="o">=</span> <span class="n">floor_flag</span>
-
-            <span class="k">def</span><span class="w"> </span><span class="fm">__getattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">):</span>
-                <span class="k">return</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_wrapped_info</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
-
-        <span class="n">enriched_info</span> <span class="o">=</span> <span class="n">_AdaptationInfoWrapper</span><span class="p">(</span><span class="n">info</span><span class="p">,</span> <span class="n">floor_clipped_by_cap</span><span class="p">)</span>
-
-        <span class="k">return</span> <span class="n">AdaptationResults</span><span class="p">(</span><span class="n">last_states</span><span class="p">,</span> <span class="n">parameters</span><span class="p">),</span> <span class="n">enriched_info</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">AdaptationResults</span><span class="p">(</span><span class="n">last_states</span><span class="p">,</span> <span class="n">parameters</span><span class="p">),</span>
+            <span class="n">_AdaptationInfoWithFloorFlag</span><span class="p">(</span><span class="n">info</span><span class="p">,</span> <span class="n">floor_clipped_by_cap</span><span class="p">),</span>
+        <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">AdaptationAlgorithm</span><span class="p">(</span><span class="n">run</span><span class="p">)</span>  <span class="c1"># type: ignore[arg-type]</span></div>
 

@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.mcmc.mala" href="../mala/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -677,8 +677,11 @@ can be initialized and used for a given “step size” delta with the following
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>logdensity_fn</strong> – The logarithm of the likelihood function for the latent Gaussian model.</p></li>
-<li><p><strong>covariance</strong> – The covariance of the prior Gaussian density.</p></li>
+<li><p><strong>covariance</strong> – The covariance of the prior Gaussian density. Not needed with <code class="docutils literal notranslate"><span class="pre">cov_svd</span></code>.</p></li>
 <li><p><strong>mean</strong> (<em>optional</em>) – Mean of the prior Gaussian density. Default is zero.</p></li>
+<li><p><strong>cov_svd</strong> (<em>optional</em>) – The singular value decomposition of the covariance, from
+<code class="docutils literal notranslate"><span class="pre">svd_from_covariance</span></code>.</p></li>
+<li><p><strong>step_size</strong> – The step size delta.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>

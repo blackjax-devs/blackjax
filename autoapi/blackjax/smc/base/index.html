@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.smc.adaptive_tempered" href="../adaptive_tempered/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -490,6 +490,7 @@
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.init"><code class="docutils literal notranslate"><span class="pre">init()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.step"><code class="docutils literal notranslate"><span class="pre">step()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.temper"><code class="docutils literal notranslate"><span class="pre">temper()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.extend_params"><code class="docutils literal notranslate"><span class="pre">extend_params()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.map_fn"><code class="docutils literal notranslate"><span class="pre">map_fn()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.map_kernel"><code class="docutils literal notranslate"><span class="pre">map_kernel()</span></code></a></li>
@@ -533,16 +534,19 @@
 <tr class="row-even"><td><p><a class="reference internal" href="#blackjax.smc.base.step" title="blackjax.smc.base.step"><code class="xref py py-obj docutils literal notranslate"><span class="pre">step</span></code></a>(→ tuple[SMCState, SMCInfo])</p></td>
 <td><p>General SMC sampling step.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.smc.base.extend_params" title="blackjax.smc.base.extend_params"><code class="xref py py-obj docutils literal notranslate"><span class="pre">extend_params</span></code></a>(→ blackjax.types.ArrayTree)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.smc.base.temper" title="blackjax.smc.base.temper"><code class="xref py py-obj docutils literal notranslate"><span class="pre">temper</span></code></a>(→ blackjax.types.Array)</p></td>
+<td><p>Multiply a log-likelihood by a tempering parameter or an increment of it.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.smc.base.extend_params" title="blackjax.smc.base.extend_params"><code class="xref py py-obj docutils literal notranslate"><span class="pre">extend_params</span></code></a>(→ blackjax.types.ArrayTree)</p></td>
 <td><p>Extend parameters to be used for all particles in SMC.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.smc.base.map_fn" title="blackjax.smc.base.map_fn"><code class="xref py py-obj docutils literal notranslate"><span class="pre">map_fn</span></code></a>(→ collections.abc.Callable)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.smc.base.map_fn" title="blackjax.smc.base.map_fn"><code class="xref py py-obj docutils literal notranslate"><span class="pre">map_fn</span></code></a>(→ collections.abc.Callable)</p></td>
 <td><p>Return a batched or vmap'd version of fn applied over a pytree axis.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.smc.base.map_kernel" title="blackjax.smc.base.map_kernel"><code class="xref py py-obj docutils literal notranslate"><span class="pre">map_kernel</span></code></a>(→ collections.abc.Callable)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.smc.base.map_kernel" title="blackjax.smc.base.map_kernel"><code class="xref py py-obj docutils literal notranslate"><span class="pre">map_kernel</span></code></a>(→ collections.abc.Callable)</p></td>
 <td><p>Return a batched or vmap'd n-ary kernel applied over the leading axis.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.smc.base.update_and_take_last" title="blackjax.smc.base.update_and_take_last"><code class="xref py py-obj docutils literal notranslate"><span class="pre">update_and_take_last</span></code></a>(→ tuple[collections.abc.Callable, ...)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.smc.base.update_and_take_last" title="blackjax.smc.base.update_and_take_last"><code class="xref py py-obj docutils literal notranslate"><span class="pre">update_and_take_last</span></code></a>(→ tuple[collections.abc.Callable, ...)</p></td>
 <td><p>Create an MCMC update strategy that runs multiple steps and keeps the last.</p></td>
 </tr>
 </tbody>
@@ -709,6 +713,14 @@ transition.</p></li>
 </dd></dl>
 
 <dl class="py function">
+<dt class="sig sig-object py" id="blackjax.smc.base.temper">
+<span class="sig-name descname"><span class="pre">temper</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tempering_param</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">loglikelihood</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.Array</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">blackjax.types.Array</span></span></span><a class="reference internal" href="../../../../_modules/blackjax/smc/base.html#temper"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.smc.base.temper" title="Link to this definition">#</a></dt>
+<dd><p>Multiply a log-likelihood by a tempering parameter or an increment of it.</p>
+<p>A likelihood to the power 0 is 1, also where the likelihood is zero:
+<code class="docutils literal notranslate"><span class="pre">0</span> <span class="pre">*</span> <span class="pre">-inf</span></code> would be NaN there.</p>
+</dd></dl>
+
+<dl class="py function">
 <dt class="sig sig-object py" id="blackjax.smc.base.extend_params">
 <span class="sig-name descname"><span class="pre">extend_params</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">params</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.ArrayLikeTree</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">blackjax.types.ArrayTree</span></span></span><a class="reference internal" href="../../../../_modules/blackjax/smc/base.html#extend_params"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.smc.base.extend_params" title="Link to this definition">#</a></dt>
 <dd><p>Extend parameters to be used for all particles in SMC.</p>
@@ -837,6 +849,7 @@ peak GPU memory relative to a full <code class="docutils literal notranslate"><s
 </li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.init"><code class="docutils literal notranslate"><span class="pre">init()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.step"><code class="docutils literal notranslate"><span class="pre">step()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.temper"><code class="docutils literal notranslate"><span class="pre">temper()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.extend_params"><code class="docutils literal notranslate"><span class="pre">extend_params()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.map_fn"><code class="docutils literal notranslate"><span class="pre">map_fn()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.smc.base.map_kernel"><code class="docutils literal notranslate"><span class="pre">map_kernel()</span></code></a></li>

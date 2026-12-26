@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.mcmc.marginal_latent_gaussian" href="../marginal_latent_gaussian/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -542,6 +542,9 @@
 </dd>
 <dt>energy_change</dt><dd><p>The difference in energy between the current and previous step.</p>
 </dd>
+<dt>nonans</dt><dd><p>False if the step diverged, i.e. gave a value that is not finite. The chain
+then stays where it was, with a new momentum.</p>
+</dd>
 </dl>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.mcmc.mclmc.MCLMCInfo.logdensity">
@@ -612,12 +615,12 @@ specializes the general kernel.</p>
 users only need to pass <cite>blackjax.mclmc</cite> to SMC, adaptation, etc. algorithms.</p>
 <p class="rubric">Examples</p>
 <p>A new mclmc kernel can be initialized and used with the following code:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">mclmc</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">mcmc</span><span class="o">.</span><span class="n">mclmc</span><span class="o">.</span><span class="n">mclmc</span><span class="p">(</span>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">mclmc</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">mclmc</span><span class="p">(</span>
     <span class="n">logdensity_fn</span><span class="o">=</span><span class="n">logdensity_fn</span><span class="p">,</span>
     <span class="n">L</span><span class="o">=</span><span class="n">L</span><span class="p">,</span>
     <span class="n">step_size</span><span class="o">=</span><span class="n">step_size</span>
 <span class="p">)</span>
-<span class="n">state</span> <span class="o">=</span> <span class="n">mclmc</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">position</span><span class="p">)</span>
+<span class="n">state</span> <span class="o">=</span> <span class="n">mclmc</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">rng_key</span><span class="p">)</span>
 <span class="n">new_state</span><span class="p">,</span> <span class="n">info</span> <span class="o">=</span> <span class="n">mclmc</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
 </pre></div>
 </div>

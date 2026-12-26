@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.smc.persistent_sampling" href="../persistent_sampling/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -518,7 +518,7 @@
 <div class="pst-scrollable-table-container"><table class="autosummary longtable table">
 <tbody>
 <tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.smc.pretuning.esjd" title="blackjax.smc.pretuning.esjd"><code class="xref py py-obj docutils literal notranslate"><span class="pre">esjd</span></code></a>(m)</p></td>
-<td><p>Implements ESJD (expected squared jumping distance). Inner Mahalanobis distance</p></td>
+<td><p>Implements ESJD (expected squared jumping distance): the squared norm</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="#blackjax.smc.pretuning.update_parameter_distribution" title="blackjax.smc.pretuning.update_parameter_distribution"><code class="xref py py-obj docutils literal notranslate"><span class="pre">update_parameter_distribution</span></code></a>(key, ...)</p></td>
 <td><p>Given an existing parameter distribution that was used to mutate previous_particles</p></td>
@@ -565,11 +565,10 @@ The latter represents a parameter per chain for the next mutation step.</p>
 <dl class="py function">
 <dt class="sig sig-object py" id="blackjax.smc.pretuning.esjd">
 <span class="sig-name descname"><span class="pre">esjd</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">m</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../../../../_modules/blackjax/smc/pretuning.html#esjd"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.smc.pretuning.esjd" title="Link to this definition">#</a></dt>
-<dd><p>Implements ESJD (expected squared jumping distance). Inner Mahalanobis distance
-is computed using the Cholesky decomposition of M=LLt, and then inverting L.
-Whenever M is symmetrical definite positive then it must exist a Cholesky Decomposition.
-For example, if M is the Covariance Matrix of Metropolis-Hastings or
-the Inverse Mass Matrix of Hamiltonian Monte Carlo.</p>
+<dd><p>Implements ESJD (expected squared jumping distance): the squared norm
+<code class="docutils literal notranslate"><span class="pre">d'</span> <span class="pre">M</span> <span class="pre">d</span></code> of a jump <code class="docutils literal notranslate"><span class="pre">d</span></code>, times its acceptance probability.</p>
+<p><code class="docutils literal notranslate"><span class="pre">M</span></code> is a symmetric positive definite matrix, for example the inverse mass
+matrix of Hamiltonian Monte Carlo.</p>
 </dd></dl>
 
 <dl class="py function">

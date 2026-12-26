@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.smc.partial_posteriors_path" href="../partial_posteriors_path/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -599,7 +599,8 @@ zero-padded.</p></li>
 <li><p><strong>log_Z</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>Array</em>) – Log normalizing constant in current iteration.</p></li>
 <li><p><strong>persistent_weights</strong> (<em>Array</em>) – Normalized weights for all persistent particles, updated for current iteration.
 Shape is (n_schedule + 1, n_particles), where n_schedule is the number of
-tempering steps. Normalized such that they sum to iteration * n_particles.
+tempering steps. Normalized such that they sum to
+(iteration + 1) * n_particles, the number of persistent particles.
 Calculated using persistent_log_likelihoods, persistent_log_Z,
 tempering_schedule, and iteration.
 NOTE: The weights are calculated on-the-fly, rather than than stored during
@@ -657,7 +658,7 @@ calculated before sampling the new particles.</p></li>
 <dt class="sig sig-object py" id="blackjax.smc.persistent_sampling.PersistentSMCState.persistent_weights">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">persistent_weights</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/smc/persistent_sampling.html#PersistentSMCState.persistent_weights"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.smc.persistent_sampling.PersistentSMCState.persistent_weights" title="Link to this definition">#</a></dt>
 <dd><p>Weights for all persistent particles in current iteration, normalized
-to sum to iteration * n_particles.</p>
+to sum to (iteration + 1) * n_particles.</p>
 </dd></dl>
 
 <dl class="py property">
@@ -881,8 +882,8 @@ constant.</p></li>
 <li><p><strong>new_state</strong> (<em>PersistentSMCState</em>) – The updated PersistentSMCState with particles, weights, log-likelihoods,
 log normalizing constants, and tempering parameters from all iterations.
 Iteration counter is incremented by 1.</p></li>
-<li><p><strong>info</strong> (<em>PersistentStateInfo</em>) – Extra information about the transition: ancestors (resampling indices),
-ess (effective sample size), and update_info from the MCMC update step.</p></li>
+<li><p><strong>info</strong> (<em>PersistentStateInfo</em>) – Extra information about the transition: ancestors (resampling indices)
+and update_info from the MCMC update step.</p></li>
 </ul>
 </p>
 </dd>
@@ -991,7 +992,8 @@ reducing peak GPU memory. <code class="docutils literal notranslate"><span class
 <dd class="field-even"><p>A <code class="docutils literal notranslate"><span class="pre">SamplingAlgorithm</span></code> instance with init and step methods. See
 blackjax.base.SamplingAlgorithm for details.
 The init method has signature
-(position: ArrayLikeTree) -&gt; PersistentSMCState
+(position: ArrayLikeTree, rng_key: PRNGKey | None = None) -&gt;
+PersistentSMCState, where the key is not used.
 The step method has signature
 (rng_key: PRNGKey, state: PersistentSMCState, lmbda: float | Array) -&gt;
 (new_state: PersistentSMCState, info: PersistentStateInfo)</p>

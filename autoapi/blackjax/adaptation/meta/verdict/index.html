@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.adaptation.meta.builders" href="../builders/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../../_static/searchtools.js"></script>
@@ -539,9 +539,18 @@ this field shows where a stopping host would have saved steps.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>final_state</strong> – Final <code class="xref py py-class docutils literal notranslate"><span class="pre">MultiChainMetaAdaptationCoreState</span></code> after <code class="docutils literal notranslate"><span class="pre">warmup.run()</span></code>.</p></li>
-<li><p><strong>max_grad_budget</strong> – Same semantics as <a class="reference internal" href="#blackjax.adaptation.meta.verdict.extract_meta_verdict" title="blackjax.adaptation.meta.verdict.extract_meta_verdict"><code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code></a>.</p></li>
-<li><p><strong>num_warmup_steps</strong> – Same semantics as <a class="reference internal" href="#blackjax.adaptation.meta.verdict.extract_meta_verdict" title="blackjax.adaptation.meta.verdict.extract_meta_verdict"><code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code></a>.</p></li>
-<li><p><strong>adaptation_info</strong> – Same semantics as <a class="reference internal" href="#blackjax.adaptation.meta.verdict.extract_meta_verdict" title="blackjax.adaptation.meta.verdict.extract_meta_verdict"><code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code></a>.</p></li>
+<li><p><strong>max_grad_budget</strong> – Same semantics as <a class="reference internal" href="#blackjax.adaptation.meta.verdict.extract_meta_verdict" title="blackjax.adaptation.meta.verdict.extract_meta_verdict"><code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code></a>.  <code class="docutils literal notranslate"><span class="pre">num_warmup_steps</span></code> is
+the number of steps of each chain, as passed to <code class="docutils literal notranslate"><span class="pre">warmup.run()</span></code>, and the
+verdict reports its steps in the same unit.  Gradients are counted over
+all chains.</p></li>
+<li><p><strong>num_warmup_steps</strong> – Same semantics as <a class="reference internal" href="#blackjax.adaptation.meta.verdict.extract_meta_verdict" title="blackjax.adaptation.meta.verdict.extract_meta_verdict"><code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code></a>.  <code class="docutils literal notranslate"><span class="pre">num_warmup_steps</span></code> is
+the number of steps of each chain, as passed to <code class="docutils literal notranslate"><span class="pre">warmup.run()</span></code>, and the
+verdict reports its steps in the same unit.  Gradients are counted over
+all chains.</p></li>
+<li><p><strong>adaptation_info</strong> – Same semantics as <a class="reference internal" href="#blackjax.adaptation.meta.verdict.extract_meta_verdict" title="blackjax.adaptation.meta.verdict.extract_meta_verdict"><code class="xref py py-func docutils literal notranslate"><span class="pre">extract_meta_verdict()</span></code></a>.  <code class="docutils literal notranslate"><span class="pre">num_warmup_steps</span></code> is
+the number of steps of each chain, as passed to <code class="docutils literal notranslate"><span class="pre">warmup.run()</span></code>, and the
+verdict reports its steps in the same unit.  Gradients are counted over
+all chains.</p></li>
 <li><p><strong>pooled_draws_by_window</strong> – Optional per-window pooled draw array exposed for nested-R̂ diagnostics
 (shape <code class="docutils literal notranslate"><span class="pre">(n_chains,</span> <span class="pre">n_per_window,</span> <span class="pre">d)</span></code> per window).  Not used internally
 — passed through as <code class="docutils literal notranslate"><span class="pre">flags[&quot;pooled_draws_by_window&quot;]</span></code> for the

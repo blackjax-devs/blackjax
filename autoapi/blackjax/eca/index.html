@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.diagnostics" href="../diagnostics/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -561,7 +561,8 @@ len(xs) determines the maximum number of iterations.</p>
 <li><p><strong>num_steps</strong> – number of steps to run</p></li>
 <li><p><strong>num_chains</strong> – number of chains</p></li>
 <li><p><strong>mesh</strong> – mesh for parallelization</p></li>
-<li><p><strong>all_chains_info</strong> – function that takes the state of the system and returns some summary statistics. Will be applied and stored for all the chains at each step so it can be memory intensive.</p></li>
+<li><p><strong>superchain_size</strong> – number of consecutive chains per superchain. If larger than 1, the nested Rhat of the superchains is stored at each step.</p></li>
+<li><p><strong>all_chains_info</strong> – function that takes the position of a chain and returns some summary statistics. Will be applied and stored for all the chains at each step so it can be memory intensive.</p></li>
 <li><p><strong>early_stop</strong> – whether to stop early</p></li>
 </ul>
 </dd>

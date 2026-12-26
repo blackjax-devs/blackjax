@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.adaptation.laps_burn_in" href="../laps_burn_in/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -680,12 +680,12 @@ gates the <code class="docutils literal notranslate"><span class="pre">recompute
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.adaptation.low_rank_adaptation.LowRankAdaptationState.buffer_idx">
-<span class="sig-name descname"><span class="pre">buffer_idx</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/low_rank_adaptation.html#LowRankAdaptationState.buffer_idx"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.low_rank_adaptation.LowRankAdaptationState.buffer_idx" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">buffer_idx</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/low_rank_adaptation.html#LowRankAdaptationState.buffer_idx"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.low_rank_adaptation.LowRankAdaptationState.buffer_idx" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="blackjax.adaptation.low_rank_adaptation.LowRankAdaptationState.background_split">
-<span class="sig-name descname"><span class="pre">background_split</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/low_rank_adaptation.html#LowRankAdaptationState.background_split"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.low_rank_adaptation.LowRankAdaptationState.background_split" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">background_split</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">blackjax.types.Array</span></span><a class="reference internal" href="../../../../_modules/blackjax/adaptation/low_rank_adaptation.html#LowRankAdaptationState.background_split"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.adaptation.low_rank_adaptation.LowRankAdaptationState.background_split" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -750,7 +750,7 @@ each switch) during the main phase.</p>
 <li><p><strong>num_steps</strong> – Total number of warmup steps.</p></li>
 <li><p><strong>early_window</strong> – Fraction of <code class="docutils literal notranslate"><span class="pre">num_steps</span></code> devoted to the early phase (fixed small
 windows of size <code class="docutils literal notranslate"><span class="pre">early_window_size</span></code>). Default <code class="docutils literal notranslate"><span class="pre">0.3</span></code> matches
-nutpie’s <code class="docutils literal notranslate"><span class="pre">early_window</span></code>.</p></li>
+nutpie’s <code class="docutils literal notranslate"><span class="pre">early_window</span></code>; <code class="docutils literal notranslate"><span class="pre">0.0</span></code> starts with the main phase.</p></li>
 <li><p><strong>step_size_window</strong> – Fraction of <code class="docutils literal notranslate"><span class="pre">num_steps</span></code> devoted to the final step-size-only
 phase (no mass-matrix updates). Default <code class="docutils literal notranslate"><span class="pre">0.15</span></code> matches nutpie’s
 <code class="docutils literal notranslate"><span class="pre">step_size_window</span></code>.</p></li>
@@ -846,9 +846,11 @@ nutpie’s <code class="docutils literal notranslate"><span class="pre">mass_mat
 <li><p>warmup compose with <code class="docutils literal notranslate"><span class="pre">jax.vmap</span></code> over chains; see GH #916.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">AdaptationResults.state</span></code> is re-initialised at the optimal translation</p></li>
 <li><p><em>μ</em> = x̄ + σ²⊙ᾱ, so it can be passed directly as the starting state for*</p></li>
-<li><p><em>production sampling.  The last chain state from warmup is available as</em></p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">warmup_info[-1].state</span></code>, and μ* as</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">warmup_info[-1].adaptation_state.mu_star</span></code>.</p></li>
+<li><p><em>production sampling.  A warmup too short to estimate μ</em> (no metric window has*</p></li>
+<li><p><em>ended) returns the last chain state instead.  With the default</em></p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">adaptation_info_fn</span></code>, the chain states are available as</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">warmup_info.state</span></code> and the successive values of μ* as</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">warmup_info.adaptation_state.mu_star</span></code>, one row per step.</p></li>
 </ul>
 </p>
 </dd>

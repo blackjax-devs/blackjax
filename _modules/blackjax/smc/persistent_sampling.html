@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -494,7 +494,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">jax.scipy.special</span><span class="w"> </span><span class="kn">import</span> <span class="n">logsumexp</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">SamplingAlgorithm</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.smc.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">map_fn</span><span class="p">,</span> <span class="n">update_and_take_last</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.smc.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">map_fn</span><span class="p">,</span> <span class="n">temper</span><span class="p">,</span> <span class="n">update_and_take_last</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.smc.from_mcmc</span><span class="w"> </span><span class="kn">import</span> <span class="n">unshared_parameters_and_step_fn</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span><span class="p">,</span> <span class="n">ArrayLikeTree</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">,</span> <span class="n">PRNGKey</span>
 
@@ -555,7 +555,8 @@
 <span class="sd">    persistent_weights: Array</span>
 <span class="sd">        Normalized weights for all persistent particles, updated for current iteration.</span>
 <span class="sd">        Shape is (n_schedule + 1, n_particles), where n_schedule is the number of</span>
-<span class="sd">        tempering steps. Normalized such that they sum to iteration * n_particles.</span>
+<span class="sd">        tempering steps. Normalized such that they sum to</span>
+<span class="sd">        (iteration + 1) * n_particles, the number of persistent particles.</span>
 <span class="sd">        Calculated using persistent_log_likelihoods, persistent_log_Z,</span>
 <span class="sd">        tempering_schedule, and iteration.</span>
 <span class="sd">        NOTE: The weights are calculated on-the-fly, rather than than stored during</span>
@@ -616,7 +617,7 @@
 <a class="viewcode-back" href="../../../autoapi/blackjax/smc/persistent_sampling/index.html#blackjax.smc.persistent_sampling.PersistentSMCState.persistent_weights">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">persistent_weights</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Weights for all persistent particles in current iteration, normalized</span>
-<span class="sd">        to sum to iteration * n_particles."""</span>
+<span class="sd">        to sum to (iteration + 1) * n_particles."""</span>
         <span class="k">return</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span>
             <span class="n">compute_log_persistent_weights</span><span class="p">(</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">persistent_log_likelihoods</span><span class="p">,</span>
@@ -705,7 +706,8 @@
         <span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n_schedule</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">num_particles</span><span class="p">))</span><span class="o">.</span><span class="n">at</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">_eval_all</span><span class="p">)</span>
     <span class="p">)</span>
     <span class="n">padded_particles</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n_schedule</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="o">*</span><span class="n">x</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span><span class="o">.</span><span class="n">at</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">x</span><span class="p">),</span> <span class="n">particles</span>
+        <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n_schedule</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="o">*</span><span class="n">x</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">at</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">x</span><span class="p">),</span>
+        <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">,</span> <span class="n">particles</span><span class="p">),</span>
     <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">PersistentSMCState</span><span class="p">(</span>
@@ -838,7 +840,7 @@
     <span class="c1"># filling with nans</span>
     <span class="n">log_numerator</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
         <span class="n">mask</span><span class="p">,</span>
-        <span class="n">persistent_log_likelihoods</span> <span class="o">*</span> <span class="n">tempering_schedule</span><span class="p">[</span><span class="n">iteration</span><span class="p">],</span>
+        <span class="n">temper</span><span class="p">(</span><span class="n">tempering_schedule</span><span class="p">[</span><span class="n">iteration</span><span class="p">],</span> <span class="n">persistent_log_likelihoods</span><span class="p">),</span>
         <span class="n">jnp</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span>
     <span class="p">)</span>
 
@@ -853,7 +855,7 @@
             <span class="n">mask</span><span class="p">,</span>
             <span class="n">jnp</span><span class="o">.</span><span class="n">logaddexp</span><span class="p">(</span>
                 <span class="n">val</span><span class="p">,</span>
-                <span class="n">tempering_schedule</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">*</span> <span class="n">persistent_log_likelihoods</span>
+                <span class="n">temper</span><span class="p">(</span><span class="n">tempering_schedule</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">persistent_log_likelihoods</span><span class="p">)</span>
                 <span class="o">-</span> <span class="n">persistent_log_Z</span><span class="p">[</span><span class="n">i</span><span class="p">],</span>
             <span class="p">),</span>
             <span class="n">jnp</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span>
@@ -1020,8 +1022,8 @@
 <span class="sd">        log normalizing constants, and tempering parameters from all iterations.</span>
 <span class="sd">        Iteration counter is incremented by 1.</span>
 <span class="sd">    info: PersistentStateInfo</span>
-<span class="sd">        Extra information about the transition: ancestors (resampling indices),</span>
-<span class="sd">        ess (effective sample size), and update_info from the MCMC update step.</span>
+<span class="sd">        Extra information about the transition: ancestors (resampling indices)</span>
+<span class="sd">        and update_info from the MCMC update step.</span>
 
 <span class="sd">    """</span>
 
@@ -1084,7 +1086,6 @@
         <span class="n">iteration</span><span class="o">=</span><span class="n">iteration</span><span class="p">,</span>
     <span class="p">)</span>
 
-    <span class="c1"># calculate effective sample size</span>
     <span class="k">return</span> <span class="n">new_state</span><span class="p">,</span> <span class="n">PersistentStateInfo</span><span class="p">(</span><span class="n">resample_idx</span><span class="p">,</span> <span class="n">update_info</span><span class="p">)</span></div>
 
 
@@ -1212,7 +1213,7 @@
 
         <span class="k">def</span><span class="w"> </span><span class="nf">logposterior_fn</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">ArrayLikeTree</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Array</span><span class="p">:</span>
 <span class="w">            </span><span class="sd">"""Tempered log-posterior function."""</span>
-            <span class="k">return</span> <span class="n">logprior_fn</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="o">+</span> <span class="n">lmbda</span> <span class="o">*</span> <span class="n">loglikelihood_fn</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">logprior_fn</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="o">+</span> <span class="n">temper</span><span class="p">(</span><span class="n">lmbda</span><span class="p">,</span> <span class="n">loglikelihood_fn</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
 
         <span class="n">update_fn_wrapper</span> <span class="o">=</span> <span class="n">partial</span><span class="p">(</span>
             <span class="n">update_fn</span><span class="p">,</span>
@@ -1309,7 +1310,8 @@
 <span class="sd">        A ``SamplingAlgorithm`` instance with init and step methods. See</span>
 <span class="sd">        blackjax.base.SamplingAlgorithm for details.</span>
 <span class="sd">        The init method has signature</span>
-<span class="sd">        (position: ArrayLikeTree) -&gt; PersistentSMCState</span>
+<span class="sd">        (position: ArrayLikeTree, rng_key: PRNGKey | None = None) -&gt;</span>
+<span class="sd">        PersistentSMCState, where the key is not used.</span>
 <span class="sd">        The step method has signature</span>
 <span class="sd">        (rng_key: PRNGKey, state: PersistentSMCState, lmbda: float | Array) -&gt;</span>
 <span class="sd">        (new_state: PersistentSMCState, info: PersistentStateInfo)</span>
@@ -1325,7 +1327,10 @@
         <span class="n">batch_size</span><span class="o">=</span><span class="n">batch_size</span><span class="p">,</span>
     <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">init_fn</span><span class="p">(</span><span class="n">position</span><span class="p">:</span> <span class="n">ArrayLikeTree</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PersistentSMCState</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">init_fn</span><span class="p">(</span>
+        <span class="n">position</span><span class="p">:</span> <span class="n">ArrayLikeTree</span><span class="p">,</span> <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PersistentSMCState</span><span class="p">:</span>
+        <span class="k">del</span> <span class="n">rng_key</span>
         <span class="k">return</span> <span class="n">init</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">loglikelihood_fn</span><span class="p">,</span> <span class="n">n_schedule</span><span class="p">,</span> <span class="n">batch_size</span><span class="o">=</span><span class="n">batch_size</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">step_fn</span><span class="p">(</span>

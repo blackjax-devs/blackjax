@@ -53,6 +53,8 @@ Module Contents
    :param particles: Current particles of the tempered SMC algorithm.
    :type particles: ArrayLikeTree
    :param target_ess: Target effective sample size (ESS) for the next increment of SMC tempering.
+                      When too few particles have a non-zero likelihood to reach it, the
+                      target applies to those particles alone.
    :type target_ess: float | Array
    :param max_delta: Maximum acceptable delta increment.
    :type max_delta: float | Array

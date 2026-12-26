@@ -48,11 +48,11 @@ Module Contents
 
 .. py:function:: esjd(m)
 
-   Implements ESJD (expected squared jumping distance). Inner Mahalanobis distance
-   is computed using the Cholesky decomposition of M=LLt, and then inverting L.
-   Whenever M is symmetrical definite positive then it must exist a Cholesky Decomposition.
-   For example, if M is the Covariance Matrix of Metropolis-Hastings or
-   the Inverse Mass Matrix of Hamiltonian Monte Carlo.
+   Implements ESJD (expected squared jumping distance): the squared norm
+   ``d' M d`` of a jump ``d``, times its acceptance probability.
+
+   ``M`` is a symmetric positive definite matrix, for example the inverse mass
+   matrix of Hamiltonian Monte Carlo.
 
 
 .. py:function:: update_parameter_distribution(key: blackjax.types.PRNGKey, previous_param_samples: blackjax.types.ArrayLikeTree, previous_particles: blackjax.types.ArrayLikeTree, latest_particles: blackjax.types.ArrayLikeTree, measure_of_chain_mixing: collections.abc.Callable, alpha: float, sigma_parameters: blackjax.types.ArrayLikeTree, acceptance_probability: blackjax.types.Array)

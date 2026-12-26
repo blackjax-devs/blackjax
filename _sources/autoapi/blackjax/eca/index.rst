@@ -51,7 +51,8 @@ Module Contents
    :param num_steps: number of steps to run
    :param num_chains: number of chains
    :param mesh: mesh for parallelization
-   :param all_chains_info: function that takes the state of the system and returns some summary statistics. Will be applied and stored for all the chains at each step so it can be memory intensive.
+   :param superchain_size: number of consecutive chains per superchain. If larger than 1, the nested Rhat of the superchains is stored at each step.
+   :param all_chains_info: function that takes the position of a chain and returns some summary statistics. Will be applied and stored for all the chains at each step so it can be memory intensive.
    :param early_stop: whether to stop early
 
    :returns: final state of the system

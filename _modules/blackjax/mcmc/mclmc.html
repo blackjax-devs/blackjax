@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -521,6 +521,9 @@
 <span class="sd">        The difference in kinetic energy between the current and previous step.</span>
 <span class="sd">    energy_change</span>
 <span class="sd">        The difference in energy between the current and previous step.</span>
+<span class="sd">    nonans</span>
+<span class="sd">        False if the step diverged, i.e. gave a value that is not finite. The chain</span>
+<span class="sd">        then stays where it was, with a new momentum.</span>
 <span class="sd">    """</span>
 
 <div class="viewcode-block" id="MCLMCInfo.logdensity">
@@ -669,12 +672,12 @@
 
 <span class="sd">    .. code::</span>
 
-<span class="sd">        mclmc = blackjax.mcmc.mclmc.mclmc(</span>
+<span class="sd">        mclmc = blackjax.mclmc(</span>
 <span class="sd">            logdensity_fn=logdensity_fn,</span>
 <span class="sd">            L=L,</span>
 <span class="sd">            step_size=step_size</span>
 <span class="sd">        )</span>
-<span class="sd">        state = mclmc.init(position)</span>
+<span class="sd">        state = mclmc.init(position, rng_key)</span>
 <span class="sd">        new_state, info = mclmc.step(rng_key, state)</span>
 
 <span class="sd">    Kernels are not jit-compiled by default so you will need to do it manually:</span>
@@ -763,6 +766,9 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">handle_high_energy</span><span class="p">(</span><span class="n">previous_state</span><span class="p">,</span> <span class="n">next_state</span><span class="p">,</span> <span class="n">info</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">cutoff</span><span class="p">):</span>
     <span class="n">new_momentum</span> <span class="o">=</span> <span class="n">generate_unit_vector</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">previous_state</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
+    <span class="c1"># An infinite change is a divergence, which `handle_nans` can no longer see in</span>
+    <span class="c1"># a reverted state.</span>
+    <span class="n">info</span> <span class="o">=</span> <span class="n">info</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span><span class="n">nonans</span><span class="o">=</span><span class="n">info</span><span class="o">.</span><span class="n">nonans</span> <span class="o">&amp;</span> <span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">info</span><span class="o">.</span><span class="n">energy_change</span><span class="p">))</span>
 
     <span class="n">state</span><span class="p">,</span> <span class="n">info</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span>
         <span class="n">jnp</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">info</span><span class="o">.</span><span class="n">energy_change</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">cutoff</span><span class="p">,</span>

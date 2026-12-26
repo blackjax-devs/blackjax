@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -704,7 +704,9 @@
 
         <span class="c1"># Propose a new y</span>
         <span class="n">temp</span> <span class="o">=</span> <span class="n">Gamma_1</span> <span class="o">*</span> <span class="p">(</span><span class="n">U_x</span> <span class="o">/</span> <span class="p">(</span><span class="mf">0.5</span> <span class="o">*</span> <span class="n">delta</span><span class="p">)</span> <span class="o">+</span> <span class="n">U_grad_x</span><span class="p">)</span>
-        <span class="n">temp</span> <span class="o">=</span> <span class="n">temp</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">Gamma_2</span><span class="p">)</span> <span class="o">*</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="n">y_key</span><span class="p">,</span> <span class="n">position_flat</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+        <span class="n">temp</span> <span class="o">=</span> <span class="n">temp</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">Gamma_2</span><span class="p">)</span> <span class="o">*</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span>
+            <span class="n">y_key</span><span class="p">,</span> <span class="n">position_flat</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">position_flat</span><span class="o">.</span><span class="n">dtype</span>
+        <span class="p">)</span>
         <span class="n">y</span> <span class="o">=</span> <span class="n">unravel_fn</span><span class="p">(</span><span class="n">U</span> <span class="o">@</span> <span class="n">temp</span><span class="p">)</span>
 
         <span class="c1"># Bookkeeping</span>
@@ -773,9 +775,14 @@
 <span class="sd">    logdensity_fn</span>
 <span class="sd">        The logarithm of the likelihood function for the latent Gaussian model.</span>
 <span class="sd">    covariance</span>
-<span class="sd">        The covariance of the prior Gaussian density.</span>
+<span class="sd">        The covariance of the prior Gaussian density. Not needed with ``cov_svd``.</span>
 <span class="sd">    mean: optional</span>
 <span class="sd">        Mean of the prior Gaussian density. Default is zero.</span>
+<span class="sd">    cov_svd: optional</span>
+<span class="sd">        The singular value decomposition of the covariance, from</span>
+<span class="sd">        ``svd_from_covariance``.</span>
+<span class="sd">    step_size</span>
+<span class="sd">        The step size delta.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -791,6 +798,8 @@
     <span class="n">U</span><span class="p">,</span> <span class="n">Gamma</span><span class="p">,</span> <span class="n">U_t</span> <span class="o">=</span> <span class="n">cov_svd</span>
 
     <span class="k">if</span> <span class="n">mean</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">covariance</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">covariance</span> <span class="o">=</span> <span class="p">(</span><span class="n">U</span> <span class="o">*</span> <span class="n">Gamma</span><span class="p">)</span> <span class="o">@</span> <span class="n">U_t</span>
         <span class="n">logdensity_fn</span> <span class="o">=</span> <span class="n">generate_mean_shifted_logprob</span><span class="p">(</span><span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">mean</span><span class="p">,</span> <span class="n">covariance</span><span class="p">)</span>
 
     <span class="n">kernel</span> <span class="o">=</span> <span class="n">build_kernel</span><span class="p">(</span><span class="n">cov_svd</span><span class="p">)</span>

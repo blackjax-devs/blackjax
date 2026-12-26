@@ -68,7 +68,7 @@ Module Contents
    .. code::
 
       step = jax.jit(sghmc.step)
-      new_position, info = step(rng_key, position, minibatch, step_size)
+      new_position = step(rng_key, position, minibatch, step_size)
 
    :param grad_estimator: A function that takes a position, a batch of data and returns an estimation
                           of the gradient of the log-density at this position.

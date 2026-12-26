@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -824,7 +824,8 @@
 <span class="sd">        and a small identity matrix (weight: ``5 / denom``), where</span>
 <span class="sd">        ``denom = count + 5 + imm_shrinkage_to_previous``.  When</span>
 <span class="sd">        ``imm_shrinkage_to_previous=0.0`` (default) this reduces to the</span>
-<span class="sd">        standard Stan formula.</span>
+<span class="sd">        standard Stan formula.  A window of one draw has no covariance and</span>
+<span class="sd">        leaves the previous IMM in place.</span>
 
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">mm_state</span><span class="p">,</span> <span class="n">FisherMassMatrixAdaptationState</span><span class="p">):</span>
@@ -858,6 +859,8 @@
                 <span class="o">+</span> <span class="n">beta_prev</span> <span class="o">*</span> <span class="n">previous_imm</span>
                 <span class="o">+</span> <span class="n">beta_ident</span> <span class="o">*</span> <span class="mf">1e-3</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">identity</span><span class="p">(</span><span class="n">d</span><span class="p">)</span>
             <span class="p">)</span>
+
+        <span class="n">inverse_mass_matrix</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">count</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span> <span class="n">inverse_mass_matrix</span><span class="p">,</span> <span class="n">previous_imm</span><span class="p">)</span>
 
         <span class="n">ndims</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">inverse_mass_matrix</span><span class="p">)[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
         <span class="n">new_mm_state</span> <span class="o">=</span> <span class="n">MassMatrixAdaptationState</span><span class="p">(</span><span class="n">inverse_mass_matrix</span><span class="p">,</span> <span class="n">wc_init</span><span class="p">(</span><span class="n">ndims</span><span class="p">))</span>

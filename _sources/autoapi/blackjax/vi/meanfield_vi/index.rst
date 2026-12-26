@@ -47,6 +47,14 @@ Module Contents
 
 
 
+   Extra information of the mean-field VI algorithm.
+
+   elbo:
+       Estimate of the ELBO of the approximation wrt the target distribution, or of
+       the Renyi bound with that objective. It is the value being maximized.
+
+
+
    .. py:attribute:: elbo
       :type:  float
 

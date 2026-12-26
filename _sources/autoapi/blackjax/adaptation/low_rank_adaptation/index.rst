@@ -175,11 +175,11 @@ Module Contents
 
 
    .. py:attribute:: buffer_idx
-      :type:  int
+      :type:  int | blackjax.types.Array
 
 
    .. py:attribute:: background_split
-      :type:  int
+      :type:  int | blackjax.types.Array
 
 
    .. py:attribute:: recompute_counter
@@ -241,7 +241,7 @@ Module Contents
    :param num_steps: Total number of warmup steps.
    :param early_window: Fraction of ``num_steps`` devoted to the early phase (fixed small
                         windows of size ``early_window_size``). Default ``0.3`` matches
-                        nutpie's ``early_window``.
+                        nutpie's ``early_window``; ``0.0`` starts with the main phase.
    :param step_size_window: Fraction of ``num_steps`` devoted to the final step-size-only
                             phase (no mass-matrix updates). Default ``0.15`` matches nutpie's
                             ``step_size_window``.
@@ -325,9 +325,11 @@ Module Contents
              * warmup compose with ``jax.vmap`` over chains; see GH #916.
              * ``AdaptationResults.state`` is re-initialised at the optimal translation
              * *μ* = x̄ + σ²⊙ᾱ, so it can be passed directly as the starting state for*
-             * *production sampling.  The last chain state from warmup is available as*
-             * ``warmup_info[-1].state``, and μ* as
-             * ``warmup_info[-1].adaptation_state.mu_star``.
+             * *production sampling.  A warmup too short to estimate μ* (no metric window has*
+             * *ended) returns the last chain state instead.  With the default*
+             * ``adaptation_info_fn``, the chain states are available as
+             * ``warmup_info.state`` and the successive values of μ* as
+             * ``warmup_info.adaptation_state.mu_star``, one row per step.
 
    .. rubric:: Notes
 

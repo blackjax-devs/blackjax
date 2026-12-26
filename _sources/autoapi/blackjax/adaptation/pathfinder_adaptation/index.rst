@@ -170,8 +170,9 @@ Module Contents
    **PSIS-weighted mixture covariance math** (``imm_estimator="lbfgs_psis_mixture"``):
 
    Multipathfinder produces a mixture of Laplace approximations
-   ``p(theta) approx sum_i w_i * N(mu_i, Sigma_i)`` where ``mu_i`` is path ``i``'s
-   L-BFGS optimum position and ``Sigma_i`` is its L-BFGS inverse-Hessian estimate.
+   ``p(theta) approx sum_i w_i * N(mu_i, Sigma_i)`` where ``Sigma_i`` is path ``i``'s
+   L-BFGS inverse-Hessian estimate and ``mu_i`` is one Newton step with it from the
+   selected iterate.
    Weights ``w_i`` are aggregate (per-path sum) PSIS weights.
 
    By the law of total variance:

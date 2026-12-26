@@ -296,8 +296,8 @@ Module Contents
    ``R = D^{-1/2} C D^{-1/2}`` where ``D = diag(C)``, and ``eigh`` of ``R``
    gives the eigenbasis.
 
-   **Tail handling:** raw (no cutoff masking, no zero-padding) — matching the
-   MEADS implementation.  The G-layer (``meads_adaptation``'s
+   **Tail handling:** raw (no cutoff masking) — matching the MEADS
+   implementation.  The G-layer (``meads_adaptation``'s
    ``low_rank_window_fraction`` / 2·d gate) ensures the estimate is only used
    when the accumulated support suffices.
 
@@ -312,8 +312,8 @@ Module Contents
               ``/ max(count - 1, 1)`` internally).
    :param count: Total number of samples accumulated into ``m2``.  May be a traced
                  JAX integer (safe inside ``jax.lax.scan``).
-   :param max_rank: Number of eigenpairs to return.  Must be a static Python integer and
-                    satisfy ``max_rank ≤ d``.
+   :param max_rank: Number of eigenpairs to return.  Must be a static Python integer.
+                    Above ``d`` the extra pairs have no effect (``U = 0``, ``lam = 1``).
 
    :returns: ``(sigma, U, lam)`` with shapes ``(d,)``, ``(d, max_rank)``,
              ``(max_rank,)``.

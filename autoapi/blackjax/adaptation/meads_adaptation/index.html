@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.adaptation.mclmc_lrd_adaptation" href="../mclmc_lrd_adaptation/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -621,7 +621,8 @@ randomly across folds to prevent fold-assignment bias.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>logdensity_fn</strong> – The log density probability density function from which we wish to sample.</p></li>
-<li><p><strong>num_chains</strong> – Total number of chains. Must be divisible by <code class="docutils literal notranslate"><span class="pre">num_folds</span></code>.</p></li>
+<li><p><strong>num_chains</strong> – Total number of chains. Must be divisible by <code class="docutils literal notranslate"><span class="pre">num_folds</span></code>, with at
+least 2 chains per fold.</p></li>
 <li><p><strong>num_folds</strong> – Number of folds K to split chains into. Default is 4 as in the paper.</p></li>
 <li><p><strong>step_size_multiplier</strong> – Multiplicative factor for the step size heuristic. Default is 0.5 as in
 the paper.</p></li>
@@ -754,7 +755,7 @@ variance.</p>
 <dd class="field-odd"><p><strong>matrix</strong> – A PyTree with equal batch shape as the first dimension of every leaf.
 The PyTree for each batch is flattened into a one dimensional array and
 these arrays are stacked vertically, giving a matrix with one row
-for every batch.</p>
+for every batch. At least 2 rows are needed.</p>
 </dd>
 </dl>
 </dd></dl>

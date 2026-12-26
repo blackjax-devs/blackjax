@@ -81,8 +81,6 @@ Module Contents
    proposal
        The state proposed by the proposal. Typically includes the position and
        momentum.
-   step_size
-       Size of the integration step.
    num_integration_steps
        Number of times we run the symplectic integrator to build the trajectory
 

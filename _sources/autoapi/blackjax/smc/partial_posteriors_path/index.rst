@@ -66,8 +66,10 @@ Module Contents
    The distribution's trajectory includes increasingly adding more
    datapoints to the likelihood. See Section 2.2 of https://arxiv.org/pdf/2007.11936
 
-   :param mcmc_step_fn: A function that computes the log density of the prior distribution
-   :param mcmc_init_fn: A function that returns the probability at a given position.
+   :param mcmc_step_fn: A function that makes one step of the inner MCMC kernel, with the signature
+                        ``(rng_key, state, logdensity_fn, **mcmc_parameters) -> (state, info)``.
+   :param mcmc_init_fn: A function that creates the state of the inner MCMC kernel from a position
+                        and a log-density function.
    :param resampling_fn: A random function that resamples generated particles based of weights
    :param num_mcmc_steps: Number of iterations in the MCMC chain.
    :param mcmc_parameters: A dictionary of parameters to be used by the inner MCMC kernels

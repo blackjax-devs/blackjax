@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.smc" href="../index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8f6293993" />
+  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -631,7 +631,8 @@ step, reducing peak GPU memory relative to a full <code class="docutils literal 
 <dd class="field-even"><p><p>A <code class="docutils literal notranslate"><span class="pre">SamplingAlgorithm</span></code> instance with init and step methods. See
 blackjax.base.SamplingAlgorithm for details.
 The init method has signature
-(position: ArrayLikeTree) -&gt; PersistentSMCState
+(position: ArrayLikeTree, rng_key: PRNGKey | None = None) -&gt;
+PersistentSMCState, where the key is not used.
 The step method has signature
 (rng_key: PRNGKey, state: PersistentSMCState) -&gt;
 (new_state: PersistentSMCState, info: PersistentStateInfo)</p>

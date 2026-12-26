@@ -19,24 +19,26 @@ blackjax.adaptation.metric_recipes
      (situational; requires position *and* gradient samples; see registry
      provenance note for operational guidance).
    - ``"fisher_low_rank"`` — Fisher-divergence-minimising LOW-RANK estimator;
-     requires position *and* gradient samples; needs a ``buffer_size``
-     argument in ``build_core()``.  Algorithm 1 of
+     requires position *and* gradient samples.  Algorithm 1 of
      :cite:p:`seyboldt2026preconditioning` / nutpie's mass-matrix estimator.
    - ``"sample_cov_low_rank"`` — Sample-covariance low-rank estimator (MEADS
-     / Scheme-B form); draws only, no gradients, no regularisation.  Needs a
-     ``buffer_size`` argument in ``build_core()``.
+     / Scheme-B form); draws only, no gradients, no regularisation.
+
+   The two low-rank recipes keep raw draws in a buffer.  As a ``metric=`` argument
+   its size follows from the length of the warmup (:func:`window_buffer_size`);
+   ``build_core()`` needs it as ``buffer_size``.
 
    Usage::
 
        # String sugar (registry lookup):
        wu = staged_adaptation(nuts, logdensity_fn, metric="welford_diag")
 
-       # Low-rank: pre-build the core with buffer_size, then pass to engine:
+       # Low-rank with other settings: pre-build the core, then pass to engine:
        from blackjax.adaptation.metric_recipes import REGISTRY, _build_fisher_low_rank_core
        core = _build_fisher_low_rank_core(buffer_size=256, max_rank=10, gamma=1e-5, cutoff=2.0)
        wu = staged_adaptation(nuts, logdensity_fn, metric=core, schedule_fn=my_schedule_fn)
 
-       # Via the recipe (also needs buffer_size):
+       # Via the recipe (build_core also needs buffer_size):
        recipe = REGISTRY["fisher_low_rank"]
        core = recipe.build_core(buffer_size=256)
        wu = staged_adaptation(nuts, logdensity_fn, metric=core)
@@ -102,6 +104,7 @@ Functions
 .. autoapisummary::
 
    blackjax.adaptation.metric_recipes.seed_low_rank_sigma_from_grad
+   blackjax.adaptation.metric_recipes.window_buffer_size
    blackjax.adaptation.metric_recipes.lookup_recipe
 
 
@@ -198,6 +201,8 @@ Module Contents
                             ``"reset"`` policy.
    :param recompute_counter: Steps since the last metric recompute (for accumulating periodic
                              recompute only).  Always 0 under the default ``"reset"`` policy.
+   :param has_estimate: Whether ``inverse_mass_matrix`` and ``mu_star`` have been estimated from
+                        draws.  Their values cannot tell: an estimate may equal the initial value.
 
 
    .. py:attribute:: inverse_mass_matrix
@@ -217,15 +222,21 @@ Module Contents
 
 
    .. py:attribute:: buffer_idx
-      :type:  int
+      :type:  int | blackjax.types.Array
 
 
    .. py:attribute:: background_split
-      :type:  int
+      :type:  int | blackjax.types.Array
 
 
    .. py:attribute:: recompute_counter
       :type:  int
+
+
+   .. py:attribute:: has_estimate
+      :type:  bool | blackjax.types.Array
+      :value: False
+
 
 
 .. py:function:: seed_low_rank_sigma_from_grad(state: LowRankMetricCoreState, grad: blackjax.types.ArrayLikeTree) -> LowRankMetricCoreState
@@ -260,6 +271,15 @@ Module Contents
              ``inverse_mass_matrix`` updated accordingly (``U``/``lam`` unchanged,
              ``mu_star`` unchanged).
    :rtype: LowRankMetricCoreState
+
+
+.. py:function:: window_buffer_size(num_steps: int) -> int
+
+   Number of draws to keep for a warmup that empties its buffer every window.
+
+   This is the size of a typical large window rather than ``num_steps``, which
+   would allocate ``O(num_steps * d)`` memory. The cores keep the most recent
+   draws of a longer window.
 
 
 .. py:class:: MetricRecipe
@@ -358,17 +378,14 @@ Module Contents
                                         persistence).  Forwarded to
                                         :func:`~blackjax.adaptation.mass_matrix.mass_matrix_adaptation`.
                                         Not supported for ``"fisher_diag"`` or the low-rank recipes
-                                        (``ValueError`` there per ``mass_matrix_adaptation``'s validation).
+                                        (``ValueError``).
       :param initial_inverse_mass_matrix: Optional seed array for the initial inverse mass matrix.  ``None``
                                           (default) uses the standard identity initialisation (``ones(d)``
-                                          for diagonal, ``identity(d)`` for dense).  Ignored for the
-                                          low-rank estimators (``"fisher_low_rank"``, ``"sample_cov_low_rank"``).
+                                          for diagonal, ``identity(d)`` for dense).  Not supported for the
+                                          low-rank recipes (``ValueError``).
       :param buffer_size: Required for low-rank recipes (``"fisher_low_rank"`` and
                           ``"sample_cov_low_rank"``).  Size of the circular draw/gradient
-                          buffer (number of rows).  Use the schedule-derived heuristic in
-                          :func:`~blackjax.adaptation.low_rank_adaptation.window_adaptation_low_rank`
-                          or compute it yourself:
-                          ``min(2 * max(num_steps // 5, 128), max(num_steps, 1))`` for the
+                          buffer (number of rows).  Use :func:`window_buffer_size` for the
                           reset policy; :func:`~blackjax.adaptation.low_rank_adaptation
                           ._accumulating_buffer_capacity` for the accumulating policy.
                           Ignored for diag/dense recipes.
@@ -376,8 +393,9 @@ Module Contents
       :returns: Embeddable init/update/final bundle ready for the engine.
       :rtype: MetricCore
 
-      :raises ValueError: If the estimator tag is not supported, or if ``buffer_size`` is
-          ``None`` for a low-rank estimator.
+      :raises ValueError: If the estimator tag is not supported, if ``buffer_size`` is
+          ``None`` for a low-rank estimator, or if an argument is not
+          supported by the estimator.
 
 
 
@@ -393,8 +411,8 @@ Module Contents
                 - ``"welford_diag"`` (default; reproduces ``window_adaptation`` exactly)
                 - ``"welford_dense"``
                 - ``"fisher_diag"``
-                - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026; needs ``buffer_size``)
-                - ``"sample_cov_low_rank"`` (MEADS/Scheme-B; needs ``buffer_size``)
+                - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026)
+                - ``"sample_cov_low_rank"`` (MEADS/Scheme-B)
 
    :returns: The registered recipe for ``name``.
    :rtype: MetricRecipe
