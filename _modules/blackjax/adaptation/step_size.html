@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g3f8c4f08e" />
+  <meta name="docsearch:version" content="0.1.dev1+g6966eb3cb" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -792,11 +792,11 @@
 
         <span class="n">x_new</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">cond</span><span class="p">(</span><span class="n">bracketing</span><span class="p">,</span> <span class="n">bisect</span><span class="p">,</span> <span class="n">reduce</span><span class="p">,</span> <span class="n">bounds_new</span><span class="p">)</span>
 
-        <span class="n">stepsize</span> <span class="o">=</span> <span class="n">terminated</span> <span class="o">*</span> <span class="n">exp_x</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">terminated</span><span class="p">)</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">x_new</span><span class="p">)</span>
-
         <span class="n">terminated_new</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">jnp</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">acc_rate_new</span> <span class="o">-</span> <span class="n">acc_prob_wanted</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">tolerance</span>
         <span class="p">)</span> <span class="o">|</span> <span class="n">terminated</span>
+        <span class="c1"># Keep the step size that reached the target, not the next guess.</span>
+        <span class="n">stepsize</span> <span class="o">=</span> <span class="n">terminated_new</span> <span class="o">*</span> <span class="n">exp_x</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">terminated_new</span><span class="p">)</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">x_new</span><span class="p">)</span>
 
         <span class="k">return</span> <span class="p">(</span><span class="n">bounds_new</span><span class="p">,</span> <span class="n">terminated_new</span><span class="p">),</span> <span class="n">stepsize</span>
 
