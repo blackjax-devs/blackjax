@@ -32,13 +32,9 @@ def _build_mc_window_schedule(num_steps: int, M: int, actual_rank: int) -> Array
 
     Example (M=8, actual_rank=25, num_steps=312):
         ``n1 = ceil(208 / 8) = 26``.
-        Windows end at steps 1, 27, 66, 124, 265.
-        Steps 27, 66, 124 have n_pool ≥ 208 AND budget_remaining ≥ 50 —
+        Windows end at steps 26, 65, 123, 265.
+        Steps 26, 65, 123 have n_pool ≥ 208 AND budget_remaining ≥ 50 —
         all three are escalation-eligible.
-
-    The ``early_window=0.0`` argument to :func:`build_growing_window_schedule`
-    gives a harmless 1-step early window (due to the ``max(..., 1)`` guard in
-    that function) followed by the main pooled-aware phase.
 
     Parameters
     ----------
@@ -61,7 +57,7 @@ def _build_mc_window_schedule(num_steps: int, M: int, actual_rank: int) -> Array
     n1 = max(-(-min_n_proj // M), 1)  # ceil division, ensure ≥ 1
     return build_growing_window_schedule(
         num_steps,
-        early_window=0.0,  # suppress early phase; harmless 1-step leftover is fine
+        early_window=0.0,  # no early phase
         window_size=n1,
         window_growth=1.5,
     )

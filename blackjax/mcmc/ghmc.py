@@ -114,9 +114,8 @@ def build_kernel(
     Parameters
     ----------
     noise_fn
-        A function that takes as input the slice variable and outputs a random
-        variable used as a noise correction of the persistent slice update.
-        The parameter defaults to a random variable with a single atom at 0.
+        A function that takes a PRNG key and returns a random value, added to
+        the persistent slice variable at each step. By default it is always 0.
     divergence_threshold
         Value of the difference in energy above which we consider that the
         transition is divergent.
@@ -269,8 +268,10 @@ def as_top_level_api(
 
     .. code::
 
-        ghmc_kernel = blackjax.ghmc(logdensity_fn, step_size, alpha, delta)
-        state = ghmc_kernel.init(rng_key, position)
+        ghmc_kernel = blackjax.ghmc(
+            logdensity_fn, step_size, momentum_inverse_scale, alpha, delta
+        )
+        state = ghmc_kernel.init(position, rng_key)
         new_state, info = ghmc_kernel.step(rng_key, state)
 
     We can JIT-compile the step function for better performance
@@ -285,9 +286,7 @@ def as_top_level_api(
     logdensity_fn
         The log-density function we wish to draw samples from.
     step_size
-        A PyTree of the same structure as the target PyTree (position) with the
-        values used for as a step size for each dimension of the target space in
-        the velocity verlet integrator.
+        The value to use for the step size in the velocity verlet integrator.
     momentum_inverse_scale
         Legacy usage: a Pytree with the same structure as the targeted
         position variable (or a scalar/1-D array) specifying the per
@@ -309,9 +308,8 @@ def as_top_level_api(
         which we say that the transition is divergent. The default value is
         commonly found in other libraries, and yet is arbitrary.
     noise_fn
-        A function that takes as input the slice variable and outputs a random
-        variable used as a noise correction of the persistent slice update.
-        The parameter defaults to a random variable with a single atom at 0.
+        A function that takes a PRNG key and returns a random value, added to
+        the persistent slice variable at each step. By default it is always 0.
 
     Returns
     -------

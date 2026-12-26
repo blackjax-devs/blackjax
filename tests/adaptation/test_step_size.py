@@ -1,6 +1,5 @@
 import functools
 
-import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,78 +10,77 @@ from blackjax.adaptation.step_size import (
     bisection_monotonic_fn,
     find_reasonable_step_size,
 )
+from tests.fixtures import BlackJAXTest, std_normal_logdensity
 
 
-class StepSizeTest(chex.TestCase):
-    @chex.all_variants(with_pmap=False)
-    def test_reasonable_step_size(self):
-        def logdensity_fn(x):
-            return -jnp.sum(0.5 * x)
+class StepSizeTest(BlackJAXTest):
+    def test_reasonable_step_size_crosses_target(self):
+        """The search doubles or halves until the acceptance rate crosses the target.
 
-        rng_key = jax.random.key(0)
-        run_key0, run_key1 = jax.random.split(rng_key, 2)
+        Its last two step sizes must therefore lie on opposite sides of it.
+        """
+        reference_state = hmc.init(jnp.full(5, 1.0), std_normal_logdensity)
+        rng_key, target = self.next_key(), 0.65
 
-        init_position = jnp.array([3.0])
-        reference_state = hmc.init(init_position, logdensity_fn)
-
-        inv_mass_matrix = jnp.array([1.0])
-
-        kernel = hmc.build_kernel()
-
-        def kernel_generator(step_size: float):
+        def kernel_generator(step_size):
             return functools.partial(
-                kernel,
-                logdensity_fn=logdensity_fn,
+                hmc.build_kernel(),
+                logdensity_fn=std_normal_logdensity,
                 step_size=step_size,
-                inverse_mass_matrix=inv_mass_matrix,
+                inverse_mass_matrix=jnp.ones(5),
                 num_integration_steps=10,
             )
 
-        # Test that the algorithm actually does something
-        _find_step_size = self.variant(
-            functools.partial(
-                find_reasonable_step_size, kernel_generator=kernel_generator
+        @jax.jit
+        def acceptance_rate(step_size, iteration):
+            key = jax.random.fold_in(rng_key, iteration)
+            return kernel_generator(step_size)(key, reference_state)[1].acceptance_rate
+
+        find_step_size = jax.jit(
+            lambda initial_step_size: find_reasonable_step_size(
+                rng_key, kernel_generator, reference_state, initial_step_size, target
             )
         )
-        epsilon_1 = _find_step_size(
-            run_key0,
-            reference_state=reference_state,
-            initial_step_size=0.01,
-            target_accept=0.95,
-        )
-        assert not epsilon_1 == 1.0
-        assert not epsilon_1 == np.inf
+        # Too small: the search goes up. Too large: it goes down.
+        for initial, direction in ((0.01, 1), (100.0, -1)):
+            with self.subTest(initial_step_size=initial):
+                step_size = float(find_step_size(initial))
+                doublings = direction * np.log2(step_size / initial)
+                iteration = round(doublings)
+                self.assertGreaterEqual(iteration, 1, "the search did not move")
+                np.testing.assert_allclose(doublings, iteration, atol=1e-5)
 
-        # Different target acceptance rate
-        epsilon_2 = _find_step_size(
-            run_key1,
-            reference_state=reference_state,
-            initial_step_size=1.0,
-            target_accept=0.05,
-        )
-        assert not epsilon_2.item == epsilon_1
+                previous = acceptance_rate(step_size / 2.0**direction, iteration - 1)
+                last = acceptance_rate(step_size, iteration)
+                above, below = (previous, last)[::direction]
+                self.assertGreater(float(above), target)
+                self.assertLessEqual(float(below), target)
 
-    @chex.all_variants(with_pmap=False)
     def test_bisection_keeps_step_size_that_reached_target(self):
-        """With acceptance ``exp(-step_size)``, the frozen step size is on target."""
-        target, tolerance = 0.9, 0.03
-        update = bisection_monotonic_fn(target, tolerance=tolerance)
+        """The first step size within tolerance is kept, whatever is measured later."""
+        update = bisection_monotonic_fn(0.8)
 
-        @self.variant
-        def run(initial_step_size):
-            def body(carry, _):
-                state, step_size = carry
-                return update(state, step_size, jnp.exp(-step_size)), None
+        @jax.jit
+        def run(step_size, acceptance_rates):
+            def body(carry, acceptance_rate):
+                carry = update(*carry, acceptance_rate)
+                return carry, carry[1]
 
             state = (jnp.array([-jnp.inf, jnp.inf]), False)
-            carry, _ = jax.lax.scan(body, (state, initial_step_size), length=30)
-            return carry
+            return jax.lax.scan(body, (state, step_size), acceptance_rates)[1]
 
-        # on target at once, reached before bracketing, reached by bisection
-        for initial_step_size in [-np.log(target), 0.025, 5.0]:
-            (_, terminated), step_size = run(initial_step_size)
-            self.assertTrue(terminated)
-            self.assertLess(abs(np.exp(-step_size) - target), tolerance)
+        # Acceptance rates, and log2 of the step size after each of them. From 1.0 the
+        # search doubles or halves until it has a bracket, then takes the midpoint.
+        for name, rates, expected in (
+            ("at once", [0.82, 0.1, 0.99, 0.1, 0.99], [0, 0, 0, 0, 0]),
+            ("while doubling", [0.99, 0.85, 0.78, 0.1, 0.99], [1, 2, 2, 2, 2]),
+            ("while halving", [0.1, 0.75, 0.82, 0.1, 0.99], [-1, -2, -2, -2, -2]),
+            ("by bisection", [0.99, 0.1, 0.99, 0.78, 0.1], [1, 0.5, 0.75, 0.75, 0.75]),
+            ("never", [0.99, 0.1, 0.99, 0.1, 0.99], [1, 0.5, 0.75, 0.625, 0.6875]),
+        ):
+            with self.subTest(target_reached=name):
+                step_sizes = run(1.0, jnp.array(rates))
+                np.testing.assert_allclose(np.log2(step_sizes), expected, atol=1e-6)
 
 
 if __name__ == "__main__":

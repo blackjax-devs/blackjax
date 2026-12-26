@@ -55,9 +55,11 @@ def build_kernel(
     Parameters
     ----------
     mcmc_step_fn
-        A function that computes the log density of the prior distribution
+        A function that makes one step of the inner MCMC kernel, with the signature
+        ``(rng_key, state, logdensity_fn, **mcmc_parameters) -> (state, info)``.
     mcmc_init_fn
-        A function that returns the probability at a given position.
+        A function that creates the state of the inner MCMC kernel from a position
+        and a log-density function.
     resampling_fn
         A random function that resamples generated particles based of weights
     num_mcmc_steps

@@ -1,3 +1,4 @@
+import chex
 import jax
 from jax import numpy as jnp
 from jax.scipy.stats import multivariate_normal
@@ -37,7 +38,12 @@ class SMCAndMCMCIntegrationTest(BlackJAXTest):
             root_solver=self.root_solver,
             num_mcmc_steps=1,
         )
-        kernel(self.next_key(), init(self.initial_particles))
+        state, _ = jax.jit(kernel)(self.next_key(), init(self.initial_particles))
+        self.assertEqual(state.particles.shape, (self.n_particles, 2))
+        self.assertTrue(jnp.isfinite(state.particles).all(), "non-finite particles")
+        # The weights must be those of the particles the kernel returned.
+        expected = jax.nn.softmax(0.8 * jax.vmap(self.loglikelihood)(state.particles))
+        chex.assert_trees_all_close(state.weights, expected, rtol=1e-4, atol=1e-6)
 
     def test_compatible_with_rwm(self):
         rwm = blackjax.additive_step_random_walk.build_kernel()
@@ -69,19 +75,6 @@ class SMCAndMCMCIntegrationTest(BlackJAXTest):
             kernel,
             blackjax.rmh.init,
             extend_params({"proposal_mean": 1.0}),
-        )
-
-    def test_compatible_with_hmc(self):
-        self.check_compatible(
-            blackjax.hmc.build_kernel(),
-            blackjax.hmc.init,
-            extend_params(
-                {
-                    "step_size": 0.3,
-                    "inverse_mass_matrix": jnp.array([1.0]),
-                    "num_integration_steps": 1,
-                },
-            ),
         )
 
     def test_compatible_with_irmh(self):

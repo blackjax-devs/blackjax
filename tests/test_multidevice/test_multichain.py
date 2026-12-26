@@ -57,8 +57,10 @@ class ShardMapMultiChainTest(absltest.TestCase):
 
         sharding = NamedSharding(self.mesh, P("chains"))
 
-        # Build sharded initial states
-        initial_positions = jax.random.normal(init_key, shape=(num_chains, ndims))
+        # Build sharded initial states. Both chains start at the same point, so
+        # only their keys can make them differ.
+        initial_position = jax.random.normal(init_key, shape=(ndims,))
+        initial_positions = jnp.stack([initial_position] * num_chains)
         initial_states = jax.vmap(nuts.init)(initial_positions)
         initial_states = jax.device_put(initial_states, sharding)
 
@@ -91,7 +93,7 @@ class ShardMapMultiChainTest(absltest.TestCase):
         )(sample_keys, initial_states)
 
         self.assertEqual(result.shape, (num_chains, num_steps, ndims))
-        # Chains should diverge — if both produce identical positions the
+        # The chains must differ — if both produce identical positions the
         # key-sharding is broken.
         self.assertFalse(
             np.allclose(np.array(result[0]), np.array(result[1])),

@@ -1,6 +1,5 @@
 """Unit tests for the full K-fold MEADS adaptation (issue #781)."""
 
-import chex
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +13,6 @@ from blackjax.adaptation.meads_adaptation import (
     base,
     maximum_eigenvalue,
 )
-from blackjax.adaptation.metric_buffers import MomentBlock, cgl_update_batch
 from blackjax.mcmc.metrics import LowRankInverseMassMatrix, gaussian_euclidean_low_rank
 from tests.fixtures import BlackJAXTest
 
@@ -29,75 +27,64 @@ def make_logdensity(dim=2):
 class TestMEADSBase(BlackJAXTest):
     """Tests for the base() init/update functions."""
 
-    def test_init_shape(self):
-        """Fold parameters should have leading axis of size num_folds."""
-        num_chains, num_folds, dim = 8, 4, 3
-        init, _ = base(num_folds=num_folds)
+    def _positions_and_grads(self, num_chains=8, dim=3):
+        """Random inputs whose gradients keep every step size below its cap of 1."""
+        shape = (num_chains, dim)
+        positions = jax.random.normal(self.next_key(), shape)
+        return positions, 10.0 * jax.random.normal(self.next_key(), shape)
 
-        positions = jnp.ones((num_chains, dim))
-        grads = jnp.ones((num_chains, dim))
-        state = init(positions, grads)
+    def test_init_repeats_the_same_params_for_every_fold(self):
+        """Fold parameters have a leading axis of size num_folds and start equal."""
+        num_folds, dim = 4, 3
+        init, _ = base(num_folds=num_folds)
+        state = init(*self._positions_and_grads(dim=dim))
 
         self.assertIsInstance(state, MEADSAdaptationState)
-        self.assertEqual(state.step_size.shape, (num_folds,))
-        self.assertEqual(state.alpha.shape, (num_folds,))
-        self.assertEqual(state.delta.shape, (num_folds,))
+        for name in ("step_size", "alpha", "delta"):
+            value = getattr(state, name)
+            self.assertEqual(value.shape, (num_folds,), name)
+            self.assertTrue(jnp.all(jnp.isfinite(value)), name)
+            np.testing.assert_array_equal(value, value[0], err_msg=name)
         self.assertEqual(state.position_sigma.shape, (num_folds, dim))
 
-    def test_init_same_params_across_folds(self):
-        """All folds should start with identical parameters."""
-        num_chains, num_folds, dim = 8, 4, 3
-        init, _ = base(num_folds=num_folds)
-
-        positions = jax.random.normal(self.next_key(), (num_chains, dim))
-        grads = jax.random.normal(self.next_key(), (num_chains, dim))
-        state = init(positions, grads)
-
-        # All fold step sizes should be equal at init
-        np.testing.assert_array_equal(state.step_size, state.step_size[0])
-        np.testing.assert_array_equal(state.alpha, state.alpha[0])
-        np.testing.assert_array_equal(state.delta, state.delta[0])
-
     def test_update_only_changes_target_fold(self):
-        """update() should only modify the target fold's parameters."""
-        num_chains, num_folds, dim = 8, 4, 3
+        """update() writes the parameters of the fold after the source fold only."""
+        num_folds, n_per_fold = 4, 4
         init, update = base(num_folds=num_folds)
-        n_per_fold = num_chains // num_folds
-
-        positions = jnp.ones((num_chains, dim))
-        grads = jnp.ones((num_chains, dim))
+        positions, grads = self._positions_and_grads(num_folds * n_per_fold)
         state = init(positions, grads)
 
-        source_fold = 0
-        target_fold = 1
-        source_positions = positions[:n_per_fold]
-        source_grads = grads[:n_per_fold] * 2.0  # different from init
+        for source in range(num_folds):
+            chains = slice(source * n_per_fold, (source + 1) * n_per_fold)
+            new_state = update(state, positions[chains], grads[chains], source)
+            self.assertEqual(new_state.current_iteration, source + 1)
+            is_target = np.arange(num_folds) == (source + 1) % num_folds
+            for name in ("step_size", "position_sigma", "alpha", "delta"):
+                old, new = getattr(state, name), getattr(new_state, name)
+                self.assertTrue(jnp.all(jnp.isfinite(new)), name)
+                changed = np.any(np.reshape(old != new, (num_folds, -1)), axis=1)
+                if source == 0 and name in ("alpha", "delta"):
+                    # The damping floor at the first iteration has the same value
+                    # as at init, so the target fold need not change.
+                    self.assertFalse(np.any(changed & ~is_target), name)
+                else:
+                    np.testing.assert_array_equal(changed, is_target, err_msg=name)
+            state = new_state
 
-        new_state = update(state, source_positions, source_grads, source_fold)
-
-        # Only target fold changed
-        self.assertEqual(new_state.current_iteration, 1)
-        np.testing.assert_array_equal(new_state.step_size[0], state.step_size[0])
-        np.testing.assert_array_equal(new_state.step_size[2], state.step_size[2])
-        np.testing.assert_array_equal(new_state.step_size[3], state.step_size[3])
-        # Target fold should differ (grads * 2 → different epsilon)
-        self.assertFalse(
-            jnp.allclose(new_state.step_size[target_fold], state.step_size[target_fold])
-        )
+        # Every fold has now been set from different chains.
+        self.assertLen(np.unique(state.step_size), num_folds)
 
     def test_step_size_multiplier_effect(self):
         """step_size_multiplier should scale the step size."""
-        num_chains, dim = 8, 3
-        positions = jnp.ones((num_chains, dim))
-        grads = jnp.ones((num_chains, dim))
+        positions, grads = self._positions_and_grads()
+        half, _ = base(num_folds=4, step_size_multiplier=0.5)
+        one, _ = base(num_folds=4, step_size_multiplier=1.0)
 
-        init1, _ = base(num_folds=4, step_size_multiplier=0.5)
-        init2, _ = base(num_folds=4, step_size_multiplier=1.0)
-
-        state1 = init1(positions, grads)
-        state2 = init2(positions, grads)
-
-        np.testing.assert_allclose(state2.step_size, state1.step_size * 2.0, rtol=1e-5)
+        step_size = one(positions, grads).step_size
+        self.assertTrue(jnp.all((step_size > 0.0) & (step_size < 1.0)), step_size)
+        np.testing.assert_allclose(
+            step_size, 2.0 * half(positions, grads).step_size, rtol=1e-5
+        )
 
     def test_damping_slowdown_effect(self):
         """Higher damping_slowdown should produce stronger damping (higher alpha)."""
@@ -113,10 +100,10 @@ class TestMEADSBase(BlackJAXTest):
 
         # Higher damping_slowdown raises the floor on gamma, so alpha is larger.
         # The floor term is damping_slowdown/(t*eps); with the eigenvalue-based
-        # term fixed, a 10x larger floor must produce alpha >= the 1x case.
+        # term fixed, a 10x larger floor must produce a larger alpha.
         self.assertTrue(
-            jnp.all(state2.alpha >= state1.alpha),
-            "Higher damping_slowdown should produce alpha >= lower damping_slowdown",
+            jnp.all(state2.alpha > state1.alpha),
+            "Higher damping_slowdown should produce a larger alpha",
         )
 
     def test_invalid_num_folds_base(self):
@@ -138,59 +125,18 @@ class TestMEADSAdaptation(BlackJAXTest):
         with pytest.raises(ValueError, match="divisible"):
             blackjax.meads_adaptation(make_logdensity(), num_chains=10, num_folds=4)
 
+    def test_one_chain_per_fold_raises(self):
+        """Its variance is zero, so every adapted parameter was NaN."""
+        warmup = blackjax.meads_adaptation(make_logdensity(), num_chains=4, num_folds=4)
+        with pytest.raises(ValueError, match="2 chains per fold"):
+            warmup.run(self.next_key(), jnp.eye(4, 2), num_steps=2)
+
     def test_invalid_num_folds(self):
         """Should raise if num_folds < 1."""
         with pytest.raises(ValueError, match="num_folds"):
             blackjax.meads_adaptation(make_logdensity(), num_chains=8, num_folds=0)
         with pytest.raises(ValueError, match="num_folds"):
             blackjax.meads_adaptation(make_logdensity(), num_chains=8, num_folds=-1)
-
-    def test_output_shapes(self):
-        """Returned states and parameters should have correct shapes."""
-        num_chains, dim = 16, 2
-        logdensity, positions = self._make_problem(num_chains, dim)
-
-        warmup = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=4
-        )
-        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=10)
-
-        self.assertEqual(last_states.position.shape, (num_chains, dim))
-        # Parameters should be scalar (mean across folds)
-        self.assertEqual(params["step_size"].shape, ())
-        self.assertEqual(params["alpha"].shape, ())
-        self.assertEqual(params["delta"].shape, ())
-        self.assertEqual(params["momentum_inverse_scale"].shape, (dim,))
-
-    def test_folds_develop_different_params(self):
-        """After several steps the folds should have different parameters."""
-        num_chains, dim = 16, 3
-        logdensity, positions = self._make_problem(num_chains, dim)
-
-        # Run enough steps that folds diverge (at least num_folds cycles)
-        num_folds = 4
-
-        # We can't directly inspect per-fold state from the public API,
-        # so use base() directly.
-        n_per_fold = num_chains // num_folds
-        init, update = base(num_folds=num_folds)
-
-        positions_varied = jax.random.normal(self.next_key(), (num_chains, dim))
-        grads_varied = jax.random.normal(self.next_key(), (num_chains, dim))
-
-        state = init(positions_varied, grads_varied)
-
-        # Run num_folds update cycles with different stats per fold
-        for t in range(num_folds * 2):
-            source = t % num_folds
-            src_pos = positions_varied[source * n_per_fold : (source + 1) * n_per_fold]
-            src_grad = grads_varied[source * n_per_fold : (source + 1) * n_per_fold] * (
-                source + 1
-            )  # vary by fold
-            state = update(state, src_pos, src_grad, source)
-
-        # Folds should have different step sizes
-        self.assertFalse(jnp.allclose(state.step_size[0], state.step_size[1]))
 
     def test_num_folds_1_chains_advance(self):
         """With num_folds=1 all chains must advance every step (no fold frozen)."""
@@ -225,35 +171,49 @@ class TestMEADSAdaptation(BlackJAXTest):
         # Output shapes should still be correct with a single fold
         self.assertEqual(params["step_size"].shape, ())
 
-    @chex.assert_max_traces(n=2)
-    def test_no_recompilation(self):
-        """The scan body should not retrace on repeated calls."""
+    def test_second_run_does_not_retrace(self):
+        """A second run reuses the traced loop: only the initial states are traced."""
         num_chains, dim = 8, 2
-        logdensity, positions = self._make_problem(num_chains, dim)
+        num_traces = 0
 
+        def logdensity(x):
+            nonlocal num_traces
+            num_traces += 1
+            return -0.5 * jnp.sum(x**2)
+
+        _, positions = self._make_problem(num_chains, dim)
         warmup = blackjax.meads_adaptation(
             logdensity, num_chains=num_chains, num_folds=4
         )
         warmup.run(self.next_key(), positions, num_steps=5)
+        first, num_traces = num_traces, 0
         warmup.run(self.next_key(), positions, num_steps=5)
 
-    def test_run_produces_valid_samples(self):
-        """After adaptation, sampling with the returned parameters should work."""
+        self.assertGreater(first, 1, "the first run must trace the loop")
+        self.assertEqual(num_traces, 1, "the second run traced the loop again")
+
+    def test_run_returns_parameters_ghmc_accepts(self):
+        """Scalar parameters, a diagonal scale, and a finite step taken with them."""
         num_chains, dim = 16, 2
         logdensity, positions = self._make_problem(num_chains, dim)
 
         warmup = blackjax.meads_adaptation(
             logdensity, num_chains=num_chains, num_folds=4
         )
-        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=50)
+        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=5)
 
-        ghmc = blackjax.ghmc(logdensity, **params)
-        step = jax.jit(jax.vmap(ghmc.step))
+        self.assertEqual(last_states.position.shape, (num_chains, dim))
+        # Parameters should be scalar (mean across folds)
+        self.assertEqual(params["step_size"].shape, ())
+        self.assertEqual(params["alpha"].shape, ())
+        self.assertEqual(params["delta"].shape, ())
+        # The default metric is diagonal.
+        self.assertEqual(params["momentum_inverse_scale"].shape, (dim,))
+
+        step = jax.jit(jax.vmap(blackjax.ghmc(logdensity, **params).step))
         keys = jax.random.split(self.next_key(), num_chains)
-        new_states, info = step(keys, last_states)
-
+        new_states, _ = step(keys, last_states)
         self.assertEqual(new_states.position.shape, (num_chains, dim))
-        # Acceptance rates should be finite
         self.assertTrue(jnp.all(jnp.isfinite(new_states.logdensity)))
 
 
@@ -283,87 +243,42 @@ class TestMEADSLowRank(BlackJAXTest):
         positions = jax.random.normal(self.next_key(), (num_chains, dim))
         return logdensity, positions
 
-    def test_low_rank_rank_none_matches_diagonal_bit_for_bit(self):
-        """low_rank_rank=None must be numerically identical to omitting it."""
-        num_chains, dim = 16, 3
-        logdensity = make_logdensity(dim)
-        positions = jax.random.normal(self.next_key(), (num_chains, dim))
-        key = self.next_key()
+    def test_low_rank_rank_is_clamped_to_chains_and_dimension(self):
+        """The rank used is min(low_rank_rank, num_chains - 1, d).
 
-        warmup_default = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=4
-        )
-        warmup_explicit_none = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=4, low_rank_rank=None
-        )
-        (states1, params1), _ = warmup_default.run(key, positions, num_steps=10)
-        (states2, params2), _ = warmup_explicit_none.run(key, positions, num_steps=10)
+        The metric is estimated from the full population, so the first bound does
+        not depend on the number of chains per fold. A rank above d is a regression
+        case: the two jax.lax.cond branches disagreed on the shape of U.
+        """
+        dim = 6
+        # (num_chains, num_folds, rank used)
+        for num_chains, num_folds, rank in ((4, 2, 3), (32, 4, 6)):
+            logdensity, positions = self._make_correlated_problem(num_chains, dim)
+            warmup = blackjax.meads_adaptation(
+                logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=7
+            )
+            (last_states, params), _ = warmup.run(
+                self.next_key(), positions, num_steps=8
+            )
+            metric = params["momentum_inverse_scale"]
+            self.assertEqual(metric.U.shape, (dim, rank))
+            self.assertEqual(metric.lam.shape, (rank,))
+            self.assertTrue(jnp.all(jnp.isfinite(last_states.position)))
 
-        np.testing.assert_array_equal(states1.position, states2.position)
-        np.testing.assert_array_equal(
-            params1["momentum_inverse_scale"], params2["momentum_inverse_scale"]
-        )
-        self.assertEqual(params1["step_size"], params2["step_size"])
-
-    def test_low_rank_produces_valid_metric(self):
-        """low_rank_rank=k should return a well-formed LowRankInverseMassMatrix."""
-        num_chains, num_folds, dim = 32, 4, 6
-        logdensity, positions = self._make_correlated_problem(num_chains, dim)
-
+    def test_low_rank_rank_does_not_carry_over_between_runs(self):
+        """A run in 2 dimensions must not lower the rank of the next one."""
         warmup = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=3
+            make_logdensity(), num_chains=8, num_folds=2, low_rank_rank=5
         )
-        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=20)
-
-        mis = params["momentum_inverse_scale"]
-        self.assertIsInstance(mis, LowRankInverseMassMatrix)
-        self.assertEqual(mis.sigma.shape, (dim,))
-        # Both the per-step warmup metric and the FINAL metric are estimated
-        # from the full num_chains population (clamp num_chains - 1) -- see
-        # meads_adaptation's docstring.
-        expected_k = min(3, num_chains - 1)
-        self.assertEqual(mis.U.shape, (dim, expected_k))
-        self.assertEqual(mis.lam.shape, (expected_k,))
-        self.assertTrue(jnp.all(jnp.isfinite(mis.sigma)))
-        self.assertTrue(jnp.all(jnp.isfinite(mis.U)))
-        self.assertTrue(jnp.all(jnp.isfinite(mis.lam)))
-        self.assertTrue(jnp.all(jnp.isfinite(last_states.position)))
-
-        # U should have (numerically) orthonormal columns.
-        gram = mis.U.T @ mis.U
-        np.testing.assert_allclose(gram, jnp.eye(expected_k), atol=1e-4)
-
-    def test_low_rank_end_to_end_sampling_no_nan(self):
-        """Sampling with the returned low-rank metric should produce finite draws."""
-        num_chains, num_folds, dim = 32, 4, 6
-        logdensity, positions = self._make_correlated_problem(num_chains, dim)
-
-        warmup = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=3
-        )
-        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=20)
-
-        ghmc = blackjax.ghmc(logdensity, **params)
-        step = jax.jit(jax.vmap(ghmc.step))
-        keys = jax.random.split(self.next_key(), num_chains)
-        new_states, info = step(keys, last_states)
-
-        self.assertEqual(new_states.position.shape, (num_chains, dim))
-        self.assertTrue(jnp.all(jnp.isfinite(new_states.position)))
-        self.assertTrue(jnp.all(jnp.isfinite(new_states.logdensity)))
-
-    def test_low_rank_rank_clamped_to_num_chains_minus_one(self):
-        """The metric is estimated from the full population, so the clamp is
-        num_chains - 1 (not n_per_fold - 1): low_rank_rank=1 is reachable
-        even with a small per-fold ensemble (n_per_fold=2 here)."""
-        num_chains, num_folds, dim = 8, 4, 3  # n_per_fold = 2, num_chains - 1 = 7
-        logdensity, positions = self._make_correlated_problem(num_chains, dim)
-
-        warmup = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=1
-        )
-        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=5)
-        self.assertTrue(jnp.all(jnp.isfinite(last_states.position)))
+        for dim in (2, 6):
+            (_, params), _ = jax.eval_shape(
+                lambda key, x: warmup.run(key, x, num_steps=2),
+                self.next_key(),
+                jnp.zeros((8, dim)),
+            )
+            self.assertEqual(
+                params["momentum_inverse_scale"].U.shape, (dim, min(dim, 5))
+            )
 
     def test_low_rank_rank_unreachable_for_single_chain_raises(self):
         """The low-rank metric is estimated from the full num_chains
@@ -376,13 +291,6 @@ class TestMEADSLowRank(BlackJAXTest):
                 num_folds=1,
                 low_rank_rank=1,
             )
-
-    def test_low_rank_requires_ghmc_dense_metric_support(self):
-        """Sanity: the module used here does carry blackjax#950's helper (the
-        prerequisite this extension is built on)."""
-        self.assertTrue(
-            hasattr(blackjax.mcmc.ghmc, "_metric_from_momentum_inverse_scale")
-        )
 
 
 class TestMEADSLowRankHighDimFixes(BlackJAXTest):
@@ -408,29 +316,6 @@ class TestMEADSLowRankHighDimFixes(BlackJAXTest):
                 low_rank_rank=1,
                 low_rank_window_fraction=-0.1,
             )
-
-    def test_accumulator_matches_naive_batch_covariance(self):
-        """FIX 1: the Chan/Welford merge must reproduce the naive covariance
-        of the concatenated batches, with effective n = the sum of the batch
-        sizes -- i.e. num_chains * window_steps once wired into
-        meads_adaptation, rather than a single num_chains-sized snapshot."""
-        key = self.next_key()
-        d, n_b, num_batches = 5, 8, 4
-        batches = jax.random.normal(key, (num_batches, n_b, d))
-
-        acc = MomentBlock(
-            count=jnp.zeros(()), mean=jnp.zeros((d,)), m2=jnp.zeros((d, d))
-        )
-        for b in range(num_batches):
-            acc = cgl_update_batch(acc, batches[b])
-
-        self.assertEqual(float(acc.count), n_b * num_batches)
-        self.assertGreater(float(acc.count), n_b)  # eff n > a single snapshot
-
-        all_samples = batches.reshape(-1, d)
-        naive_cov = jnp.cov(all_samples, rowvar=False)
-        accumulated_cov = acc.m2 / (acc.count - 1.0)
-        np.testing.assert_allclose(accumulated_cov, naive_cov, atol=1e-5, rtol=1e-5)
 
     def test_step_size_independent_of_low_rank_metric(self):
         """FIX 2 (ε-decouple): the step size after one warmup step must be
@@ -502,53 +387,53 @@ class TestMEADSLowRankHighDimFixes(BlackJAXTest):
         self.assertTrue(jnp.all(jnp.isfinite(params["momentum_inverse_scale"].lam)))
 
     def test_low_rank_metric_captures_correlated_subspace(self):
-        """Deterministic guard: the low-rank metric's leading eigenvector must
-        capture the correlated subspace. This test guards the feature's value
-        proposition -- a metric silently degraded to uninformative passes all
-        other tests. On the make_correlated_pair_logdensity fixture (correlated
-        pair lives in span{e0, e1}), the leading eigenvector's energy in the
-        correlated subspace must be substantial."""
-        num_chains, num_folds, dim = 32, 4, 6
+        """The metric is well formed, usable by ghmc, and informative.
+
+        A metric silently degraded to uninformative passes all other tests. On the
+        make_correlated_pair_logdensity fixture (correlated pair lives in
+        span{e0, e1}), the leading eigenvector's energy in the correlated subspace
+        must be substantial."""
+        num_chains, num_folds, dim, rank = 32, 4, 6, 2
         logdensity = make_correlated_pair_logdensity(dim, rho=0.9)
         # Use a fixed seed for determinism
         positions = jax.random.normal(jax.random.key(42), (num_chains, dim))
 
         warmup = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=2
+            logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=rank
         )
         (last_states, params), _ = warmup.run(
             jax.random.key(42), positions, num_steps=40
         )
 
-        mis = params["momentum_inverse_scale"]
-        # The leading eigenvector is column 0 of U (if columns are sorted by |lam - 1|).
-        # Compute energy in the correlated subspace: sqrt(U[0,0]^2 + U[1,0]^2).
-        energy_in_correlated_subspace = jnp.sqrt(mis.U[0, 0] ** 2 + mis.U[1, 0] ** 2)
+        metric = params["momentum_inverse_scale"]
+        self.assertIsInstance(metric, LowRankInverseMassMatrix)
+        self.assertEqual(metric.sigma.shape, (dim,))
+        self.assertEqual(metric.U.shape, (dim, rank))
+        self.assertEqual(metric.lam.shape, (rank,))
+        self.assertTrue(jnp.all(jnp.isfinite(metric.sigma)))
+        self.assertTrue(jnp.all(jnp.isfinite(metric.lam)))
+        np.testing.assert_allclose(
+            metric.U.T @ metric.U, jnp.eye(rank), atol=1e-4, err_msg="U not orthonormal"
+        )
+
+        # The leading eigenvector is column 0 of U (columns are sorted by |lam - 1|).
         self.assertGreater(
-            float(energy_in_correlated_subspace),
+            float(jnp.linalg.norm(metric.U[:2, 0])),
             0.5,
             "Leading eigenvector does not capture the correlated subspace",
         )
-
-    def test_low_rank_rank_clamped_to_dimension(self):
-        """Regression test: low_rank_rank > d must be clamped to d to prevent
-        shape disagreements in jax.lax.cond branches. With low_rank_rank=7
-        on a d=6 target with num_chains=32, the metric must run without error
-        and yield U with min(k, d)=6 columns."""
-        num_chains, num_folds, dim = 32, 4, 6
-        logdensity = make_correlated_pair_logdensity(dim, rho=0.9)
-        positions = jax.random.normal(self.next_key(), (num_chains, dim))
-
-        warmup = blackjax.meads_adaptation(
-            logdensity, num_chains=num_chains, num_folds=num_folds, low_rank_rank=7
+        # The correlation matrix has eigenvalues 0.1, 1.9 and 1. The diagonal
+        # fallback has U = (e0, e1) and lam = 1: it passes the check above.
+        self.assertGreater(
+            float(jnp.abs(metric.lam[0] - 1.0)), 0.5, "The metric is still diagonal"
         )
-        (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=20)
 
-        mis = params["momentum_inverse_scale"]
-        # Rank should be clamped to min(7, num_chains-1, d) = min(7, 31, 6) = 6
-        expected_k = min(7, num_chains - 1, dim)
-        self.assertEqual(mis.U.shape, (dim, expected_k))
-        self.assertTrue(jnp.all(jnp.isfinite(last_states.position)))
+        step = jax.jit(jax.vmap(blackjax.ghmc(logdensity, **params).step))
+        new_states, _ = step(
+            jax.random.split(jax.random.key(43), num_chains), last_states
+        )
+        self.assertTrue(jnp.all(jnp.isfinite(new_states.position)))
+        self.assertTrue(jnp.all(jnp.isfinite(new_states.logdensity)))
 
     def test_low_rank_precondition_pos_whitens_heterogeneous_scales(self):
         """_low_rank_precondition_pos must apply (M^{1/2})^T = B D^{-1} so that

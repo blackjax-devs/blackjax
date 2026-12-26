@@ -52,6 +52,7 @@ import jax.numpy as jnp
 
 import blackjax.mcmc.hmc as hmc
 import blackjax.mcmc.metrics as metrics
+import blackjax.mcmc.trajectory as trajectory
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
 from blackjax.mcmc.integrators import IntegratorState
 from blackjax.mcmc.proposal import safe_energy_diff
@@ -178,10 +179,9 @@ def _step(
         integrator_state, alpha, aux, logdensity_fn, metric
     )
 
-    initial_energy = -logdensity + metric.kinetic_energy(momentum)
-    proposal_energy = -proposal_state.logdensity + metric.kinetic_energy(
-        proposal_state.momentum
-    )
+    energy_fn = trajectory.hmc_energy(metric.kinetic_energy)
+    initial_energy = energy_fn(integrator_state)
+    proposal_energy = energy_fn(proposal_state)
     delta_energy = safe_energy_diff(initial_energy, proposal_energy)
     is_diverging = -delta_energy > divergence_threshold
 

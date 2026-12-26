@@ -28,7 +28,7 @@ from blackjax.adaptation.mclmc_adaptation import (
     mclmc_find_L_and_step_size,
 )
 from blackjax.mcmc.integrators import isokinetic_mclachlan
-from blackjax.mcmc.mclmc import build_kernel
+from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel
 from blackjax.mcmc.mclmc import init as mclmc_init
 
 # ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ def _cliff_target(x):
     return jnp.log(jnp.maximum(1.0 - jnp.sum(x**2) * 1e35, 0.0))
 
 
-def _run_adaptation(target, ss_init, num_steps=200, frac1=0.5, frac2=0.5, frac3=0.0):
+def _run_adaptation(target, ss_init, num_steps=4, frac1=0.5, frac2=0.5, frac3=0.0):
     kernel = build_kernel(integrator=isokinetic_mclachlan)
     init_key, tune_key = jax.random.split(jax.random.key(0))
     state = mclmc_init(jnp.zeros(_DIM), target, init_key)
@@ -90,7 +90,7 @@ def test_jaxtap_recipe_fires_on_cliff():
         select_ys=lambda ys: ys[0],  # the single divergence-flag leaf
         alert_ys=lambda e: "divergence" if e.value else None,
     ) as rec:
-        _run_adaptation(_cliff_target, ss_init=10.0, num_steps=200)
+        _run_adaptation(_cliff_target, ss_init=10.0)
 
     output_events = [e for e in rec.events if e.kind == "output"]
     divergent = [e for e in output_events if e.value]
@@ -105,6 +105,25 @@ def test_jaxtap_recipe_fires_on_cliff():
     # Spot-check: step index 0 should be divergent on the cliff
     first_output = output_events[0]
     assert first_output.step == 0, f"unexpected first step index: {first_output.step}"
+    assert len(divergent) == 4, "every step diverges on the cliff"
+
+
+def test_reported_number_of_steps_is_the_number_taken():
+    """5 steps for the preconditioner are followed by round(5 / 3) = 2 more."""
+
+    def counting_kernel(
+        rng_key, state, logdensity_fn, inverse_mass_matrix, L, step_size
+    ):
+        del rng_key, logdensity_fn, inverse_mass_matrix, L, step_size
+        state = state._replace(position=state.position + 1.0)
+        return state, MCLMCInfo(state.logdensity, 0.1, 0.1, True)
+
+    target = lambda x: -0.5 * jnp.sum(x**2)
+    state = mclmc_init(jnp.zeros(_DIM), target, jax.random.key(0))
+    state, _, num_steps = mclmc_find_L_and_step_size(
+        counting_kernel, 50, state, jax.random.key(1), target, frac_tune3=0.0
+    )
+    assert num_steps == state.position[0] == 12
 
 
 def test_make_adaptation_l_ignores_degenerate_ess_dims(monkeypatch):

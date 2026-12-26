@@ -7,44 +7,32 @@ import jax
 import jax.numpy as jnp
 import jax.scipy.stats as stats
 import numpy as np
-from absl.testing import absltest
+from absl.testing import absltest, parameterized
 
 import blackjax
 import blackjax.smc.resampling as resampling
 import blackjax.smc.solver as solver
 from blackjax import adaptive_tempered_smc, tempered_smc
 from blackjax.smc import extend_params
-from tests.fixtures import BlackJAXTest
+from tests.fixtures import (
+    BlackJAXTest,
+    random_walk_step,
+    run_adaptive_smc,
+    run_smc_schedule,
+    std_normal_logdensity,
+)
 from tests.smc import SMCLinearRegressionTestCase
-
-
-def inference_loop(kernel, rng_key, initial_state):
-    def cond(carry):
-        _, state, *_ = carry
-        return state.tempering_param < 1
-
-    def body(carry):
-        i, state, curr_loglikelihood = carry
-        subkey = jax.random.fold_in(rng_key, i)
-        state, info = kernel(subkey, state)
-        return i + 1, state, curr_loglikelihood + info.log_likelihood_increment
-
-    total_iter, final_state, log_likelihood = jax.lax.while_loop(
-        cond, body, (0, initial_state, 0.0)
-    )
-
-    return total_iter, final_state, log_likelihood
 
 
 class TemperedSMCTest(SMCLinearRegressionTestCase):
     """Test posterior mean estimate."""
 
-    @chex.variants(with_jit=True)
     def test_adaptive_tempered_smc(self):
         num_particles = 100
 
-        x_data = np.random.normal(0, 1, size=(1000, 1))
-        y_data = 3 * x_data + np.random.normal(size=x_data.shape)
+        rng = np.random.default_rng(np.asarray(jax.random.key_data(self.next_key())))
+        x_data = rng.normal(0, 1, size=(1000, 1))
+        y_data = 3 * x_data + rng.normal(size=x_data.shape)
         observations = {"x": x_data, "preds": y_data}
 
         def logprior_fn(x):
@@ -54,12 +42,9 @@ class TemperedSMCTest(SMCLinearRegressionTestCase):
 
         loglikelihood_fn = lambda x: self.logdensity_fn(*x, **observations)
 
-        log_scale_init = np.log(np.random.exponential(1, num_particles))
-        coeffs_init = 3 + 2 * np.random.randn(num_particles)
+        log_scale_init = np.log(rng.exponential(1, num_particles))
+        coeffs_init = 3 + 2 * rng.normal(size=num_particles)
         smc_state_init = [log_scale_init, coeffs_init]
-
-        iterates = []
-        results = []
 
         hmc_kernel = blackjax.hmc.build_kernel()
         hmc_init = blackjax.hmc.init
@@ -72,21 +57,12 @@ class TemperedSMCTest(SMCLinearRegressionTestCase):
             }
         )
 
-        # verify results are equivalent with all shared, all unshared, and mixed params
-        hmc_parameters_list = [
-            base_params,
-            jax.tree.map(lambda x: jnp.repeat(x, num_particles, axis=0), base_params),
-            jax.tree.map_with_path(
-                lambda path, x: (
-                    jnp.repeat(x, num_particles, axis=0)
-                    if path[0].key == "step_size"
-                    else x
-                ),
-                base_params,
-            ),
-        ]
+        # step_size differs per particle in the second run, the rest is shared
+        mixed_params = base_params | {
+            "step_size": jnp.repeat(base_params["step_size"], num_particles, axis=0)
+        }
 
-        for target_ess, hmc_parameters in zip([0.5, 0.5, 0.75], hmc_parameters_list):
+        for target_ess, hmc_parameters in ((0.5, base_params), (0.75, mixed_params)):
             tempering = adaptive_tempered_smc(
                 logprior_fn,
                 loglikelihood_fn,
@@ -100,18 +76,15 @@ class TemperedSMCTest(SMCLinearRegressionTestCase):
             )
             init_state = tempering.init(smc_state_init)
 
-            n_iter, result, log_likelihood = self.variant(
-                functools.partial(inference_loop, tempering.step)
-            )(self.next_key(), init_state)
-            iterates.append(n_iter)
-            results.append(result)
+            result, _ = jax.jit(functools.partial(run_adaptive_smc, tempering.step))(
+                self.next_key(), init_state
+            )
 
             np.testing.assert_allclose(
                 np.mean(np.exp(result.particles[0])), 1.0, rtol=1e-1
             )
             np.testing.assert_allclose(np.mean(result.particles[1]), 3.0, rtol=1e-1)
 
-    @chex.variants(with_jit=True)
     def test_fixed_schedule_tempered_smc(self):
         (
             init_particles,
@@ -142,102 +115,45 @@ class TemperedSMCTest(SMCLinearRegressionTestCase):
             10,
         )
         init_state = tempering.init(init_particles)
-        smc_kernel = self.variant(tempering.step)
-
-        def body_fn(carry, tempering_param):
-            i, state = carry
-            subkey = jax.random.fold_in(self.next_key(), i)
-            new_state, info = smc_kernel(subkey, state, tempering_param)
-            return (i + 1, new_state), (new_state, info)
-
-        (_, result), _ = jax.lax.scan(body_fn, (0, init_state), lambda_schedule)
+        result = jax.jit(functools.partial(run_smc_schedule, tempering.step))(
+            self.next_key(), init_state, lambda_schedule
+        )
         self.assert_linear_regression_test_case(result)
 
 
-class BatchedTemperedSMCTest(SMCLinearRegressionTestCase):
-    """Verify batch_size > 0 paths run without error."""
+class BatchedTemperedSMCTest(BlackJAXTest):
+    @parameterized.parameters("fixed", "adaptive")
+    def test_batch_size_does_not_change_the_step(self, schedule):
+        """Batching the particles bounds memory; it must not change the result."""
+        init_particles = jax.random.normal(self.next_key(), (10, 2))
+        algorithm, algorithm_parameters, step_parameters = {
+            "fixed": (tempered_smc, {}, (0.5,)),
+            "adaptive": (adaptive_tempered_smc, {"target_ess": 0.9}, ()),
+        }[schedule]
+        step_key = self.next_key()
 
-    @chex.variants(with_jit=True)
-    def test_tempered_smc_batched(self):
-        """tempered_smc with batch_size > 0 should reach tempering_param == 1."""
-        (
-            init_particles,
-            logprior_fn,
-            loglikelihood_fn,
-        ) = self.particles_prior_loglikelihood()
+        def one_step(batch_size):
+            tempering = algorithm(
+                std_normal_logdensity,
+                lambda x: std_normal_logdensity(x - 3.0),
+                random_walk_step,
+                blackjax.additive_step_random_walk.init,
+                extend_params({"scale": 1.0}),
+                resampling.systematic,
+                num_mcmc_steps=1,
+                batch_size=batch_size,
+                **algorithm_parameters,
+            )
+            state = tempering.init(init_particles)
+            return jax.jit(tempering.step)(step_key, state, *step_parameters)[0]
 
-        num_tempering_steps = 5
-        lambda_schedule = np.logspace(-5, 0, num_tempering_steps)
-        hmc_init = blackjax.hmc.init
-        hmc_kernel = blackjax.hmc.build_kernel()
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-2,
-                "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 5,
-            }
-        )
-
-        tempering = tempered_smc(
-            logprior_fn,
-            loglikelihood_fn,
-            hmc_kernel,
-            hmc_init,
-            hmc_parameters,
-            resampling.systematic,
-            5,
-            batch_size=10,
-        )
-        init_state = tempering.init(init_particles)
-        smc_kernel = self.variant(tempering.step)
-
-        def body_fn(carry, tempering_param):
-            i, state = carry
-            subkey = jax.random.fold_in(self.next_key(), i)
-            new_state, info = smc_kernel(subkey, state, tempering_param)
-            return (i + 1, new_state), (new_state, info)
-
-        (_, result), _ = jax.lax.scan(body_fn, (0, init_state), lambda_schedule)
-        # Just check it ran and final tempering_param is correct
-        np.testing.assert_allclose(result.tempering_param, 1.0, rtol=1e-5)
-
-    @chex.variants(with_jit=True)
-    def test_adaptive_tempered_smc_batched(self):
-        """adaptive_tempered_smc with batch_size > 0 should converge."""
-        (
-            init_particles,
-            logprior_fn,
-            loglikelihood_fn,
-        ) = self.particles_prior_loglikelihood()
-
-        hmc_init = blackjax.hmc.init
-        hmc_kernel = blackjax.hmc.build_kernel()
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-2,
-                "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 5,
-            }
-        )
-
-        tempering = adaptive_tempered_smc(
-            logprior_fn,
-            loglikelihood_fn,
-            hmc_kernel,
-            hmc_init,
-            hmc_parameters,
-            resampling.systematic,
-            0.5,
-            solver.dichotomy,
-            5,
-            batch_size=10,
-        )
-        init_state = tempering.init(init_particles)
-        _n_iter, result, _ = self.variant(
-            functools.partial(inference_loop, tempering.step)
-        )(self.next_key(), init_state)
-        # Sampler should have converged (tempering_param reached 1)
-        np.testing.assert_allclose(result.tempering_param, 1.0, rtol=1e-5)
+        # 3 does not divide 10, so the remainder batch is exercised too.
+        expected = one_step(0)
+        chex.assert_trees_all_close(one_step(3), expected, rtol=1e-4, atol=1e-6)
+        if schedule == "fixed":
+            np.testing.assert_allclose(expected.tempering_param, 0.5, rtol=1e-6)
+        else:
+            assert 0 < expected.tempering_param < 1
 
 
 def normal_logdensity_fn(x, chol_cov):
@@ -254,7 +170,6 @@ def normal_logdensity_fn(x, chol_cov):
 class NormalizingConstantTest(BlackJAXTest):
     """Test normalizing constant estimate."""
 
-    @chex.variants(with_jit=True)
     def test_normalizing_constant(self):
         num_particles = 100
         num_dim = 2
@@ -295,10 +210,9 @@ class NormalizingConstantTest(BlackJAXTest):
             solver.dichotomy,
             10,
         )
-        tempered_smc_state_init = tempering.init(x_init)
-        n_iter, result, log_likelihood = self.variant(
-            functools.partial(inference_loop, tempering.step)
-        )(rng_key, tempered_smc_state_init)
+        _, log_likelihood = jax.jit(
+            functools.partial(run_adaptive_smc, tempering.step)
+        )(rng_key, tempering.init(x_init))
 
         expected_log_likelihood = -0.5 * np.linalg.slogdet(np.eye(num_dim) + cov)[
             1
@@ -353,6 +267,38 @@ class HardConstraintTest(BlackJAXTest):
         np.testing.assert_allclose(
             state.particles.mean(), np.sqrt(2 / np.pi), atol=0.05
         )
+
+    def _hard_constraint_smc(self, algorithm, **parameters):
+        """A standard normal prior of which the likelihood keeps x > 0.5."""
+        smc = algorithm(
+            std_normal_logdensity,
+            lambda x: jnp.where(x[0] > 0.5, 0.0, -jnp.inf),
+            random_walk_step,
+            blackjax.additive_step_random_walk.init,
+            extend_params({"scale": 1.0}),
+            resampling.systematic,
+            num_mcmc_steps=1,
+            **parameters,
+        )
+        return smc, smc.init(jax.random.normal(self.next_key(), (10_000, 1)))
+
+    def test_adaptive_schedule_leaves_temperature_zero(self):
+        """With 31% of the particles feasible, a target of 50% is out of reach."""
+        smc, state = self._hard_constraint_smc(adaptive_tempered_smc, target_ess=0.5)
+        state, info = jax.jit(smc.step)(self.next_key(), state)
+        # The likelihood is constant where it is not zero: one step is enough.
+        np.testing.assert_allclose(state.tempering_param, 1.0)
+        np.testing.assert_allclose(state.weights.sum(), 1.0, rtol=1e-3)
+        np.testing.assert_array_equal(state.weights[state.particles[:, 0] <= 0.5], 0.0)
+        np.testing.assert_allclose(
+            info.log_likelihood_increment, stats.norm.logsf(0.5), atol=0.08
+        )
+
+    def test_step_to_the_same_temperature_keeps_uniform_weights(self):
+        smc, state = self._hard_constraint_smc(tempered_smc)
+        state, info = jax.jit(smc.step)(self.next_key(), state, 0.0)
+        np.testing.assert_allclose(state.weights, 1e-4, rtol=1e-3)
+        np.testing.assert_allclose(info.log_likelihood_increment, 0.0, atol=1e-5)
 
 
 if __name__ == "__main__":

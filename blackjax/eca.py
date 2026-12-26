@@ -73,13 +73,21 @@ def eca_step(
     )
 
 
+def _gather_chains(per_chain):
+    """Values of the chains of all devices, in order, on every device."""
+    gathered = lax.all_gather(per_chain, axis_name="chains", tiled=True)
+    # The devices now hold equal values, but `shard_map` accepts an output as
+    # replicated only after a reduction.
+    return lax.pmax(gathered, axis_name="chains")
+
+
 def add_splitR(step, num_chains, superchain_size):
     def _step_with_R(state_all, xs):
         state_all, info_to_be_stored = step(state_all, xs)
 
         state, adaptation_state = state_all
 
-        R = splitR(state.position, num_chains, superchain_size)
+        R = splitR(_gather_chains(state.position), num_chains, superchain_size)
         split_bavg = jnp.average(jnp.square(R) - 1)
         split_bmax = jnp.max(jnp.square(R) - 1)
 
@@ -109,7 +117,9 @@ def add_splitR(step, num_chains, superchain_size):
 def add_all_chains_info(step, all_chains_info):
     def _step(state_all, xs):
         (state, adaptation_state), info_to_be_stored = step(state_all, xs)
-        info_to_be_stored["all_chains_info"] = vmap(all_chains_info)(state.position)
+        info_to_be_stored["all_chains_info"] = _gather_chains(
+            vmap(all_chains_info)(state.position)
+        )
 
         return (state, adaptation_state), info_to_be_stored
 
@@ -178,7 +188,8 @@ def run_eca(
         num_steps: number of steps to run
         num_chains: number of chains
         mesh: mesh for parallelization
-        all_chains_info: function that takes the state of the system and returns some summary statistics. Will be applied and stored for all the chains at each step so it can be memory intensive.
+        superchain_size: number of consecutive chains per superchain. If larger than 1, the nested Rhat of the superchains is stored at each step.
+        all_chains_info: function that takes the position of a chain and returns some summary statistics. Will be applied and stored for all the chains at each step so it can be memory intensive.
         early_stop: whether to stop early
     Returns:
         final_state: final state of the system
@@ -314,7 +325,7 @@ def ensemble_execute_fn(
 
     else:
         _keys = jnp.repeat(
-            split(rng_key, num_chains // superchain_size), superchain_size
+            split(rng_key, num_chains // superchain_size), superchain_size, axis=0
         )
 
     keys = device_put(

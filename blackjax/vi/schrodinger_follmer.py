@@ -92,7 +92,10 @@ def step(
     ravelled_position, unravel_fn = ravel_pytree(state.position)
     scale = jnp.sqrt(1 - state.time)
 
-    eps_drift = jax.random.normal(drift_key, (n_samples,) + ravelled_position.shape)
+    dtype = ravelled_position.dtype
+    eps_drift = jax.random.normal(
+        drift_key, (n_samples,) + ravelled_position.shape, dtype
+    )
     eps_drift = jax.vmap(unravel_fn)(eps_drift)
 
     perturbed_position = jax.tree.map(
@@ -112,7 +115,7 @@ def step(
 
     drift = jax.tree.map(lambda a: a / den, num)
 
-    eps_sde = jax.random.normal(sde_key, ravelled_position.shape)
+    eps_sde = jax.random.normal(sde_key, ravelled_position.shape, dtype)
     eps_sde = unravel_fn(eps_sde)
     next_position = jax.tree.map(
         lambda a, b, c: a + step_size * b + step_size**0.5 * c,
@@ -156,7 +159,10 @@ def sample(
     initial_positions = jax.tree.map(
         lambda a: jnp.zeros([n_samples, *a.shape], dtype=a.dtype), initial_position
     )
-    initial_states = SchrodingerFollmerState(initial_positions, jnp.zeros((n_samples,)))
+    dtype = jnp.result_type(*jax.tree.leaves(initial_position))
+    initial_states = SchrodingerFollmerState(
+        initial_positions, jnp.zeros((n_samples,), dtype)
+    )
 
     def body(i, states):
         subkey = jax.random.fold_in(rng_key, i)

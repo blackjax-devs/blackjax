@@ -27,19 +27,16 @@ class SMCInfoWithParameterDistribution(NamedTuple):
 
 
 def esjd(m):
-    """Implements ESJD (expected squared jumping distance). Inner Mahalanobis distance
-    is computed using the Cholesky decomposition of M=LLt, and then inverting L.
-    Whenever M is symmetrical definite positive then it must exist a Cholesky Decomposition.
-    For example, if M is the Covariance Matrix of Metropolis-Hastings or
-    the Inverse Mass Matrix of Hamiltonian Monte Carlo.
+    """Implements ESJD (expected squared jumping distance): the squared norm
+    ``d' M d`` of a jump ``d``, times its acceptance probability.
+
+    ``M`` is a symmetric positive definite matrix, for example the inverse mass
+    matrix of Hamiltonian Monte Carlo.
     """
-    L = jnp.linalg.cholesky(m)
 
     def measure(previous_position, next_position, acceptance_probability):
         difference = ravel_pytree(previous_position)[0] - ravel_pytree(next_position)[0]
-        difference_by_matrix = jnp.matmul(L, difference)
-        norm = jnp.linalg.norm(difference_by_matrix, 2)
-        return acceptance_probability * jnp.power(norm, 2)
+        return acceptance_probability * (difference @ m @ difference)
 
     return jax.vmap(measure)
 
@@ -208,15 +205,8 @@ def build_pretune(
         """
         Updates the parameters that need to be pretuned and returns the rest.
         """
-        new_parameter_distribution, chain_mixing_measurement = pretune(
-            key, state, logposterior
-        )
-        old_parameter_distribution = state.parameter_override
-        updated_parameter_distribution = old_parameter_distribution
-        for k in new_parameter_distribution:
-            updated_parameter_distribution[k] = new_parameter_distribution[k]
-
-        return updated_parameter_distribution
+        new_parameter_distribution, _ = pretune(key, state, logposterior)
+        return state.parameter_override | new_parameter_distribution
 
     return pretune_and_update
 

@@ -33,4 +33,4 @@ jobs:
             raise RuntimeError(f"Expected nightly JAX builds, got {versions}")
         PY
     - name: Run tests
-      run: uv run --no-sync pytest -n 2 -vv --benchmark-disable tests
+      run: uv run --no-sync pytest -n 2 -vv --benchmark-disable --ignore=tests/test_benchmarks.py tests

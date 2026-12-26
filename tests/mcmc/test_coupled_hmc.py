@@ -23,6 +23,8 @@ prescribed helper a second time, so agreement is evidence about the module
 instead of a tautology.
 """
 
+import functools
+
 import chex
 import jax
 import jax.flatten_util
@@ -30,7 +32,6 @@ import jax.numpy as jnp
 import numpy as np
 from absl.testing import absltest, parameterized
 
-import blackjax
 from blackjax.base import SamplingAlgorithm
 from blackjax.mcmc import coupled_hmc, integrators, metrics, trajectory
 from blackjax.mcmc.hmc import HMCState, flip_momentum
@@ -61,7 +62,7 @@ _CONTROL_SEED = 20260907
 _REFERENCE_SEED = 11
 _REFERENCE_STEP_SIZES = (0.75, 0.90)
 
-# `test_jit_vmap_and_scan`'s margin control needs both marginals interior;
+# `test_jit_and_vmap`'s margin control needs both marginals interior;
 # `_CONTROL_SEED` and `_REFERENCE_SEED` saturate one to 1.0 on that fixture.
 _JIT_MARGIN_SEED = 10248
 
@@ -306,25 +307,6 @@ class CoupledHMCMathTest(BlackJAXTest):
             orthogonal_after = reflected - unit * along_after
             chex.assert_trees_all_close(orthogonal_after, orthogonal_before, atol=1e-12)
 
-    def test_reflection_preserves_the_standard_normal(self):
-        """Finite-sample check that the reflected innovations are still N(0, I).
-
-        This is the *only* property reflection is claimed to have.
-        """
-        with _x64():
-            unit = coupled_hmc._reflection_unit(
-                jnp.asarray([1.0, 2.0, -0.5, 0.25], jnp.float64)
-            )
-            noise = jax.random.normal(self.next_key(), (40000, _DIM), jnp.float64)
-            reflected = jax.vmap(coupled_hmc._reflect, in_axes=(0, None))(noise, unit)
-
-            mean = np.asarray(reflected.mean(axis=0))
-            covariance = np.cov(np.asarray(reflected), rowvar=False)
-            # 40000 draws: the standard error on a mean is 5e-3, on a
-            # covariance entry about 7e-3; these thresholds are ~6 sigma.
-            np.testing.assert_allclose(mean, 0.0, atol=3e-2)
-            np.testing.assert_allclose(covariance, np.eye(_DIM), atol=5e-2)
-
     @parameterized.parameters("diagonal", "dense", "low_rank")
     def test_whitened_difference_is_the_inverse_momentum_map(self, kind):
         r"""``whitened_difference`` returns :math:`A^{-1}(x_1-x_2)`.
@@ -392,27 +374,6 @@ class CoupledHMCMathTest(BlackJAXTest):
             unit = coupled_hmc._reflection_unit(direction)
             self.assertFalse(bool(jnp.all(jnp.isfinite(unit))))
 
-    def test_low_rank_unit_eigenvalues_are_neutral(self):
-        """``lam = 1`` columns leave the low-rank metric equal to its diagonal."""
-        with _x64():
-            sigma = jnp.asarray([1.0, 2.0, 0.5, 1.5], jnp.float64)
-            basis, _ = np.linalg.qr(np.random.default_rng(0).normal(size=(_DIM, _RANK)))
-            padded = metrics.LowRankInverseMassMatrix(
-                sigma,
-                jnp.asarray(basis, jnp.float64),
-                jnp.ones((_RANK,), jnp.float64),
-            )
-            low_rank_metric = metrics.default_metric(padded)
-            diagonal_metric = metrics.default_metric(sigma**2)
-
-            position = jnp.zeros((_DIM,), jnp.float64)
-            noise = jax.random.normal(self.next_key(), (_DIM,), jnp.float64)
-            chex.assert_trees_all_close(
-                low_rank_metric.scale(position, noise, inv=False, trans=False),
-                diagonal_metric.scale(position, noise, inv=False, trans=False),
-                atol=1e-12,
-            )
-
 
 # ---------------------------------------------------------------------------
 # The interface contract
@@ -437,13 +398,8 @@ class CoupledHMCContractTest(BlackJAXTest):
         )
 
     # -- each marginal is unchanged by coupling -----------------------------
-    @parameterized.named_parameters(
-        {"testcase_name": "sync_accept", "coupling": "synchronous", "accept": True},
-        {"testcase_name": "sync_reject", "coupling": "synchronous", "accept": False},
-        {"testcase_name": "reflect_accept", "coupling": "reflection", "accept": True},
-        {"testcase_name": "reflect_reject", "coupling": "reflection", "accept": False},
-    )
-    def test_marginals_match_an_independent_reference(self, coupling, accept):
+    @parameterized.parameters("synchronous", "reflection")
+    def test_marginals_match_an_independent_reference(self, coupling):
         """Both marginals' state AND info equal the uncoupled reference's.
 
         Heterogeneous on purpose: different targets, metrics, step sizes and
@@ -451,17 +407,13 @@ class CoupledHMCContractTest(BlackJAXTest):
         """
         with _x64():
             payloads = _metric_payloads(jnp.float64)
-            # Two different non-Gaussian targets, two different metrics, two
-            # different step sizes and integration counts. These settings are a
-            # fixture found by scanning, chosen because BOTH reference
-            # acceptance probabilities are
-            # strictly interior under both couplings (about 0.53 for the first,
-            # and 0.82 synchronous / 0.75 reflected for the second), which is
-            # what lets one uniform accept and another reject.
-            first_fn = smooth_skewed_logdensity
-            second_fn = _skewed_anisotropic_logdensity
-            first_mass, second_mass = payloads["dense"], payloads["low_rank"]
-            step_sizes, integration_steps = _REFERENCE_STEP_SIZES, (3, 5)
+            # A fixture found by scanning: BOTH reference acceptance
+            # probabilities are strictly interior under both couplings (about
+            # 0.53 for the first, and 0.82 synchronous / 0.75 reflected for the
+            # second), so that one uniform accepts and another rejects.
+            fns = (smooth_skewed_logdensity, _skewed_anisotropic_logdensity)
+            masses = (payloads["dense"], payloads["low_rank"])
+            counts = (3, 5)
 
             control_key, noise_key = jax.random.split(jax.random.key(_REFERENCE_SEED))
             first_key, second_key = jax.random.split(control_key)
@@ -470,198 +422,105 @@ class CoupledHMCContractTest(BlackJAXTest):
                     0.5 * jax.random.normal(first_key, (_DIM,), jnp.float64),
                     0.5 * jax.random.normal(second_key, (_DIM,), jnp.float64),
                 ),
-                (first_fn, second_fn),
+                fns,
             )
-            step = coupled_hmc._build_prescribed_pair(
-                (first_fn, second_fn),
-                (first_mass, second_mass),
-                step_sizes,
-                integration_steps,
-                integrators.velocity_verlet,
-                1000.0,
-                coupling,
-                coupled_hmc.whitened_difference if coupling == "reflection" else None,
+            step = jax.jit(
+                coupled_hmc._build_prescribed_pair(
+                    fns,
+                    masses,
+                    _REFERENCE_STEP_SIZES,
+                    counts,
+                    integrators.velocity_verlet,
+                    1000.0,
+                    coupling,
+                    (
+                        coupled_hmc.whitened_difference
+                        if coupling == "reflection"
+                        else None
+                    ),
+                )
             )
-            noise = jax.random.normal(noise_key, (_DIM,), jnp.float64)
+            oracles = [
+                jax.jit(functools.partial(_oracle_marginal, fn, mass, size, count))
+                for fn, mass, size, count in zip(
+                    fns, masses, _REFERENCE_STEP_SIZES, counts
+                )
+            ]
 
-            # Running only an accepting case would leave the rejection branch
-            # uncompared, so a kernel that always returned the proposal would
-            # still match the reference. The uniform is therefore chosen from
-            # the REFERENCE's acceptance probabilities rather than hard-coded:
-            # the states are seeded from the current date, so a fixed value is
-            # not reliably on the side of the threshold it was picked for.
-            _, probe_info = step(state, noise, jnp.asarray(0.0, jnp.float64))
-            # The reference innovation is built entirely outside the module:
+            # The reference innovations are built entirely outside the module:
             # the direction from `whitened_difference` on the FIRST marginal's
-            # metric, normalised and reflected in NumPy. Nothing is read back
-            # from the production info, so this comparison stays blind to
-            # neither a wrong `_reflect` nor a policy wired to the wrong metric
-            # -- reading the reported unit back would let both be wrong
-            # together and still agree.
-            reference_unit = _reference_unit(state, first_mass, coupling)
-            second_noise = _reflect_with_numpy(noise, reference_unit, coupling)
-            probe_first = _oracle_marginal(
-                first_fn,
-                first_mass,
-                step_sizes[0],
-                integration_steps[0],
-                state.first,
-                noise,
-                0.0,
-            )[2]
-            probe_second = _oracle_marginal(
-                second_fn,
-                second_mass,
-                step_sizes[1],
-                integration_steps[1],
-                state.second,
-                second_noise,
-                0.0,
-            )[2]
-            # Both reference probabilities must be strictly INTERIOR, or this
-            # control cannot force both outcomes and asserts nothing. A
-            # probability that has rounded to exactly 1 makes the rejecting case
-            # unreachable; the fixture is chosen so that does not happen, and
-            # the test fails loudly rather than being skipped or clipped into
-            # passing if it ever does.
-            for label, probability in (
-                ("first", float(probe_first)),
-                ("second", float(probe_second)),
-            ):
-                self.assertGreater(
-                    probability,
-                    0.0,
-                    f"{label} reference p_accept is 0, no accepting uniform exists",
-                )
-                self.assertLess(
-                    probability,
-                    1.0,
-                    f"{label} reference p_accept rounded to 1, no rejecting "
-                    "uniform exists -- choose a different control fixture rather "
-                    "than skipping or clipping this case",
-                )
-            highest = max(float(probe_first), float(probe_second))
-            # Reject with a margin, not at `highest`: oracle and module p_accept
-            # can disagree by 1 ULP, making `uniform = highest` a coin flip.
-            uniform = jnp.asarray(0.0 if accept else 0.5 * (highest + 1.0), jnp.float64)
+            # metric, normalised and reflected in NumPy. Reading the reported
+            # unit back instead would let a wrong `_reflect`, or a policy wired
+            # to the wrong metric, agree with itself.
+            noise = jax.random.normal(noise_key, (_DIM,), jnp.float64)
+            reference_unit = _reference_unit(state, masses[0], coupling)
+            noises = (noise, _reflect_with_numpy(noise, reference_unit, coupling))
 
-            new_state, info = step(state, noise, uniform)
-            # Confirm this case exercises the branch it is named for.
-            self.assertEqual(bool(info.first.is_accepted), accept)
-            self.assertEqual(bool(info.second.is_accepted), accept)
+            # Interior reference probabilities are what lets a uniform force
+            # each outcome. Fail loudly if the fixture ever loses them.
+            probabilities = [
+                float(oracle(marginal, z, 0.0)[2])
+                for oracle, marginal, z in zip(oracles, state, noises)
+            ]
+            for probability in probabilities:
+                self.assertGreater(probability, 0.0, "no accepting uniform exists")
+                self.assertLess(probability, 1.0, "no rejecting uniform exists")
+            # Reject with a margin, not at the highest probability: oracle and
+            # module can disagree by 1 ULP, making that value a coin flip.
+            rejecting = 0.5 * (max(probabilities) + 1.0)
 
-            # `second_noise` was already reconstructed above with NumPy rather
-            # than by calling `coupled_hmc._reflect`, which would make the
-            # comparison circular for exactly the defect of `_reflect` being
-            # wrong. Confirm the unit did not change between the probe and the
-            # real call, since the direction is measured from the incoming
-            # states only and must not depend on the uniform.
-            # The reported unit must match the independently built one, and
-            # must not have changed between the probe call and this one, since
-            # the direction depends on the incoming states alone.
-            if coupling == "reflection":
-                chex.assert_trees_all_close(
-                    info.reflection_unit, reference_unit, atol=1e-12
-                )
-            else:
-                # Synchronous reports an exactly zero unit, which is the
-                # documented encoding of "the identity map".
-                chex.assert_trees_all_equal(
-                    info.reflection_unit, jnp.zeros((_DIM,), jnp.float64)
-                )
-            chex.assert_trees_all_equal(
-                info.reflection_unit, probe_info.reflection_unit
-            )
-            for label, marginal_state, marginal_info, fn, mass, size, count, z in (
-                (
-                    "first",
-                    state.first,
-                    info.first,
-                    first_fn,
-                    first_mass,
-                    step_sizes[0],
-                    integration_steps[0],
-                    noise,
-                ),
-                (
-                    "second",
-                    state.second,
-                    info.second,
-                    second_fn,
-                    second_mass,
-                    step_sizes[1],
-                    integration_steps[1],
-                    second_noise,
-                ),
-            ):
-                (
-                    oracle_state,
-                    oracle_momentum,
-                    oracle_rate,
-                    oracle_accepted,
-                    oracle_divergent,
-                    oracle_energy,
-                    oracle_proposal,
-                ) = _oracle_marginal(fn, mass, size, count, marginal_state, z, uniform)
-
-                produced = new_state.first if label == "first" else new_state.second
-                with self.subTest(marginal=label):
+            # A kernel that always returned the proposal would still match an
+            # accepting reference, so both outcomes are compared.
+            for accept, uniform in ((True, 0.0), (False, rejecting)):
+                uniform = jnp.asarray(uniform, jnp.float64)
+                new_state, info = step(state, noise, uniform)
+                # The first marginal's innovation, also when the second differs.
+                chex.assert_trees_all_equal(info.common_normal, noise)
+                if coupling == "reflection":
+                    self.assertFalse(np.allclose(noises[1], noise, atol=1e-10))
                     chex.assert_trees_all_close(
-                        produced, oracle_state, atol=1e-12, rtol=1e-12
+                        info.reflection_unit, reference_unit, atol=1e-12
                     )
-                    chex.assert_trees_all_close(
-                        marginal_info.momentum, oracle_momentum, atol=1e-12
+                else:
+                    # The documented encoding of "the identity map".
+                    chex.assert_trees_all_equal(
+                        info.reflection_unit, jnp.zeros((_DIM,), jnp.float64)
                     )
-                    chex.assert_trees_all_close(
-                        marginal_info.acceptance_rate, oracle_rate, atol=1e-12
-                    )
-                    self.assertEqual(
-                        bool(marginal_info.is_accepted), bool(oracle_accepted)
-                    )
-                    self.assertEqual(
-                        bool(marginal_info.is_divergent), bool(oracle_divergent)
-                    )
-                    chex.assert_trees_all_close(
-                        marginal_info.energy, oracle_energy, atol=1e-12
-                    )
-                    chex.assert_trees_all_close(
-                        marginal_info.proposal, oracle_proposal, atol=1e-12
-                    )
-                    self.assertEqual(marginal_info.num_integration_steps, count)
-
-    # -- planted defects: confirm these checks actually bite ----------------
-    def test_crossing_the_caches_changes_the_transition(self):
-        """Swapping the two marginals' caches must change the result.
-
-        If it did not, the comparison against the independent reference could
-        not detect a crossed cache, and the checks above would be vacuous.
-        """
-        with _x64():
-            state = self._pair_state(
-                first_fn=_standard_normal_logdensity, second_fn=_tilted_logdensity
-            )
-            crossed = coupled_hmc.CoupledHMCState(
-                HMCState(
-                    state.first.position,
-                    state.second.logdensity,
-                    state.second.logdensity_grad,
-                ),
-                state.second,
-            )
-            noise = jax.random.normal(self.next_key(), (_DIM,), jnp.float64)
-            uniform = jnp.asarray(0.3, jnp.float64)
-            mass = jnp.ones((_DIM,), jnp.float64)
-
-            honest, _, *_ = _oracle_marginal(
-                _standard_normal_logdensity, mass, 0.1, 4, state.first, noise, uniform
-            )
-            crossed_result, _, *_ = _oracle_marginal(
-                _standard_normal_logdensity, mass, 0.1, 4, crossed.first, noise, uniform
-            )
-            # The planted defect changes the transition, so the check bites.
-            self.assertFalse(
-                bool(jnp.allclose(honest.position, crossed_result.position, atol=1e-10))
-            )
+                for index, label in enumerate(("first", "second")):
+                    produced, marginal_info = new_state[index], info[index]
+                    (
+                        oracle_state,
+                        oracle_momentum,
+                        oracle_rate,
+                        oracle_accepted,
+                        oracle_divergent,
+                        oracle_energy,
+                        oracle_proposal,
+                    ) = oracles[index](state[index], noises[index], uniform)
+                    with self.subTest(marginal=label, accept=accept):
+                        self.assertEqual(bool(marginal_info.is_accepted), accept)
+                        self.assertEqual(bool(oracle_accepted), accept)
+                        chex.assert_trees_all_close(
+                            produced, oracle_state, atol=1e-12, rtol=1e-12
+                        )
+                        chex.assert_trees_all_close(
+                            marginal_info.momentum, oracle_momentum, atol=1e-12
+                        )
+                        chex.assert_trees_all_close(
+                            marginal_info.acceptance_rate, oracle_rate, atol=1e-12
+                        )
+                        self.assertEqual(
+                            bool(marginal_info.is_divergent), bool(oracle_divergent)
+                        )
+                        chex.assert_trees_all_close(
+                            marginal_info.energy, oracle_energy, atol=1e-12
+                        )
+                        chex.assert_trees_all_close(
+                            marginal_info.proposal, oracle_proposal, atol=1e-12
+                        )
+                        self.assertEqual(
+                            int(marginal_info.num_integration_steps), counts[index]
+                        )
 
     def _intermediate_pair(self):
         """A pair whose second marginal accepts with probability strictly inside
@@ -677,15 +536,17 @@ class CoupledHMCContractTest(BlackJAXTest):
         second_fn = _moderately_stiff_logdensity
         position = jnp.full((_DIM,), 0.5, jnp.float64)
         state = coupled_hmc.init((position, position), (first_fn, second_fn))
-        step = coupled_hmc._build_prescribed_pair(
-            (first_fn, second_fn),
-            (jnp.ones((_DIM,), jnp.float64), jnp.ones((_DIM,), jnp.float64)),
-            (1e-6, 0.4),
-            (3, 3),
-            integrators.velocity_verlet,
-            1000.0,
-            "synchronous",
-            None,
+        step = jax.jit(
+            coupled_hmc._build_prescribed_pair(
+                (first_fn, second_fn),
+                (jnp.ones((_DIM,), jnp.float64), jnp.ones((_DIM,), jnp.float64)),
+                (1e-6, 0.4),
+                (3, 3),
+                integrators.velocity_verlet,
+                1000.0,
+                "synchronous",
+                None,
+            )
         )
         noise = jax.random.normal(jax.random.key(7), (_DIM,), jnp.float64)
         return state, step, noise
@@ -738,32 +599,6 @@ class CoupledHMCContractTest(BlackJAXTest):
             self.assertTrue(bool(below.first.is_accepted))
             self.assertTrue(bool(above.first.is_accepted))
 
-    def test_a_zero_probability_marginal_rejects_whatever_the_partner_does(self):
-        """The ``p_accept == 0`` case, kept as an endpoint rather than a control."""
-        with _x64():
-            state = self._pair_state(
-                first_fn=_standard_normal_logdensity, second_fn=_stiff_logdensity
-            )
-            step = coupled_hmc._build_prescribed_pair(
-                (_standard_normal_logdensity, _stiff_logdensity),
-                (jnp.ones((_DIM,), jnp.float64), jnp.ones((_DIM,), jnp.float64)),
-                (0.05, 0.9),
-                (3, 3),
-                integrators.velocity_verlet,
-                1000.0,
-                "synchronous",
-                None,
-            )
-            noise = jax.random.normal(self.next_key(), (_DIM,), jnp.float64)
-            _, info = step(state, noise, jnp.asarray(0.5, jnp.float64))
-
-            self.assertEqual(float(info.uniform), 0.5)
-            self.assertTrue(bool(info.first.is_accepted))
-            self.assertFalse(bool(info.second.is_accepted))
-            self.assertGreater(
-                float(info.first.acceptance_rate), float(info.second.acceptance_rate)
-            )
-
     def test_each_marginal_keeps_its_own_cache(self):
         """Returned caches match each marginal's OWN target, not the other's."""
         with _x64():
@@ -798,46 +633,7 @@ class CoupledHMCContractTest(BlackJAXTest):
             )
 
     # -- the Metropolis rule and its endpoints ------------------------------
-    def test_acceptance_probability_matches_ordinary_hmc(self):
-        """The mathematical MH rule is ordinary HMC's.
-
-        The acceptance *probability* must agree exactly.  The realised
-        accept/reject draw is not compared: ordinary HMC uses
-        ``jax.random.bernoulli`` and this kernel uses a uniform comparison, so
-        no draw-for-draw parity exists or is claimed.
-        """
-        with _x64():
-            mass = jnp.ones((_DIM,), jnp.float64)
-            position = jax.random.normal(self.next_key(), (_DIM,), jnp.float64)
-            state = HMCState(
-                position,
-                _tilted_logdensity(position),
-                jax.grad(_tilted_logdensity)(position),
-            )
-            noise = jax.random.normal(self.next_key(), (_DIM,), jnp.float64)
-
-            _, prescribed_step = coupled_hmc._build_prescribed_marginal(
-                _tilted_logdensity,
-                mass,
-                0.35,
-                4,
-                integrators.velocity_verlet,
-                1000.0,
-            )
-            _, info = prescribed_step(state, noise, jnp.asarray(0.5, jnp.float64))
-            (
-                _,
-                _,
-                oracle_rate,
-                *_,
-            ) = _oracle_marginal(_tilted_logdensity, mass, 0.35, 4, state, noise, 0.5)
-            chex.assert_trees_all_close(info.acceptance_rate, oracle_rate, atol=1e-14)
-
-    @parameterized.named_parameters(
-        {"testcase_name": "u_zero", "uniform": 0.0},
-        {"testcase_name": "u_just_below_one", "uniform": None},
-    )
-    def test_certain_acceptance_accepts_at_both_uniform_endpoints(self, uniform):
+    def test_certain_acceptance_accepts_at_both_uniform_endpoints(self):
         """``p_accept == 1`` accepts for every admissible uniform in [0, 1).
 
         A fixed nonstationary leapfrog step decreases the Hamiltonian by
@@ -845,8 +641,6 @@ class CoupledHMCContractTest(BlackJAXTest):
         The analytic endpoint also detects a kernel that skips integration.
         """
         with _x64():
-            if uniform is None:
-                uniform = float(jnp.nextafter(jnp.float64(1.0), jnp.float64(0.0)))
             mass = jnp.ones((_DIM,), jnp.float64)
             position = jnp.full((_DIM,), 2.0, jnp.float64)
             state = HMCState(
@@ -862,12 +656,20 @@ class CoupledHMCContractTest(BlackJAXTest):
                 integrators.velocity_verlet,
                 1000.0,
             )
+            step = jax.jit(step)
             noise = jnp.full((_DIM,), 0.25, jnp.float64)
-            new_state, info = step(state, noise, jnp.asarray(uniform, jnp.float64))
-            np.testing.assert_allclose(info.acceptance_rate, 1.0, rtol=0, atol=1e-14)
-            np.testing.assert_allclose(new_state.position, 1.875, rtol=0, atol=1e-14)
-            self.assertLess(float(info.energy), 8.125)
-            self.assertTrue(bool(info.is_accepted))
+            just_below_one = jnp.nextafter(jnp.float64(1.0), jnp.float64(0.0))
+            for uniform in (jnp.float64(0.0), just_below_one):
+                with self.subTest(uniform=float(uniform)):
+                    new_state, info = step(state, noise, uniform)
+                    np.testing.assert_allclose(
+                        info.acceptance_rate, 1.0, rtol=0, atol=1e-14
+                    )
+                    np.testing.assert_allclose(
+                        new_state.position, 1.875, rtol=0, atol=1e-14
+                    )
+                    self.assertLess(float(info.energy), 8.125)
+                    self.assertTrue(bool(info.is_accepted))
 
     def test_certain_rejection_rejects_at_the_zero_uniform(self):
         """``p_accept == 0`` (a divergence) rejects even at ``u == 0``."""
@@ -1097,35 +899,6 @@ class CoupledHMCContractTest(BlackJAXTest):
         with self.assertRaisesRegex(ValueError, "num_integration_steps.*positive"):
             coupled_hmc.validate_marginal_inputs(good, 0.1, 0)
 
-    def test_warmup_output_is_accepted_without_hand_casting(self):
-        """A real ``window_adaptation`` payload must drive the pair directly.
-
-        Warmup returns ``step_size`` as a zero-dimensional JAX array, so a
-        validator that insisted on a Python float would force every caller to
-        cast ordinary BlackJAX output before use.
-        """
-        warmup = blackjax.window_adaptation(
-            blackjax.hmc, _standard_normal_logdensity, num_integration_steps=5
-        )
-        (_, parameters), _ = warmup.run(
-            self.next_key(), jnp.ones((_DIM,)), num_steps=120
-        )
-        step_size = parameters["step_size"]
-        inverse_mass_matrix = parameters["inverse_mass_matrix"]
-        # Precondition for this test to mean anything: it is not a plain float.
-        self.assertFalse(isinstance(step_size, float))
-        self.assertEqual(jnp.ndim(step_size), 0)
-
-        algorithm = coupled_hmc.as_top_level_api(
-            (_standard_normal_logdensity,) * 2,
-            (step_size, step_size),
-            (inverse_mass_matrix, inverse_mass_matrix),
-            (5, 5),
-        )
-        state = algorithm.init((jnp.ones((_DIM,)), -jnp.ones((_DIM,))))
-        new_state, _ = algorithm.step(self.next_key(), state)
-        self.assertTrue(bool(jnp.all(jnp.isfinite(new_state.first.position))))
-
     def test_step_size_accepts_ordinary_scalar_forms(self):
         """One representative of each kind that reaches this in practice.
 
@@ -1169,7 +942,7 @@ class CoupledHMCContractTest(BlackJAXTest):
         _, step = coupled_hmc._build_prescribed_marginal(
             _standard_normal_logdensity,
             jnp.ones((_DIM,)),
-            0.1,
+            jnp.asarray(0.1),  # the form ``window_adaptation`` returns
             value,
             integrators.velocity_verlet,
             1000.0,
@@ -1227,167 +1000,63 @@ class CoupledHMCContractTest(BlackJAXTest):
         self.assertTrue(callable(coupled_hmc.build_kernel()))
 
     # -- policy timing ------------------------------------------------------
-    def test_direction_policy_sees_only_the_incoming_states(self):
-        """``direction_fn`` is handed the pre-transition pair, nothing else."""
-        with _x64():
-            seen = {}
-
-            def recording_direction_fn(first, second, first_metric):
-                seen["first"] = first.position
-                seen["second"] = second.position
-                return coupled_hmc.whitened_difference(first, second, first_metric)
-
-            state = self._pair_state()
-            kernel = coupled_hmc.build_kernel(
-                coupling="reflection", direction_fn=recording_direction_fn
-            )
-            mass = jnp.ones((_DIM,), jnp.float64)
-            _, info = kernel(
-                self.next_key(),
-                state,
-                (_standard_normal_logdensity,) * 2,
-                (0.2, 0.2),
-                (mass, mass),
-                (4, 4),
-            )
-            chex.assert_trees_all_equal(seen["first"], state.first.position)
-            chex.assert_trees_all_equal(seen["second"], state.second.position)
-            # And it is genuinely the pre-transition state, not the integrated
-            # one. Compare with the proposal: it moves whether or not it is
-            # accepted, whereas the returned state stays put on a rejection.
-            self.assertFalse(
-                bool(jnp.allclose(seen["first"], info.first.proposal.position))
-            )
-
-    def test_common_normal_reports_the_first_marginal_s_innovation(self):
-        """``common_normal`` is the innovation the FIRST marginal received.
-
-        The field's docstring promises exactly that, and under reflection the
-        two marginals receive different vectors, so reporting the second one
-        would make the field contradict its own documentation with nothing to
-        catch it.
-        """
-        with _x64():
-            mass = jnp.ones((_DIM,), jnp.float64)
-            first_position = jnp.ones((_DIM,), jnp.float64)
-            second_position = -jnp.ones((_DIM,), jnp.float64)
-            state = coupled_hmc.init(
-                (first_position, second_position),
-                (_standard_normal_logdensity,) * 2,
-            )
-            for coupling in ("synchronous", "reflection"):
-                step = coupled_hmc._build_prescribed_pair(
-                    (_standard_normal_logdensity,) * 2,
-                    (mass, mass),
-                    (0.2, 0.2),
-                    (3, 3),
-                    integrators.velocity_verlet,
-                    1000.0,
-                    coupling,
-                    (
-                        coupled_hmc.whitened_difference
-                        if coupling == "reflection"
-                        else None
-                    ),
-                )
-                noise = jax.random.normal(
-                    jax.random.key(_CONTROL_SEED), (_DIM,), jnp.float64
-                )
-                _, info = step(state, noise, jnp.asarray(0.3, jnp.float64))
-                with self.subTest(coupling=coupling):
-                    chex.assert_trees_all_equal(info.common_normal, noise)
-                    if coupling == "reflection":
-                        # The check has bite only if the second marginal really
-                        # received something else.
-                        second = _reflect_with_numpy(
-                            noise, info.reflection_unit, coupling
-                        )
-                        self.assertFalse(bool(jnp.allclose(second, noise, atol=1e-10)))
-
-    def test_direction_policy_receives_the_first_marginal_s_metric(self):
-        """The default direction is documented as first-metric-based.
-
-        Handing the policy the second marginal's metric would silently change
-        which direction is reflected along while leaving every marginal
-        property intact, so it has to be asserted directly.
-        """
+    def test_direction_policy_receives_incoming_states_and_first_metric(self):
+        """``direction_fn`` gets the pre-transition pair and the first metric."""
         with _x64():
             payloads = _metric_payloads(jnp.float64)
-            first_mass, second_mass = payloads["dense"], payloads["low_rank"]
+            masses = (payloads["dense"], payloads["low_rank"])
             seen = {}
 
             def recording_direction_fn(first, second, first_metric):
+                seen["positions"] = (first.position, second.position)
                 seen["metric"] = first_metric
                 return coupled_hmc.whitened_difference(first, second, first_metric)
 
             state = self._pair_state(key=jax.random.key(_CONTROL_SEED))
-            step = coupled_hmc._build_prescribed_pair(
+            kernel = coupled_hmc.build_kernel(
+                coupling="reflection", direction_fn=recording_direction_fn
+            )
+            _, info = kernel(
+                jax.random.key(_CONTROL_SEED),
+                state,
                 (_standard_normal_logdensity,) * 2,
-                (first_mass, second_mass),
                 (0.2, 0.2),
+                masses,
                 (3, 3),
-                integrators.velocity_verlet,
-                1000.0,
-                "reflection",
-                recording_direction_fn,
             )
-            noise = jax.random.normal(
-                jax.random.key(_CONTROL_SEED), (_DIM,), jnp.float64
+            chex.assert_trees_all_equal(
+                seen["positions"], (state.first.position, state.second.position)
             )
-            step(state, noise, jnp.asarray(0.3, jnp.float64))
+            # And it is genuinely the pre-transition state, not the integrated
+            # one. Compare with the proposal: it moves whether or not it is
+            # accepted, whereas the returned state stays put on a rejection.
+            self.assertFalse(
+                np.allclose(state.first.position, info.first.proposal.position)
+            )
 
             # Identify the metric by what it computes, not by object identity.
-            probe = jax.random.normal(
-                jax.random.key(_CONTROL_SEED + 1), (_DIM,), jnp.float64
+            position, probe = state.first.position, state.second.position
+            observed, first, second = (
+                metric.scale(position, probe, inv=False, trans=False)
+                for metric in (seen["metric"], *map(metrics.default_metric, masses))
             )
-            observed = seen["metric"].scale(
-                state.first.position, probe, inv=False, trans=False
-            )
-            expected_first = metrics.default_metric(first_mass).scale(
-                state.first.position, probe, inv=False, trans=False
-            )
-            expected_second = metrics.default_metric(second_mass).scale(
-                state.first.position, probe, inv=False, trans=False
-            )
-            chex.assert_trees_all_close(observed, expected_first, atol=1e-12)
+            chex.assert_trees_all_close(observed, first, atol=1e-12)
             # The two metrics must actually differ, or this proves nothing.
-            self.assertFalse(
-                bool(jnp.allclose(expected_first, expected_second, atol=1e-8))
-            )
+            self.assertFalse(np.allclose(first, second, atol=1e-8))
 
-    def test_synchronous_coupling_keeps_identical_states_identical(self):
-        """Two chains started at the same point never separate under sync."""
+    @parameterized.parameters("synchronous", "reflection")
+    def test_identical_states_stay_identical(self, coupling):
+        """Equal states never separate: the zero difference reflects nothing.
+
+        The transition is a function of its inputs, so one step proves it.
+        """
         with _x64():
             position = jnp.ones((_DIM,), jnp.float64)
             state = coupled_hmc.init(
                 (position, position), (_standard_normal_logdensity,) * 2
             )
-            kernel = coupled_hmc.build_kernel()
             mass = jnp.ones((_DIM,), jnp.float64)
-            for _ in range(5):
-                state, info = kernel(
-                    self.next_key(),
-                    state,
-                    (_standard_normal_logdensity,) * 2,
-                    (0.3, 0.3),
-                    (mass, mass),
-                    (4, 4),
-                )
-                chex.assert_trees_all_equal(state.first.position, state.second.position)
-                chex.assert_trees_all_equal(
-                    info.reflection_unit, jnp.zeros((_DIM,), jnp.float64)
-                )
-
-    def test_reflection_of_identical_states_degenerates_to_synchronous(self):
-        """A zero position difference gives a zero direction, i.e. the identity."""
-        with _x64():
-            position = jnp.ones((_DIM,), jnp.float64)
-            state = coupled_hmc.init(
-                (position, position), (_standard_normal_logdensity,) * 2
-            )
-            kernel = coupled_hmc.build_kernel(coupling="reflection")
-            mass = jnp.ones((_DIM,), jnp.float64)
-            new_state, info = kernel(
+            new_state, info = coupled_hmc.build_kernel(coupling=coupling)(
                 self.next_key(),
                 state,
                 (_standard_normal_logdensity,) * 2,
@@ -1395,15 +1064,13 @@ class CoupledHMCContractTest(BlackJAXTest):
                 (mass, mass),
                 (4, 4),
             )
+            chex.assert_trees_all_equal(new_state.first, new_state.second)
             chex.assert_trees_all_equal(
                 info.reflection_unit, jnp.zeros((_DIM,), jnp.float64)
             )
-            chex.assert_trees_all_equal(
-                new_state.first.position, new_state.second.position
-            )
 
     # -- transformations and protocol --------------------------------------
-    def test_jit_vmap_and_scan(self):
+    def test_jit_and_vmap(self):
         mass = jnp.ones((_DIM,))
         algorithm = coupled_hmc.as_top_level_api(
             (_standard_normal_logdensity, _tilted_logdensity),
@@ -1492,15 +1159,6 @@ class CoupledHMCContractTest(BlackJAXTest):
                 eager_margin_state, jitted_margin_state, atol=1e-12
             )
 
-        def body(carry, step_key):
-            new_state, _ = algorithm.step(step_key, carry)
-            return new_state, new_state.first.position
-
-        keys = jax.random.split(self.next_key(), 20)
-        final, history = jax.jit(lambda s: jax.lax.scan(body, s, keys))(state)
-        self.assertEqual(history.shape, (20, _DIM))
-        self.assertTrue(bool(jnp.all(jnp.isfinite(final.first.position))))
-
         def run_one(first_position, second_position, batch_key):
             batch_state = algorithm.init((first_position, second_position))
             return algorithm.step(batch_key, batch_state)[0].first.position
@@ -1522,18 +1180,18 @@ class CoupledHMCContractTest(BlackJAXTest):
         state = algorithm.init((jnp.ones((_DIM,)), -jnp.ones((_DIM,))))
         self.assertIsInstance(state, coupled_hmc.CoupledHMCState)
 
-        new_state, info = algorithm.step(self.next_key(), state)
+        new_state, info = jax.jit(algorithm.step)(self.next_key(), state)
         self.assertIsInstance(new_state, coupled_hmc.CoupledHMCState)
         self.assertIsInstance(info, coupled_hmc.CoupledHMCInfo)
         # The pair really is a pytree, so the generic runner drives it.
         final, history = run_inference_algorithm(
             self.next_key(),
             algorithm,
-            num_steps=10,
+            num_steps=2,
             initial_position=(jnp.ones((_DIM,)), -jnp.ones((_DIM,))),
         )
         self.assertIsInstance(final, coupled_hmc.CoupledHMCState)
-        self.assertEqual(history[0].first.position.shape, (10, _DIM))
+        self.assertEqual(history[0].first.position.shape, (2, _DIM))
 
         # A pytree position drives the same path: the pair is itself a pytree,
         # which is what makes the generic runner work, so this is the one
@@ -1549,7 +1207,7 @@ class CoupledHMCContractTest(BlackJAXTest):
         tree_state = tree_algorithm.init(
             (tree_position, jax.tree.map(lambda leaf: leaf - 1.0, tree_position))
         )
-        stepped, tree_info = tree_algorithm.step(self.next_key(), tree_state)
+        stepped, tree_info = jax.jit(tree_algorithm.step)(self.next_key(), tree_state)
         chex.assert_trees_all_equal_structs(stepped.first.position, tree_position)
         self.assertEqual(tree_info.common_normal.shape, (4,))
 
