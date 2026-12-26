@@ -180,6 +180,17 @@ class RMHProposalTest(unittest.TestCase):
         np.testing.assert_allclose(sampled_proposal.position, jnp.array([10.0]))
 
 
+class RMHInfoTest(unittest.TestCase):
+    def test_info_has_the_proposal_after_a_rejection(self):
+        rmh = blackjax.rmh(lambda x: -0.5 * jnp.sum(x**2), lambda key, x: x + 100.0)
+        state = rmh.init(jnp.zeros(1))
+        new_state, info = rmh.step(jax.random.key(0), state)
+        assert not info.is_accepted
+        np.testing.assert_allclose(new_state.position, 0.0)
+        np.testing.assert_allclose(info.proposal.position, 100.0)
+        np.testing.assert_allclose(info.proposal.logdensity, -5000.0)
+
+
 class RMHTransitionEnergyTest(unittest.TestCase):
     def test_energy(self):
         one_state = RWState(None, 50.0)

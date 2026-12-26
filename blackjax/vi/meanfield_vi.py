@@ -42,6 +42,14 @@ class MFVIState(NamedTuple):
 
 
 class MFVIInfo(NamedTuple):
+    """Extra information of the mean-field VI algorithm.
+
+    elbo:
+        Estimate of the ELBO of the approximation wrt the target distribution, or of
+        the Renyi bound with that objective. It is the value being maximized.
+
+    """
+
     elbo: float
 
 
@@ -118,7 +126,7 @@ def step(
     def logq_fn(parameters):
         return generate_meanfield_logdensity(parameters[0], parameters[1])
 
-    new_parameters, new_opt_state, elbo = _elbo_step(
+    new_parameters, new_opt_state, loss = _elbo_step(
         rng_key,
         parameters,
         state.opt_state,
@@ -131,7 +139,7 @@ def step(
         stl_estimator=stl_estimator,
     )
     new_state = MFVIState(new_parameters[0], new_parameters[1], new_opt_state)
-    return new_state, MFVIInfo(elbo)
+    return new_state, MFVIInfo(-loss)
 
 
 def sample(rng_key: PRNGKey, state: MFVIState, num_samples: int = 1):
@@ -208,10 +216,10 @@ def _sample(rng_key, mu, rho, num_samples):
     sigma = jax.tree.map(jnp.exp, rho)
     mu_flatten, unravel_fn = jax.flatten_util.ravel_pytree(mu)
     sigma_flat, _ = jax.flatten_util.ravel_pytree(sigma)
-    flatten_sample = (
-        jax.random.normal(rng_key, (num_samples,) + mu_flatten.shape) * sigma_flat
-        + mu_flatten
+    eps = jax.random.normal(
+        rng_key, (num_samples,) + mu_flatten.shape, mu_flatten.dtype
     )
+    flatten_sample = eps * sigma_flat + mu_flatten
     return jax.vmap(unravel_fn)(flatten_sample)
 
 

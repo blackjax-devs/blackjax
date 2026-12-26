@@ -36,7 +36,7 @@ from blackjax.mcmc.integrators import (
     isokinetic_mclachlan,
     isokinetic_velocity_verlet,
 )
-from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel
+from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel, handle_high_energy
 from blackjax.mcmc.mclmc import handle_nans as kernel_handle_nans
 from blackjax.mcmc.mclmc import init as mclmc_init
 
@@ -198,6 +198,21 @@ def test_kernel_handle_nans_catches_nan_kinetic_change_with_finite_state():
     assert jnp.isfinite(new_info.kinetic_change)
 
 
+@pytest.mark.parametrize("cutoff", [1.0, jnp.inf])
+def test_infinite_energy_change_is_a_divergence_for_any_cutoff(cutoff):
+    """A finite cutoff reverts the state first; the flag must survive that."""
+    state, key = _finite_state(), jax.random.key(0)
+    for energy_change, nonans in ((100.0, True), (jnp.inf, False)):
+        info = MCLMCInfo(-1.0, energy_change, energy_change, nonans=True)
+        new_state, new_info = handle_high_energy(
+            state, state._replace(position=jnp.ones(_DIM)), info, key, cutoff
+        )
+        new_state, new_info = kernel_handle_nans(state, new_state, new_info, key)
+        assert bool(new_info.nonans) == nonans, energy_change
+        is_reverted = bool(jnp.all(new_state.position == state.position))
+        assert is_reverted == (energy_change > cutoff or not nonans)
+
+
 # ---------------------------------------------------------------------------
 # MCLMC adaptation tests
 # ---------------------------------------------------------------------------
@@ -324,16 +339,22 @@ def test_structural_noop_gaussian(integrator, name):
 
 
 def test_laps_eps_halving_fires_on_divergence():
-    """LAPS eps-halving safety fires on a divergent step."""
+    """A divergent LAPS step keeps the position, refreshes the momentum and
+    halves the step size."""
     adap_state, adaptation = _adaptation_state(step_size=100.0)
     laps_kernel = laps_build_kernel(_bounded_target, ndims=_DIM)
 
     init_key, kernel_key = jax.random.split(jax.random.key(42))
     init_state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
-    _, stats = laps_kernel(kernel_key, init_state, adap_state)
+    new_state, stats = laps_kernel(kernel_key, init_state, adap_state)
     assert float(stats["nans"]) > 0.0, (
         f"LAPS nans must be >0 at ss=100 (got {stats['nans']})"
     )
+
+    assert jnp.all(new_state.position == init_state.position)
+    # With the old momentum, and no noise in the first step, the next step from
+    # this position would diverge in the same way.
+    assert jnp.all(new_state.momentum != init_state.momentum)
 
     new_adap_state, _ = adaptation.update(
         adap_state, _etheta(rejection_rate_nans=stats["nans"])

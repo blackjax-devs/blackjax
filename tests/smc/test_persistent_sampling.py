@@ -97,6 +97,18 @@ class PersistentSamplingUnitTest(chex.TestCase):
         for state_leaf, input_leaf in zip(state_leaves, input_leaves):
             np.testing.assert_allclose(state_leaf, input_leaf, rtol=1e-5)
 
+    def test_init_keeps_the_dtype_of_the_particles(self) -> None:
+        particles = {
+            "position": jnp.ones((10, 2), jnp.float32),
+            "count": jnp.ones(10, jnp.int32),
+        }
+        with jax.enable_x64():
+            state = jax.eval_shape(
+                lambda x: init(x, lambda x: x["position"].sum(), 3), particles
+            )
+        assert state.persistent_particles["position"].dtype == jnp.float32
+        assert state.persistent_particles["count"].dtype == jnp.int32
+
     def test_remove_padding(self) -> None:
         """Test that remove_padding correctly removes zero-padded arrays."""
         num_particles = 10
@@ -177,6 +189,23 @@ class PersistentSamplingUnitTest(chex.TestCase):
         # substituted value (jax-ml/jax#42406).
         assert np.all(np.exp(log_weights[num_rows:]) == 0.0), "later rows not masked"
 
+    def test_log_persistent_weights_with_zero_likelihoods(self) -> None:
+        """A likelihood to the power 0 is 1, also where the likelihood is zero."""
+        log_likelihoods = jnp.zeros((3, 4)).at[:2, :1].set(-jnp.inf)
+        compute = jax.jit(compute_log_persistent_weights)
+
+        log_weights, log_Z = compute(log_likelihoods, jnp.zeros(3), jnp.zeros(3), 2)
+        np.testing.assert_allclose(log_Z, 0.0, atol=1e-6)
+        np.testing.assert_allclose(np.exp(log_weights[:2]), 1.0, rtol=1e-6)
+
+        # The first iterations at temperature 0, the next one at 0.5.
+        schedule = jnp.array([0.0, 0.0, 0.5])
+        log_weights, log_Z = compute(log_likelihoods, jnp.zeros(3), schedule, 2)
+        np.testing.assert_allclose(log_Z, np.log(3 / 4), rtol=1e-6)
+        np.testing.assert_allclose(
+            np.exp(log_weights[:2]), [[0, 4 / 3, 4 / 3, 4 / 3]] * 2, rtol=1e-6
+        )
+
     def test_persistent_ess(self) -> None:
         """Uniform weights count every particle, a single non-zero weight one."""
         shape = (3, 200)
@@ -253,6 +282,16 @@ class PersistentSamplingStateUpdateTest(chex.TestCase):
         super().setUp()
         self.key = jax.random.key(4242)
 
+    @parameterized.parameters(
+        (persistent_sampling_smc, "n_schedule"),
+        (adaptive_persistent_sampling_smc, "max_iterations"),
+    )
+    def test_init_accepts_a_key(self, algorithm: Callable, length: str) -> None:
+        """``run_inference_algorithm`` calls ``init(position, rng_key)``."""
+        ps = gaussian_sampler(algorithm, **{length: 2})
+        state = jax.eval_shape(ps.init, jnp.zeros((4, 2)), self.key)
+        assert isinstance(state, PersistentSMCState)
+
     def test_state_updates_each_iteration(self) -> None:
         """Each step fills one row of every history and leaves the others alone."""
         num_particles, n_schedule = 10, 3
@@ -314,6 +353,27 @@ class PersistentSamplingStateUpdateTest(chex.TestCase):
             np.testing.assert_allclose(jnp.sum(weights), total, rtol=1e-4)
             ess = compute_persistent_ess(jnp.log(weights), normalize_weights=True)
             assert 0 < ess <= total * (1 + 1e-5), f"ESS {ess} outside (0, {total}]"
+
+
+class HardConstraintTest(chex.TestCase):
+    def test_step_at_temperature_zero_targets_the_prior(self) -> None:
+        """A schedule may start at 0, where half of the prior has no likelihood."""
+        init_key, step_key = jax.random.split(jax.random.key(11))
+        ps = persistent_sampling_smc(
+            logprior_fn=gaussian_prior,
+            loglikelihood_fn=lambda x: jnp.where(x[0] > 0, 0.0, -jnp.inf),
+            n_schedule=1,
+            mcmc_step_fn=random_walk_step,
+            mcmc_init_fn=blackjax.additive_step_random_walk.init,
+            mcmc_parameters=extend_params({"scale": 1.0}),
+            resampling_fn=resampling.systematic,
+            num_mcmc_steps=1,
+        )
+        state = ps.init(jax.random.normal(init_key, (4000, 1)))  # type: ignore
+        state = jax.jit(ps.step)(step_key, state, 0.0)[0]  # type: ignore
+        np.testing.assert_allclose(state.log_Z, 0.0, atol=1e-5)
+        # Standard error 0.008.
+        np.testing.assert_allclose(np.mean(state.particles < 0), 0.5, atol=0.05)
 
 
 def inference_loop_adaptive(

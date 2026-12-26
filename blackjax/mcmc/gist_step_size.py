@@ -32,7 +32,7 @@ _warnings.warn(
     "blackjax.mcmc.gist_step_size is deprecated; "
     "import from blackjax.mcmc.composed.step_size instead.",
     DeprecationWarning,
-    stacklevel=1,
+    stacklevel=2,
 )
 
 # Re-export the full public surface so that existing code continues to work.

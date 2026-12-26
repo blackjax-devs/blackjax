@@ -19,6 +19,8 @@ test_multidevice CI job).  Tests are skipped when fewer than 2 devices are
 available so the file is safe to run locally without the flag.
 """
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -26,6 +28,7 @@ from absl.testing import absltest
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 from blackjax.adaptation.laps import laps as run_laps
+from blackjax.diagnostics import splitR
 from blackjax.eca import ensemble_execute_fn, run_eca
 
 
@@ -89,7 +92,8 @@ class ECAMultiDeviceTest(absltest.TestCase):
         np.testing.assert_allclose(final_state, -jnp.ones(num_chains))
 
     def test_laps_end_to_end_two_devices(self):
-        """Regression: laps() must complete on a 2-device mesh without the #932 crash.
+        """Regression: laps() must complete on a 2-device mesh without the #932 crash,
+        also with superchains and the information of all chains.
 
         The bug path: laps_burn_in passes a sharded `signs` array as `args` to a
         second ensemble_execute_fn call.  Before the fix that raised NotImplementedError.
@@ -113,7 +117,8 @@ class ECAMultiDeviceTest(absltest.TestCase):
             steps_per_sample=5,
             r_end=0.5,
             diagnostics=False,
-            superchain_size=1,
+            superchain_size=2,
+            all_chains_info=lambda x: x,
         )
 
         self.assertEqual(final_state.position.shape, (4, 2))
@@ -161,6 +166,72 @@ class ECAMultiDeviceTest(absltest.TestCase):
             np.testing.assert_allclose(
                 history["mean"], 1.5 + np.arange(1, num_steps + 1)
             )
+
+    def test_run_eca_stores_values_of_all_chains(self):
+        """Superchains and ``all_chains_info`` need the chains of every device."""
+
+        class State(NamedTuple):
+            position: jax.Array
+
+        class Adaptation:
+            initial_state = 0.0
+
+            def summary_statistics_fn(self, state, info, key):
+                del info, key
+                return state.position
+
+            def update(self, adaptation_state, mean):
+                return adaptation_state, {"mean": mean}
+
+        def kernel(key, state, adaptation_state):
+            del adaptation_state
+            return State(state.position + jax.random.normal(key, (2,))), None
+
+        num_chains, num_steps = 8, 3
+        for num_devices in (1, 2):
+            with self.subTest(num_devices=num_devices):
+                mesh = Mesh(jax.devices()[:num_devices], "chains")
+                start = jax.device_put(
+                    jnp.zeros((num_chains, 2)),
+                    NamedSharding(mesh, PartitionSpec("chains")),
+                )
+                state, _, history = run_eca(
+                    jax.random.key(0),
+                    State(start),
+                    kernel,
+                    Adaptation(),
+                    num_steps=num_steps,
+                    num_chains=num_chains,
+                    mesh=mesh,
+                    superchain_size=2,
+                    all_chains_info=lambda x: 2 * x,
+                )
+                positions = history["all_chains_info"] / 2
+                self.assertEqual(positions.shape, (num_steps, num_chains, 2))
+                np.testing.assert_allclose(positions[-1], state.position)
+                np.testing.assert_allclose(
+                    positions.mean(axis=1), history["mean"], rtol=1e-4, atol=1e-5
+                )
+                excess = splitR(np.asarray(state.position), num_chains, 2) ** 2 - 1
+                np.testing.assert_allclose(
+                    [history["R_avg"][-1], history["R_max"][-1]],
+                    [excess.mean(), excess.max()],
+                    rtol=1e-4,
+                )
+
+    def test_chains_of_a_superchain_share_their_key(self):
+        """Legacy keys carry a trailing axis that must not be repeated."""
+        for make_key in (jax.random.key, jax.random.PRNGKey):
+            with self.subTest(make_key.__name__):
+                draws, _ = ensemble_execute_fn(
+                    lambda key, x, args: (jax.random.normal(key), None),
+                    make_key(0),
+                    num_chains=8,
+                    mesh=self.mesh,
+                    superchain_size=2,
+                )
+                np.testing.assert_array_equal(draws[::2], draws[1::2])
+                self.assertLen(np.unique(draws), 4)
 
 
 if __name__ == "__main__":

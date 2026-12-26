@@ -114,6 +114,11 @@ class OptimizerTest(chex.TestCase):
             inv_hess_1 @ history.g[-1], inv_hess_2 @ history.g[-1], atol=1e-3
         )
 
+    def test_unknown_option_raises(self):
+        """A misspelled ``maxiter`` must not run with the default."""
+        with self.assertRaisesRegex(TypeError, "maxitr"):
+            minimize_lbfgs(lambda x: jnp.sum(x**2), jnp.ones(2), maxitr=3)
+
     def test_recover_diag_inv_hess(self):
         "Compare inverse Hessian estimation from LBFGS with known groundtruth."
         nd = 5

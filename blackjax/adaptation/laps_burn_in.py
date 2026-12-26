@@ -65,9 +65,10 @@ def build_kernel(logdensity_fn, ndims, microcanonical=True):
         # re-checking the already-sanitised new_state with no_nans().  Pre-fix,
         # no_nans(new_state) was always True after the kernel's own revert, so
         # the "nans" diagnostic and the eps_factor 0.5 halving safety in
-        # Adaptation.update() (:332-334) were dead code.
+        # Adaptation.update() were dead code.
+        # The kernel has also reverted new_state and refreshed its momentum.
+        # Reverting it again would restore the momentum that diverged.
         nonans = info.nonans
-        new_state = nan_reject(nonans, state, new_state)
 
         return new_state, {
             "nans": 1 - nonans,

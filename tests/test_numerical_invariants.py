@@ -9,6 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import blackjax
+from blackjax.mcmc.laplace_marginal import laplace_marginal_factory
 from tests.fixtures import (
     MCMC_ALGORITHMS,
     MCMC_DIM,
@@ -74,3 +76,41 @@ class TestMCMCNumericalInvariants:
         with jax.enable_x64():
             positions = jax.eval_shape(lambda: _run(name, dtype=jnp.float32))
         assert positions.dtype == jnp.float32
+
+
+@pytest.mark.parametrize("name", ["orbital_hmc", "mgrad_gaussian"])
+def test_unregistered_algorithm_keeps_state_dtype(name):
+    """``lax.scan`` raises if a step changes the dtype of any field."""
+    ones = jnp.ones(MCMC_DIM, jnp.float32)
+    algorithm = {
+        "orbital_hmc": lambda: blackjax.orbital_hmc(
+            std_normal_logdensity, 0.1, ones, period=4
+        ),
+        "mgrad_gaussian": lambda: blackjax.mgrad_gaussian(
+            std_normal_logdensity, covariance=jnp.diag(ones)
+        ),
+    }
+
+    def run():
+        sampler = algorithm[name]()
+        keys = jax.random.split(jax.random.key(0), 3)
+        step = lambda state, key: (sampler.step(key, state)[0], None)
+        return jax.lax.scan(step, sampler.init(ones), keys)[0]
+
+    with jax.enable_x64():
+        state = jax.eval_shape(run)
+    floats = [x.dtype for x in jax.tree.leaves(state) if x.dtype.kind == "f"]
+    assert set(floats) == {np.dtype("float32")}
+
+
+def test_laplace_sample_theta_keeps_dtype():
+    def run():
+        theta = jnp.zeros(3, jnp.float32)
+        laplace = laplace_marginal_factory(
+            lambda theta, phi: std_normal_logdensity(theta) + phi, theta
+        )
+        phi = jnp.zeros((), jnp.float32)
+        return laplace.sample_theta(jax.random.key(0), phi, theta)
+
+    with jax.enable_x64():
+        assert jax.eval_shape(run).dtype == jnp.float32

@@ -131,6 +131,20 @@ def test_chees_adaptation():
     np.testing.assert_allclose(empirical_std, target_std, rtol=0.1)
 
 
+def test_chees_info_is_a_pytree():
+    """The info can be returned by a transformed function, and be unpacked."""
+    warmup = blackjax.chees_adaptation(lambda x: -0.5 * jnp.sum(x**2), num_chains=4)
+
+    def run(key):
+        return warmup.run(key, jnp.ones((4, 2)), 0.1, optax.adam(0.1), num_steps=3)[1]
+
+    info = jax.eval_shape(run, jax.random.key(0))
+    assert info.floor_clipped_by_cap.shape == ()
+    state, _, adaptation_state = info
+    assert state.position.shape == info.state.position.shape == (3, 4, 2)
+    assert adaptation_state.step_size.shape == (3,)
+
+
 def _chees_gaussian_logdensity(target_std):
     def logdensity_fn(x):
         return jax.scipy.stats.norm.logpdf(x, scale=target_std).sum(axis=-1)

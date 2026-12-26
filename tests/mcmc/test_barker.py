@@ -46,6 +46,14 @@ class BarkerSamplingTest(chex.TestCase):
                 custom_message=f"moment {power}",
             )
 
+    def test_python_float_position(self):
+        """An eager step takes the position as it is; jit turns it into an array."""
+        sampler = blackjax.barker(std_normal_logdensity, 0.5)
+        state, key = sampler.init(1.0), jax.random.key(0)
+        chex.assert_trees_all_close(
+            sampler.step(key, state), jax.jit(sampler.step)(key, state), rtol=1e-5
+        )
+
 
 class BarkerPreconditioiningTest(chex.TestCase):
     @parameterized.product(diagonal=[True, False], pytree=[True, False])

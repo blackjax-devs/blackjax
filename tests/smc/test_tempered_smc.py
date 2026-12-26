@@ -268,6 +268,38 @@ class HardConstraintTest(BlackJAXTest):
             state.particles.mean(), np.sqrt(2 / np.pi), atol=0.05
         )
 
+    def _hard_constraint_smc(self, algorithm, **parameters):
+        """A standard normal prior of which the likelihood keeps x > 0.5."""
+        smc = algorithm(
+            std_normal_logdensity,
+            lambda x: jnp.where(x[0] > 0.5, 0.0, -jnp.inf),
+            random_walk_step,
+            blackjax.additive_step_random_walk.init,
+            extend_params({"scale": 1.0}),
+            resampling.systematic,
+            num_mcmc_steps=1,
+            **parameters,
+        )
+        return smc, smc.init(jax.random.normal(self.next_key(), (10_000, 1)))
+
+    def test_adaptive_schedule_leaves_temperature_zero(self):
+        """With 31% of the particles feasible, a target of 50% is out of reach."""
+        smc, state = self._hard_constraint_smc(adaptive_tempered_smc, target_ess=0.5)
+        state, info = jax.jit(smc.step)(self.next_key(), state)
+        # The likelihood is constant where it is not zero: one step is enough.
+        np.testing.assert_allclose(state.tempering_param, 1.0)
+        np.testing.assert_allclose(state.weights.sum(), 1.0, rtol=1e-3)
+        np.testing.assert_array_equal(state.weights[state.particles[:, 0] <= 0.5], 0.0)
+        np.testing.assert_allclose(
+            info.log_likelihood_increment, stats.norm.logsf(0.5), atol=0.08
+        )
+
+    def test_step_to_the_same_temperature_keeps_uniform_weights(self):
+        smc, state = self._hard_constraint_smc(tempered_smc)
+        state, info = jax.jit(smc.step)(self.next_key(), state, 0.0)
+        np.testing.assert_allclose(state.weights, 1e-4, rtol=1e-3)
+        np.testing.assert_allclose(info.log_likelihood_increment, 0.0, atol=1e-5)
+
 
 if __name__ == "__main__":
     absltest.main()

@@ -110,6 +110,10 @@ def _windows():
     windows["spike_out_of_budget"] = [
         jax.device_get(core.final(fill_metric_buffers(jammed, *fixtures["spike"])))
     ]
+    one_draw = [block[:1] for block in fixtures["spike"]]
+    windows["spike_then_one_draw"] = [
+        jax.device_get(core.final(fill_metric_buffers(windows["spike"][0], *one_draw)))
+    ]
     return windows
 
 
@@ -241,6 +245,14 @@ class TestDeployedMetric(BlackJAXTest):
         np.testing.assert_array_equal(state.inverse_mass_matrix.U, 0.0)
         np.testing.assert_array_equal(state.inverse_mass_matrix.lam, 1.0)
 
+    def test_window_of_one_draw_keeps_the_metric(self):
+        (after,) = _windows()["spike_then_one_draw"]
+        jax.tree.map(
+            np.testing.assert_array_equal,
+            after.inverse_mass_matrix,
+            _windows()["spike"][0].inverse_mass_matrix,
+        )
+
     def test_effective_rank_and_nominal_rank_semantics(self):
         """effective_rank counts the deployed lam; nominal_rank is the stored rank.
 
@@ -359,6 +371,21 @@ class TestStagedAdaptationWiring(BlackJAXTest):
                 "auto", explicit, max_grad_budget=5000
             )
             self.assertIs(resolved, expected)
+
+    def test_explicit_schedule_is_used_for_any_number_of_chains(self):
+        calls = []
+
+        def schedule_fn(num_steps):
+            calls.append(num_steps)
+            return build_schedule(num_steps)
+
+        for n_chains, position in ((1, jnp.zeros(3)), (8, jnp.zeros((8, 3)))):
+            calls.clear()
+            warmup = _auto_warmup(
+                max_grad_budget=50_000, n_chains=n_chains, schedule_fn=schedule_fn
+            )
+            _trace(warmup, position, num_steps=100)
+            self.assertIn(100, calls, f"schedule_fn was ignored, {n_chains=}")
 
     def test_num_steps_is_derived_from_the_budget(self):
         """20 gradients per step; the chains share the budget."""

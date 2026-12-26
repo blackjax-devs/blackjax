@@ -103,10 +103,11 @@ from blackjax.adaptation.metric_recipes import (
     _build_fisher_low_rank_accumulating_core,
     _build_fisher_low_rank_core,
     seed_low_rank_sigma_from_grad,
+    window_buffer_size,
 )
 from blackjax.adaptation.staged_adaptation import (
     StagedAdaptationState,
-    staged_adaptation,
+    _build_staged_run,
 )
 from blackjax.adaptation.step_size import DualAveragingAdaptationState
 from blackjax.adaptation.window_adaptation import build_schedule
@@ -169,8 +170,8 @@ class LowRankAdaptationState(NamedTuple):
     step_size: Numeric
     draws_buffer: Array | None
     grads_buffer: Array | None
-    buffer_idx: int
-    background_split: int
+    buffer_idx: int | Array
+    background_split: int | Array
     recompute_counter: int
 
 
@@ -373,7 +374,7 @@ def build_growing_window_schedule(
     early_window
         Fraction of ``num_steps`` devoted to the early phase (fixed small
         windows of size ``early_window_size``). Default ``0.3`` matches
-        nutpie's ``early_window``.
+        nutpie's ``early_window``; ``0.0`` starts with the main phase.
     step_size_window
         Fraction of ``num_steps`` devoted to the final step-size-only
         phase (no mass-matrix updates). Default ``0.15`` matches nutpie's
@@ -400,7 +401,7 @@ def build_growing_window_schedule(
 
     final_buffer_size = max(int(round(step_size_window * num_steps)), 1)
     final_buffer_start = num_steps - final_buffer_size
-    early_end = min(max(int(round(early_window * num_steps)), 1), final_buffer_start)
+    early_end = min(int(round(early_window * num_steps)), final_buffer_start)
 
     schedule = []
 
@@ -556,9 +557,11 @@ def window_adaptation_low_rank(
 
     ``AdaptationResults.state`` is re-initialised at the optimal translation
     μ* = x̄ + σ²⊙ᾱ, so it can be passed directly as the starting state for
-    production sampling.  The last chain state from warmup is available as
-    ``warmup_info[-1].state``, and μ* as
-    ``warmup_info[-1].adaptation_state.mu_star``.
+    production sampling.  A warmup too short to estimate μ* (no metric window has
+    ended) returns the last chain state instead.  With the default
+    ``adaptation_info_fn``, the chain states are available as
+    ``warmup_info.state`` and the successive values of μ* as
+    ``warmup_info.adaptation_state.mu_star``, one row per step.
 
     Notes
     -----
@@ -602,15 +605,9 @@ def window_adaptation_low_rank(
                 recompute_every=recompute_every,
             )
         else:
-            # Size the buffer to the expected largest slow window rather than
-            # the full warmup length.  Modular indexing in the core's update()
-            # keeps only the most recent buffer_size draws when a window exceeds
-            # buffer_size -- avoiding O(num_steps × d) allocations for large d.
-            typical_window = max(num_steps // 5, 128)
-            buffer_size = min(typical_window * 2, max(num_steps, 1))
             _schedule_fn = schedule_fn
             core = _build_fisher_low_rank_core(
-                buffer_size=buffer_size,
+                buffer_size=window_buffer_size(num_steps),
                 max_rank=max_rank,
                 gamma=gamma,
                 cutoff=cutoff,
@@ -619,7 +616,7 @@ def window_adaptation_low_rank(
         seeded_imm_state = None
         if gradient_based_init:
             # Call algorithm.init once to get the initial gradient for sigma
-            # seeding.  staged_adaptation().run() will call algorithm.init
+            # seeding.  The engine will call algorithm.init
             # again internally (deterministic -- same result, negligible cost).
             _init_state = algorithm.init(position, logdensity_fn)
             n_dims = pytree_size(position)
@@ -627,7 +624,7 @@ def window_adaptation_low_rank(
                 core.init(n_dims), _init_state.logdensity_grad
             )
 
-        engine = staged_adaptation(
+        run_engine = _build_staged_run(
             algorithm,
             logdensity_fn,
             metric=core,
@@ -643,15 +640,15 @@ def window_adaptation_low_rank(
             **extra_parameters,
         )
 
-        results, info = engine.run(rng_key, position, num_steps)  # type: ignore[call-arg]
+        results, info, last_warmup_state = run_engine(rng_key, position, num_steps)
 
-        # Re-initialise chain at mu* = x̄ + σ²⊙ᾱ (optimal translation, §3.2).
-        # mu_star is preserved per-step in the bridged adaptation_state;
-        # [-1] gives the final warmup step's value.
-        mu_star = info.adaptation_state.mu_star[-1]
-        _, unravel = fu.ravel_pytree(position)
-        mu_star_state = algorithm.init(unravel(mu_star), logdensity_fn)
+        # Re-initialise chain at mu* = x̄ + σ²⊙ᾱ (optimal translation, §3.2), if
+        # the warmup was long enough to estimate it.
+        imm_state = last_warmup_state.imm_state
+        last_position, unravel = fu.ravel_pytree(results.state.position)
+        start = jnp.where(imm_state.has_estimate, imm_state.mu_star, last_position)
+        start_state = algorithm.init(unravel(start), logdensity_fn)
 
-        return AdaptationResults(mu_star_state, results.parameters), info
+        return AdaptationResults(start_state, results.parameters), info
 
     return AdaptationAlgorithm(run)

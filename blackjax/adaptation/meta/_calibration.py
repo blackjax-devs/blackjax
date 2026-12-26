@@ -185,7 +185,7 @@ _DETECTION_BRANCH_POOLED_WITHIN: int = 1  # W-branch fired
 _DETECTION_BRANCH_BETWEEN_MEANS: int = 2  # T-branch fired
 _DETECTION_BRANCH_BOTH: int = 3  # both branches fired this window
 
-# R² mode integers (stored in carry as int8).
+# R² mode integers (stored in carry as int32).
 _R2_DEFERRED: int = 0
 _R2_PROJECTED: int = 1
 _R2_FULL_AFFINE: int = 2

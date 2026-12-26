@@ -137,7 +137,7 @@ def as_top_level_api(
 
     .. code::
 
-        ellip_slice = blackjax.elliptical_slice(loglikelihood_fn, cov_matrix)
+        ellip_slice = blackjax.elliptical_slice(loglikelihood_fn, mean=mean, cov=cov)
         state = ellip_slice.init(position)
         new_state, info = ellip_slice.step(rng_key, state)
 
@@ -152,8 +152,10 @@ def as_top_level_api(
     ----------
     loglikelihood_fn
         Only the log likelihood function from the posterior distributon we wish to sample.
-    cov_matrix
-        The value of the covariance matrix of the gaussian prior distribution from the posterior we wish to sample.
+    mean
+        The mean of the gaussian prior distribution from the posterior we wish to sample.
+    cov
+        The covariance matrix of that prior distribution, or its diagonal.
 
     Returns
     -------

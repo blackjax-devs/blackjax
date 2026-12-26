@@ -8,6 +8,7 @@ from jax.flatten_util import ravel_pytree
 from scipy import stats as scipy_stats
 
 import blackjax
+from blackjax.mcmc.marginal_latent_gaussian import svd_from_covariance
 from blackjax.util import run_inference_algorithm
 
 
@@ -148,6 +149,17 @@ class MarginalLatentGaussianTest(chex.TestCase):
         chex.assert_trees_all_close(
             np.cov(positions, rowvar=False), expected_cov, atol=1e-1, rtol=1e-1
         )
+
+    def test_prior_mean_with_the_svd_of_the_covariance(self):
+        """The covariance and its decomposition define the same model."""
+        C = jnp.array([[2.0, 0.6], [0.6, 1.0]])
+        states = [
+            blackjax.mgrad_gaussian(
+                lambda x: -0.25 * jnp.sum(x**4), mean=jnp.array([1.0, -3.0]), **prior
+            ).init(jnp.array([0.5, 2.0]))
+            for prior in ({"covariance": C}, {"cov_svd": svd_from_covariance(C)})
+        ]
+        chex.assert_trees_all_close(*states, rtol=1e-5)
 
 
 if __name__ == "__main__":

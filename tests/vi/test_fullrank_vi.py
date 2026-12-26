@@ -78,6 +78,18 @@ class FRVIUnitTest(BlackJAXTest):
         self.assertEqual(actual.shape, ())
         np.testing.assert_allclose(actual, expected, rtol=1e-5)
 
+    def test_float32_position_stays_float32_under_x64(self):
+        algo = blackjax.fullrank_vi(std_normal_logdensity, self.optimizer, 5)
+
+        def run():
+            key = jax.random.key(0)
+            state, _ = algo.step(key, algo.init(jnp.ones(3, jnp.float32)))
+            return state.mu, state.chol_params, algo.sample(key, state, 10)
+
+        with jax.enable_x64():
+            for array in jax.eval_shape(run):
+                self.assertEqual(array.dtype, jnp.float32)
+
     def test_renyi_objective_through_top_level_api(self):
         """FRVI works with RenyiAlpha(alpha=0.5) when STL is off."""
         algo = blackjax.fullrank_vi(
@@ -89,6 +101,17 @@ class FRVIUnitTest(BlackJAXTest):
         )
         _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(2)))
         assert jnp.isfinite(info.elbo)
+
+    def test_elbo_is_a_lower_bound_of_the_log_evidence(self):
+        """The target integrates to exp(-100). At the start q is N(0, s^2) with
+        log s = 0.0, so the ELBO is -100 + log s - (s^2 - 1) / 2."""
+        algo = blackjax.fullrank_vi(
+            lambda x: stats.norm.logpdf(x).sum() - 100.0, self.optimizer, 1000
+        )
+        _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(1)))
+        log_s = 0.0
+        expected = -100.0 + log_s - (np.exp(2 * log_s) - 1) / 2
+        np.testing.assert_allclose(info.elbo, expected, atol=0.2)
 
     def test_renyi_with_stl_raises(self):
         """FRVI should reject STL for RenyiAlpha(alpha != 1)."""

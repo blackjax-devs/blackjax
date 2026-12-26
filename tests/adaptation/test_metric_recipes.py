@@ -257,6 +257,27 @@ class MetricCoreContractFisherDiagTest(BlackJAXTest):
         )
 
 
+class MetricCoreOneDrawTest(BlackJAXTest):
+    @parameterized.named_parameters((name, name) for name in sorted(REGISTRY))
+    def test_window_of_one_draw_keeps_the_metric(self, name):
+        """One draw has no variance; growing schedules can end such a window."""
+        n_dims = 12
+        kwargs = {"buffer_size": 8} if "low_rank" in name else {}
+        core = lookup_recipe(name).build_core(**kwargs)
+
+        @jax.jit
+        def run(draw):
+            before = core.init(n_dims)
+            return before, core.final(core.update(before, draw, -draw))
+
+        before, after = run(1.0 + jnp.arange(12.0))
+        jax.tree.map(
+            np.testing.assert_array_equal,
+            after.inverse_mass_matrix,
+            before.inverse_mass_matrix,
+        )
+
+
 class MetricCoreX64Test(BlackJAXTest):
     @parameterized.named_parameters((name, name) for name in sorted(REGISTRY))
     def test_state_is_a_valid_scan_carry(self, name):
@@ -264,7 +285,7 @@ class MetricCoreX64Test(BlackJAXTest):
 
         ``lax.scan`` and ``lax.cond`` raise while tracing if they do not.
         """
-        n_dims = 12  # sample_cov_low_rank needs at least its max_rank of 10
+        n_dims = 3  # below the max_rank of 10 of the low-rank recipes
         kwargs = {"buffer_size": 8} if "low_rank" in name else {}
         core = lookup_recipe(name).build_core(**kwargs)
 
@@ -287,6 +308,21 @@ class MetricCoreX64Test(BlackJAXTest):
 
 class MetricCoreBuildCoreParamsTest(BlackJAXTest):
     """build_core() parameter checks."""
+
+    def test_unsupported_arguments_raise(self):
+        """An argument the estimator cannot honor must not be dropped."""
+        shrinkage = {"imm_shrinkage_to_previous": 50.0}
+        seed = {"initial_inverse_mass_matrix": jnp.ones(3)}
+        for name, kwargs in (
+            ("fisher_diag", shrinkage),
+            ("fisher_low_rank", shrinkage),
+            ("fisher_low_rank", seed),
+            ("sample_cov_low_rank", shrinkage),
+            ("sample_cov_low_rank", seed),
+        ):
+            with self.subTest(name=name, argument=next(iter(kwargs))):
+                with self.assertRaisesRegex(ValueError, "not support"):
+                    lookup_recipe(name).build_core(buffer_size=8, **kwargs)
 
     def test_fisher_diag_unknown_estimator_raises(self):
         """build_core should raise for an unknown estimator tag."""

@@ -680,6 +680,25 @@ class ClosedFormCrossCheckTest(BlackJAXTest):
 
 
 class EdgeCaseTest(BlackJAXTest):
+    def test_riemannian_metric(self):
+        """A constant mass matrix function is the same as its inverse.
+
+        The two energies differ by a constant, which the acceptance cancels.
+        """
+        mass, key = jnp.array([4.0, 0.25]), self.next_key()
+        results = []
+        for metric in (lambda _: mass, 1 / mass):
+            algo = blackjax.gist_trajectory_length(
+                std_normal_logdensity,
+                metric,
+                step_size=0.5,
+                max_num_steps=8,
+                integrator=integrators.implicit_midpoint,
+            )
+            state, info = jax.jit(algo.step)(key, algo.init(jnp.ones(2)))
+            results.append((state, info.tuning_parameter, info.acceptance_rate))
+        chex.assert_trees_all_close(*results, rtol=1e-4)
+
     def test_all_reject_on_absurd_step_size(self):
         algo = blackjax.gist_trajectory_length(
             std_normal_logdensity,

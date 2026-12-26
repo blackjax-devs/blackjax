@@ -22,7 +22,7 @@ import jax.numpy as jnp
 from jax.scipy.special import logsumexp
 
 from blackjax.base import SamplingAlgorithm
-from blackjax.smc.base import map_fn, update_and_take_last
+from blackjax.smc.base import map_fn, temper, update_and_take_last
 from blackjax.smc.from_mcmc import unshared_parameters_and_step_fn
 from blackjax.types import Array, ArrayLikeTree, ArrayTree, PRNGKey
 
@@ -81,7 +81,8 @@ class PersistentSMCState(NamedTuple):
     persistent_weights: Array
         Normalized weights for all persistent particles, updated for current iteration.
         Shape is (n_schedule + 1, n_particles), where n_schedule is the number of
-        tempering steps. Normalized such that they sum to iteration * n_particles.
+        tempering steps. Normalized such that they sum to
+        (iteration + 1) * n_particles, the number of persistent particles.
         Calculated using persistent_log_likelihoods, persistent_log_Z,
         tempering_schedule, and iteration.
         NOTE: The weights are calculated on-the-fly, rather than than stored during
@@ -116,7 +117,7 @@ class PersistentSMCState(NamedTuple):
     @property
     def persistent_weights(self) -> Array:
         """Weights for all persistent particles in current iteration, normalized
-        to sum to iteration * n_particles."""
+        to sum to (iteration + 1) * n_particles."""
         return jnp.exp(
             compute_log_persistent_weights(
                 self.persistent_log_likelihoods,
@@ -189,7 +190,8 @@ def init(
         jnp.zeros((n_schedule + 1, num_particles)).at[0].set(_eval_all)
     )
     padded_particles = jax.tree.map(
-        lambda x: jnp.zeros((n_schedule + 1, *x.shape)).at[0].set(x), particles
+        lambda x: jnp.zeros((n_schedule + 1, *x.shape), x.dtype).at[0].set(x),
+        jax.tree.map(jnp.asarray, particles),
     )
 
     return PersistentSMCState(
@@ -313,7 +315,7 @@ def compute_log_persistent_weights(
     # filling with nans
     log_numerator = jnp.where(
         mask,
-        persistent_log_likelihoods * tempering_schedule[iteration],
+        temper(tempering_schedule[iteration], persistent_log_likelihoods),
         jnp.nan,
     )
 
@@ -328,7 +330,7 @@ def compute_log_persistent_weights(
             mask,
             jnp.logaddexp(
                 val,
-                tempering_schedule[i] * persistent_log_likelihoods
+                temper(tempering_schedule[i], persistent_log_likelihoods)
                 - persistent_log_Z[i],
             ),
             jnp.nan,
@@ -486,8 +488,8 @@ def step(
         log normalizing constants, and tempering parameters from all iterations.
         Iteration counter is incremented by 1.
     info: PersistentStateInfo
-        Extra information about the transition: ancestors (resampling indices),
-        ess (effective sample size), and update_info from the MCMC update step.
+        Extra information about the transition: ancestors (resampling indices)
+        and update_info from the MCMC update step.
 
     """
 
@@ -550,7 +552,6 @@ def step(
         iteration=iteration,
     )
 
-    # calculate effective sample size
     return new_state, PersistentStateInfo(resample_idx, update_info)
 
 
@@ -675,7 +676,7 @@ def build_kernel(
 
         def logposterior_fn(x: ArrayLikeTree) -> Array:
             """Tempered log-posterior function."""
-            return logprior_fn(x) + lmbda * loglikelihood_fn(x)
+            return logprior_fn(x) + temper(lmbda, loglikelihood_fn(x))
 
         update_fn_wrapper = partial(
             update_fn,
@@ -769,7 +770,8 @@ def as_top_level_api(
         A ``SamplingAlgorithm`` instance with init and step methods. See
         blackjax.base.SamplingAlgorithm for details.
         The init method has signature
-        (position: ArrayLikeTree) -> PersistentSMCState
+        (position: ArrayLikeTree, rng_key: PRNGKey | None = None) ->
+        PersistentSMCState, where the key is not used.
         The step method has signature
         (rng_key: PRNGKey, state: PersistentSMCState, lmbda: float | Array) ->
         (new_state: PersistentSMCState, info: PersistentStateInfo)
@@ -785,7 +787,10 @@ def as_top_level_api(
         batch_size=batch_size,
     )
 
-    def init_fn(position: ArrayLikeTree) -> PersistentSMCState:
+    def init_fn(
+        position: ArrayLikeTree, rng_key: PRNGKey | None = None
+    ) -> PersistentSMCState:
+        del rng_key
         return init(position, loglikelihood_fn, n_schedule, batch_size=batch_size)
 
     def step_fn(

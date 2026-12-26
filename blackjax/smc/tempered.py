@@ -20,7 +20,7 @@ import jax.numpy as jnp
 import blackjax.smc as smc
 import blackjax.smc.from_mcmc as smc_from_mcmc
 from blackjax.base import SamplingAlgorithm
-from blackjax.smc.base import update_and_take_last
+from blackjax.smc.base import temper, update_and_take_last
 from blackjax.types import Array, ArrayLikeTree, PRNGKey
 
 __all__ = ["TemperedSMCState", "init", "build_kernel", "as_top_level_api"]
@@ -166,19 +166,13 @@ def build_kernel(
         """
         delta = tempering_param - state.tempering_param
 
-        def log_weights_fn(position: ArrayLikeTree) -> float:
-            return delta * loglikelihood_fn(position)
+        def log_weights_fn(position: ArrayLikeTree) -> Array:
+            return temper(delta, loglikelihood_fn(position))
 
-        def tempered_logposterior_fn(position: ArrayLikeTree) -> float:
-            logprior = logprior_fn(position)
-            # At temperature 0 the target is the prior, also where the likelihood
-            # is zero: 0 * -inf would be NaN there.
-            tempered_loglikelihood = jnp.where(
-                state.tempering_param == 0,
-                0.0,
-                state.tempering_param * loglikelihood_fn(position),
+        def tempered_logposterior_fn(position: ArrayLikeTree) -> Array:
+            return logprior_fn(position) + temper(
+                state.tempering_param, loglikelihood_fn(position)
             )
-            return logprior + tempered_loglikelihood
 
         smc_state, info = update_particles(
             rng_key,

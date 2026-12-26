@@ -125,6 +125,12 @@ class TestMEADSAdaptation(BlackJAXTest):
         with pytest.raises(ValueError, match="divisible"):
             blackjax.meads_adaptation(make_logdensity(), num_chains=10, num_folds=4)
 
+    def test_one_chain_per_fold_raises(self):
+        """Its variance is zero, so every adapted parameter was NaN."""
+        warmup = blackjax.meads_adaptation(make_logdensity(), num_chains=4, num_folds=4)
+        with pytest.raises(ValueError, match="2 chains per fold"):
+            warmup.run(self.next_key(), jnp.eye(4, 2), num_steps=2)
+
     def test_invalid_num_folds(self):
         """Should raise if num_folds < 1."""
         with pytest.raises(ValueError, match="num_folds"):
@@ -258,6 +264,21 @@ class TestMEADSLowRank(BlackJAXTest):
             self.assertEqual(metric.U.shape, (dim, rank))
             self.assertEqual(metric.lam.shape, (rank,))
             self.assertTrue(jnp.all(jnp.isfinite(last_states.position)))
+
+    def test_low_rank_rank_does_not_carry_over_between_runs(self):
+        """A run in 2 dimensions must not lower the rank of the next one."""
+        warmup = blackjax.meads_adaptation(
+            make_logdensity(), num_chains=8, num_folds=2, low_rank_rank=5
+        )
+        for dim in (2, 6):
+            (_, params), _ = jax.eval_shape(
+                lambda key, x: warmup.run(key, x, num_steps=2),
+                self.next_key(),
+                jnp.zeros((8, dim)),
+            )
+            self.assertEqual(
+                params["momentum_inverse_scale"].U.shape, (dim, min(dim, 5))
+            )
 
     def test_low_rank_rank_unreachable_for_single_chain_raises(self):
         """The low-rank metric is estimated from the full num_chains

@@ -254,7 +254,8 @@ def nonreversible_slice_sampling(
     """
     p_accept = jnp.clip(jnp.exp(delta_energy), max=1)
     do_accept = jnp.log(jnp.abs(slice)) <= delta_energy
-    slice_next = slice * (jnp.exp(-delta_energy) * do_accept + (1 - do_accept))
+    # Select before the exponential: a rejection can have an infinite energy change.
+    slice_next = slice * jnp.exp(jnp.where(do_accept, -delta_energy, 0.0))
     info = do_accept, p_accept, slice_next
     return (
         jax.lax.cond(

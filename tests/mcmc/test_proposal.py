@@ -5,7 +5,25 @@ import pytest
 from absl.testing import parameterized
 from jax import numpy as jnp
 
+from blackjax.mcmc.proposal import nonreversible_slice_sampling
 from blackjax.mcmc.random_walk import normal
+
+
+def test_nonreversible_slice_keeps_its_value_on_rejection():
+    """Without jit, where XLA does not simplify the product ``inf * 0``."""
+    with jax.disable_jit():
+        for delta_energy in (-1.0, -jnp.inf):
+            state, (is_accepted, _, slice_next) = nonreversible_slice_sampling(
+                jnp.array(-0.5), jnp.array(delta_energy), 0.0, 1.0
+            )
+            assert not is_accepted
+            assert state == 0.0
+            np.testing.assert_allclose(slice_next, -0.5)
+        _, (is_accepted, _, slice_next) = nonreversible_slice_sampling(
+            jnp.array(0.2), jnp.array(-1.0), 0.0, 1.0
+        )
+        assert is_accepted
+        np.testing.assert_allclose(slice_next, 0.2 * np.exp(1.0), rtol=1e-6)
 
 
 class TestNormalProposalDistribution(chex.TestCase):

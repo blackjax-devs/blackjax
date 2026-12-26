@@ -47,6 +47,20 @@ from blackjax.adaptation.meta._state import (
 )
 
 
+def _count_gradients(adaptation_info: Any) -> int:
+    """Leapfrog steps of the warmup, or -1 if ``adaptation_info`` lacks them.
+
+    By default ``warmup.run()`` returns an ``AdaptationInfo``, which holds the
+    information of the kernel in its ``info`` field.  An ``adaptation_info_fn`` may
+    return that information itself.
+    """
+    import numpy as np
+
+    kernel_info = getattr(adaptation_info, "info", adaptation_info)
+    num_steps = getattr(kernel_info, "num_integration_steps", None)
+    return -1 if num_steps is None else int(np.asarray(num_steps).sum())
+
+
 def extract_meta_verdict(
     final_state: MetaAdaptationCoreState,
     max_grad_budget: int,
@@ -65,7 +79,6 @@ def extract_meta_verdict(
 
     has_esc = bool(np.asarray(final_state.has_escalated))
     nominal_rank = int(np.asarray(final_state.escalation_rank))
-    k = nominal_rank  # kept for clarity; not used in escalation decisions
     budget_used = int(np.asarray(final_state.budget_used))
     s_gap = float(np.asarray(final_state.s_gap_curr))
     r2 = float(np.asarray(final_state.r2_latest))
@@ -116,16 +129,6 @@ def extract_meta_verdict(
         max(num_warmup_steps - converged_at, 0) if converged_at >= 0 else 0
     )
 
-    # True gradient count from info stream
-    budget_used_grads = -1
-    if adaptation_info is not None:
-        try:
-            budget_used_grads = int(
-                np.asarray(adaptation_info.num_integration_steps).sum()
-            )
-        except AttributeError:
-            pass
-
     # Flags — mode_int is observed from the carry, not inferred.
     high_d_r2_mode = {
         _R2_DEFERRED: "deferred",
@@ -145,7 +148,7 @@ def extract_meta_verdict(
     flags = {
         "reparam_hint": route == "reparam_suggested",
         "marginal_s_gap": marginal_s_gap,
-        "wall_cost_discount": k > 0,
+        "wall_cost_discount": effective_rank > 0,
         "high_d_r2_mode": high_d_r2_mode,
         "mode_coverage": "single_chain_uncertified",
         "metric_route_status": metric_route_status,
@@ -170,7 +173,7 @@ def extract_meta_verdict(
         exit_reason=exit_reason,
         budget_used_steps=budget_used,
         budget_returned_steps=budget_returned,
-        budget_used_grads=budget_used_grads,
+        budget_used_grads=_count_gradients(adaptation_info),
         r2_final=r2,
         s_gap_final=s_gap,
         transient_mixing_class="slow" if is_slow else "fast",
@@ -198,7 +201,10 @@ def extract_multi_chain_verdict(
     final_state
         Final :class:`~blackjax.adaptation.meta._state.MultiChainMetaAdaptationCoreState` after ``warmup.run()``.
     max_grad_budget, num_warmup_steps, adaptation_info
-        Same semantics as :func:`extract_meta_verdict`.
+        Same semantics as :func:`extract_meta_verdict`.  ``num_warmup_steps`` is
+        the number of steps of each chain, as passed to ``warmup.run()``, and the
+        verdict reports its steps in the same unit.  Gradients are counted over
+        all chains.
     pooled_draws_by_window
         Optional per-window pooled draw array exposed for nested-R̂ diagnostics
         (shape ``(n_chains, n_per_window, d)`` per window).  Not used internally
@@ -217,8 +223,9 @@ def extract_multi_chain_verdict(
 
     has_esc = bool(np.asarray(final_state.has_escalated))
     nominal_rank = int(np.asarray(final_state.escalation_rank))
-    k = nominal_rank
-    budget_used = int(np.asarray(final_state.budget_used))
+    n_chains_actual: int = final_state.draws_buffer.shape[0]  # static
+    # The controller counts the steps of all chains, a warmup those of one chain.
+    budget_used = int(np.asarray(final_state.budget_used)) // n_chains_actual
     # s_gap fields are NaN in multi-chain path (not the primary signal)
     s_gap = float(np.asarray(final_state.s_gap_curr))
     r2 = float(np.asarray(final_state.r2_latest))
@@ -226,12 +233,13 @@ def extract_multi_chain_verdict(
     airm_v_prev = float(np.asarray(final_state.airm_vel_prev))
     airm_v_curr = float(np.asarray(final_state.airm_vel_curr))
     converged_at = int(np.asarray(final_state.converged_at_step))
+    if converged_at >= 0:
+        converged_at //= n_chains_actual
     is_slow = bool(np.asarray(final_state.is_slow_mixing))
     chain_collinearity_raw = float(np.asarray(final_state.chain_collinearity))
     unimodality_passed_raw = bool(np.asarray(final_state.unimodality_passed))
     deferred_raw = bool(np.asarray(final_state.deferred_to_ensemble))
     unimodality_flag_count_raw = int(np.asarray(final_state.unimodality_flag_count))
-    n_chains_actual: int = final_state.draws_buffer.shape[0]  # static
 
     lam_np = np.asarray(final_state.inverse_mass_matrix.lam)
     effective_rank = int(np.sum(np.abs(lam_np - 1.0) > _LAM_NONTRIVIAL_TOL))
@@ -270,15 +278,6 @@ def extract_multi_chain_verdict(
     budget_returned = (
         max(num_warmup_steps - converged_at, 0) if converged_at >= 0 else 0
     )
-
-    budget_used_grads = -1
-    if adaptation_info is not None:
-        try:
-            budget_used_grads = int(
-                np.asarray(adaptation_info.num_integration_steps).sum()
-            )
-        except AttributeError:
-            pass
 
     high_d_r2_mode = {
         _R2_DEFERRED: "deferred",
@@ -366,7 +365,7 @@ def extract_multi_chain_verdict(
     flags = {
         "reparam_hint": route == "reparam_suggested",
         "marginal_s_gap": False,  # s_gap not primary signal in multi-chain path
-        "wall_cost_discount": k > 0,
+        "wall_cost_discount": effective_rank > 0,
         "high_d_r2_mode": high_d_r2_mode,
         "mode_coverage": mode_coverage,
         "metric_route_status": metric_route_status,
@@ -401,7 +400,7 @@ def extract_multi_chain_verdict(
         exit_reason=exit_reason,
         budget_used_steps=budget_used,
         budget_returned_steps=budget_returned,
-        budget_used_grads=budget_used_grads,
+        budget_used_grads=_count_gradients(adaptation_info),
         r2_final=r2,
         s_gap_final=s_gap,
         transient_mixing_class="slow" if is_slow else "fast",

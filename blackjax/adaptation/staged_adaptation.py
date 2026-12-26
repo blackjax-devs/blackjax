@@ -47,7 +47,12 @@ import jax.numpy as jnp
 
 import blackjax.mcmc as mcmc
 from blackjax.adaptation.base import AdaptationResults, return_all_adapt_info
-from blackjax.adaptation.metric_recipes import MetricCore, MetricRecipe, lookup_recipe
+from blackjax.adaptation.metric_recipes import (
+    MetricCore,
+    MetricRecipe,
+    lookup_recipe,
+    window_buffer_size,
+)
 from blackjax.adaptation.step_size import (
     DualAveragingAdaptationState,
     dual_averaging_adaptation,
@@ -527,8 +532,8 @@ def _resolve_metric_and_schedule(
     max_grad_budget
         Required when ``metric="auto"``; ignored otherwise.
     imm_shrinkage_to_previous, initial_inverse_mass_matrix
-        Forwarded to ``recipe.build_core`` for recipe-based metrics; ignored when
-        ``metric`` is already a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
+        Forwarded to ``recipe.build_core`` for recipe-based metrics; rejected for
+        ``metric="auto"``; ignored when ``metric`` is already a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
 
     Returns
     -------
@@ -541,6 +546,13 @@ def _resolve_metric_and_schedule(
                 "staged_adaptation: max_grad_budget is required when metric='auto'. "
                 "Pass a positive integer, e.g. "
                 "staged_adaptation(nuts, logdensity_fn, metric='auto', max_grad_budget=50_000)."
+            )
+        if imm_shrinkage_to_previous != 0.0 or initial_inverse_mass_matrix is not None:
+            raise ValueError(
+                "staged_adaptation: metric='auto' does not support "
+                "imm_shrinkage_to_previous or initial_inverse_mass_matrix. Its "
+                "controller always starts from the identity and replaces the metric "
+                "at the end of a window."
             )
         if n_chains > 1:
             from blackjax.adaptation.meta import build_multi_chain_meta_core
@@ -653,7 +665,7 @@ def staged_adaptation(
         The mass-matrix adaptation specification.  Accepts:
 
         - ``"auto"`` — the meta-adaptation controller
-          (:mod:`~blackjax.adaptation.meta_adaptation`). Automatically selects
+          (:mod:`~blackjax.adaptation.meta`). Automatically selects
           the diagonal vs low-rank path and the growing-window schedule.
           Requires ``max_grad_budget`` to be set.  The emitted metric is always
           a :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix` (with
@@ -669,9 +681,12 @@ def staged_adaptation(
              for production efficiency claims.  A multi-chain escalation
              trigger (planned for v2) is expected to make the decision robust.
         - **str** — a registry name (``"welford_diag"`` (default),
-          ``"welford_dense"``, ``"fisher_diag"``); looked up via
+          ``"welford_dense"``, ``"fisher_diag"``, ``"fisher_low_rank"``,
+          ``"sample_cov_low_rank"``); looked up via
           :func:`~blackjax.adaptation.metric_recipes.lookup_recipe` and built
           with ``imm_shrinkage_to_previous`` and ``initial_inverse_mass_matrix``.
+          The buffer of a low-rank recipe is sized by
+          :func:`~blackjax.adaptation.metric_recipes.window_buffer_size`.
         - :class:`~blackjax.adaptation.metric_recipes.MetricRecipe` — built
           with ``imm_shrinkage_to_previous`` and ``initial_inverse_mass_matrix``.
         - :class:`~blackjax.adaptation.metric_recipes.MetricCore` — used
@@ -681,17 +696,20 @@ def staged_adaptation(
         Maximum total gradient budget (leapfrog evaluations).  Required when
         ``metric="auto"``; ignored otherwise.  The meta-adaptation controller
         converts this to a warmup step count via a conservative divisor (see
-        :mod:`~blackjax.adaptation.meta_adaptation`).  Passed as-is; use
-        :func:`~blackjax.adaptation.meta_adaptation.extract_meta_verdict` after
+        :mod:`~blackjax.adaptation.meta`).  Passed as-is; use
+        :func:`~blackjax.adaptation.meta.extract_meta_verdict` after
         ``warmup.run()`` to get the structured routing verdict and true gradient
         counts.
     imm_shrinkage_to_previous
         Pseudo-count controlling shrinkage of the per-window IMM toward the
         previous window's IMM (Bayesian persistence).  Default ``0.0``
-        reproduces Stan's per-window-reset behavior exactly.  Ignored when
-        ``metric`` is a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
+        reproduces Stan's per-window-reset behavior exactly.  Only the Welford
+        recipes support another value; the others and ``"auto"`` raise.  Ignored
+        when ``metric`` is a
+        :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
     initial_inverse_mass_matrix
-        Optional seed array for the initial inverse mass matrix.  Ignored when
+        Optional seed array for the initial inverse mass matrix, for the diagonal
+        and dense recipes; the low-rank ones and ``"auto"`` raise.  Ignored when
         ``metric`` is a :class:`~blackjax.adaptation.metric_recipes.MetricCore`.
     initial_step_size
         Step size used to seed the dual-averaging adaptation.
@@ -729,7 +747,8 @@ def staged_adaptation(
         ``None`` (default) to use the path-appropriate default.
         When ``None`` and ``metric="auto"``, the default is
         :func:`~blackjax.adaptation.low_rank_adaptation.build_growing_window_schedule`
-        (nutpie's proportional-to-tune, 1.5×-growing-window schedule).
+        (nutpie's proportional-to-tune, 1.5×-growing-window schedule); with
+        ``n_chains > 1`` its windows are sized on the draws of all chains.
         When ``None`` and any other ``metric``, the default is
         :func:`build_schedule` (Stan's fixed-absolute, 2×-doubling schedule).
         An explicit callable is always honored regardless of ``metric``.
@@ -769,6 +788,56 @@ def staged_adaptation(
         Registry of named :class:`~blackjax.adaptation.metric_recipes.MetricRecipe`
         objects for the ``metric`` string argument.
     """
+    run_with_final_state = _build_staged_run(
+        algorithm,
+        logdensity_fn,
+        metric,
+        max_grad_budget=max_grad_budget,
+        n_chains=n_chains,
+        imm_shrinkage_to_previous=imm_shrinkage_to_previous,
+        initial_inverse_mass_matrix=initial_inverse_mass_matrix,
+        initial_step_size=initial_step_size,
+        target_acceptance_rate=target_acceptance_rate,
+        adaptation_info_fn=adaptation_info_fn,
+        integrator=integrator,
+        schedule_fn=schedule_fn,
+        initial_metric_state=initial_metric_state,
+        metric_telemetry=metric_telemetry,
+        telemetry_full_matrices=telemetry_full_matrices,
+        **extra_parameters,
+    )
+
+    def run(rng_key: PRNGKey, position: ArrayLikeTree, num_steps: int | None = None):
+        results, info, _ = run_with_final_state(rng_key, position, num_steps)
+        return results, info
+
+    return AdaptationAlgorithm(run)
+
+
+def _build_staged_run(
+    algorithm,
+    logdensity_fn: Callable,
+    metric: str | MetricRecipe | MetricCore,
+    *,
+    max_grad_budget: int | None = None,
+    n_chains: int = 1,
+    imm_shrinkage_to_previous: float = 0.0,
+    initial_inverse_mass_matrix: Array | None = None,
+    initial_step_size: float = 1.0,
+    target_acceptance_rate: float = 0.80,
+    adaptation_info_fn: Callable = return_all_adapt_info,
+    integrator=mcmc.integrators.velocity_verlet,
+    schedule_fn: Callable | None = None,
+    initial_metric_state: Any = None,
+    metric_telemetry: bool = False,
+    telemetry_full_matrices: bool = False,
+    **extra_parameters,
+) -> Callable:
+    """Build the ``run`` function of :func:`staged_adaptation`.
+
+    It also returns the last :class:`StagedAdaptationState`, for warmups built on
+    the engine: ``adaptation_info_fn`` belongs to the user, who may drop any field.
+    """
     # Resolve metric → MetricCore and schedule_fn → schedule callable.
     # The helper encapsulates the auto-override rule (growing-window only when
     # schedule_fn is None, never when the caller supplied one explicitly).
@@ -803,6 +872,43 @@ def staged_adaptation(
             "staged_adaptation: telemetry_full_matrices=True requires "
             "metric_telemetry=True; there is no record to attach the matrices to."
         )
+    recipe = (
+        lookup_recipe(metric)
+        if isinstance(metric, str) and metric != "auto"
+        else metric
+    )
+    if isinstance(recipe, MetricRecipe) and recipe.representation == "low_rank":
+        build_core = partial(
+            recipe.build_core,
+            imm_shrinkage_to_previous=imm_shrinkage_to_previous,
+            initial_inverse_mass_matrix=initial_inverse_mass_matrix,
+        )
+        build_core(buffer_size=1)  # reports unsupported arguments right away
+
+        def run_low_rank(
+            rng_key: PRNGKey, position: ArrayLikeTree, num_steps: int | None = None
+        ):
+            # The length of the warmup sizes the buffer, so the core is built here.
+            num_steps = 1000 if num_steps is None else num_steps
+            return _build_staged_run(
+                algorithm,
+                logdensity_fn,
+                build_core(buffer_size=window_buffer_size(num_steps)),
+                max_grad_budget=max_grad_budget,
+                n_chains=n_chains,
+                initial_step_size=initial_step_size,
+                target_acceptance_rate=target_acceptance_rate,
+                adaptation_info_fn=adaptation_info_fn,
+                integrator=integrator,
+                schedule_fn=schedule_fn,
+                initial_metric_state=initial_metric_state,
+                metric_telemetry=metric_telemetry,
+                telemetry_full_matrices=telemetry_full_matrices,
+                **extra_parameters,
+            )(rng_key, position, num_steps)
+
+        return run_low_rank
+
     metric_core, _resolved_schedule_fn = _resolve_metric_and_schedule(
         metric,
         schedule_fn,
@@ -919,8 +1025,9 @@ def staged_adaptation(
             else:
                 num_steps = 1000
 
-        # Default effective schedule is the resolved one; overridden for the
-        # multi-chain metric="auto" path inside the block below (BLOCKER-1 fix).
+        # Default effective schedule is the resolved one; without an explicit
+        # schedule_fn it is overridden for the multi-chain metric="auto" path
+        # inside the block below (BLOCKER-1 fix).
         _eff_schedule_fn = _resolved_schedule_fn
 
         # For metric="auto": warn when the largest warmup window is below the
@@ -950,14 +1057,12 @@ def staged_adaptation(
             # making escalation structurally impossible.  The MC schedule starts at
             # n1 = ceil(min_n_proj / M) so every window ≥ n1 is escalation-eligible
             # when pooled (n_pool = M * per_chain_n ≥ min_n_proj).
-            if _is_multi_chain:
+            if _is_multi_chain and schedule_fn is None:
                 from blackjax.adaptation.meta._schedule import _build_mc_window_schedule
 
                 _eff_schedule_fn = lambda _ns: _build_mc_window_schedule(
                     _ns, _n_chains, _actual_rank
                 )
-            else:
-                _eff_schedule_fn = _resolved_schedule_fn
 
             # The schedule is static even when run() is traced by an outer jit.
             with jax.ensure_compile_time_eval():
@@ -990,7 +1095,7 @@ def staged_adaptation(
                     "Increase max_grad_budget to enable low-rank escalation "
                     "at this dimension.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=3,
                 )
 
         if not _is_multi_chain:
@@ -1111,6 +1216,7 @@ def staged_adaptation(
                 parameters,
             ),
             info,
+            last_warmup_state,
         )
 
-    return AdaptationAlgorithm(run)
+    return run
