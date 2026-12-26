@@ -56,7 +56,7 @@
     <link rel="prev" title="BlackJAX Design Principles" href="design_principles.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g6966eb3cb" />
+  <meta name="docsearch:version" content="0.1.dev1+g17eca4601" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -492,13 +492,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#vi">VI</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#testing">7. Testing</a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#file-location">7.1 File location</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#base-class-and-fixtures">7.2 Base class and fixtures</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#required-test-cases">7.3 Required test cases</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#run-tests">7.4 Run tests</a></li>
-</ul>
-</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#testing">7. Testing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pr-checklist">8. PR Checklist</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#common-pitfalls-informed-by-real-prs">9. Common Pitfalls (informed by real PRs)</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adaptation-state-leaking-into-sampler-state">Adaptation state leaking into sampler state</a></li>
@@ -811,103 +805,65 @@ dataclass that exposes <code class="docutils literal notranslate"><span class="p
 <hr class="docutils" />
 <section id="testing">
 <h2>7. Testing<a class="headerlink" href="#testing" title="Link to this heading">#</a></h2>
-<section id="file-location">
-<h3>7.1 File location<a class="headerlink" href="#file-location" title="Link to this heading">#</a></h3>
-<p>Tests mirror the module structure:</p>
-<div class="pst-scrollable-table-container"><table class="table">
-<thead>
-<tr class="row-odd"><th class="head"><p>Module</p></th>
-<th class="head"><p>Test file</p></th>
-</tr>
-</thead>
-<tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">blackjax/mcmc/my_sampler.py</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">tests/mcmc/test_my_sampler.py</span></code></p></td>
-</tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">blackjax/vi/my_vi.py</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">tests/vi/test_my_vi.py</span></code></p></td>
-</tr>
-</tbody>
-</table>
-</div>
-</section>
-<section id="base-class-and-fixtures">
-<h3>7.2 Base class and fixtures<a class="headerlink" href="#base-class-and-fixtures" title="Link to this heading">#</a></h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">absl.testing</span><span class="w"> </span><span class="kn">import</span> <span class="n">absltest</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">chex</span>
+<p>Tests mirror the modules: <code class="docutils literal notranslate"><span class="pre">blackjax/mcmc/my_sampler.py</span></code> is tested in
+<code class="docutils literal notranslate"><span class="pre">tests/mcmc/test_my_sampler.py</span></code>. Compiling takes most of the test time, so check several
+things in one compiled run.</p>
+<p>First, register the sampler: add its name to <code class="docutils literal notranslate"><span class="pre">MCMC_ALGORITHMS</span></code> and a constructor to
+<code class="docutils literal notranslate"><span class="pre">make_mcmc_algorithm</span></code>, both in <code class="docutils literal notranslate"><span class="pre">tests/fixtures.py</span></code>. The shared tests then check its
+signatures, its dtypes under x64, that no step computes a NaN, and that adding a constant to
+the log density changes nothing.</p>
+<p>Then test what is special about it. Two tests are the minimum:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">chex</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">jax</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">jax.numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">jnp</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">blackjax</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">tests.fixtures</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackJAXTest</span><span class="p">,</span> <span class="n">std_normal_logdensity</span>
-</pre></div>
-</div>
-<ul class="simple">
-<li><p>Inherit <code class="docutils literal notranslate"><span class="pre">BlackJAXTest</span></code> (not bare <code class="docutils literal notranslate"><span class="pre">chex.TestCase</span></code>) — it provides <code class="docutils literal notranslate"><span class="pre">self.next_key()</span></code>
-seeded from today’s date so tests are deterministic and don’t clash.</p></li>
-<li><p>Use <code class="docutils literal notranslate"><span class="pre">std_normal_logdensity</span></code> as the canonical 1-D and N-D test target.</p></li>
-</ul>
-</section>
-<section id="required-test-cases">
-<h3>7.3 Required test cases<a class="headerlink" href="#required-test-cases" title="Link to this heading">#</a></h3>
-<p>Every new algorithm needs <strong>at minimum</strong>:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">class</span><span class="w"> </span><span class="nc">TestMySampler</span><span class="p">(</span><span class="n">BlackJAXTest</span><span class="p">):</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
-    <span class="nd">@chex</span><span class="o">.</span><span class="n">assert_max_traces</span><span class="p">(</span><span class="n">n</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">test_jit_and_no_recompile</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""The kernel must not retrace on the second call."""</span>
-        <span class="n">sampler</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">my_sampler</span><span class="p">(</span><span class="n">std_normal_logdensity</span><span class="p">,</span> <span class="n">step_size</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
-        <span class="n">state</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">blackjax</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tests.fixtures</span><span class="w"> </span><span class="kn">import</span> <span class="n">BlackJAXTest</span><span class="p">,</span> <span class="n">run_from_draws</span><span class="p">,</span> <span class="n">std_normal_logdensity</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">MySamplerTest</span><span class="p">(</span><span class="n">BlackJAXTest</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">test_step_on_a_pytree_compiles_once</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">num_traces</span> <span class="o">=</span> <span class="mi">0</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">logdensity_fn</span><span class="p">(</span><span class="n">position</span><span class="p">):</span>
+            <span class="k">nonlocal</span> <span class="n">num_traces</span>
+            <span class="n">num_traces</span> <span class="o">+=</span> <span class="mi">1</span>
+            <span class="k">return</span> <span class="n">std_normal_logdensity</span><span class="p">(</span><span class="n">position</span><span class="p">)</span>
+
+        <span class="n">sampler</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">my_sampler</span><span class="p">(</span><span class="n">logdensity_fn</span><span class="p">,</span> <span class="n">step_size</span><span class="o">=</span><span class="mf">0.5</span><span class="p">)</span>
+        <span class="n">state</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">init</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="mf">1.0</span><span class="p">),</span> <span class="s2">"b"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="mi">3</span><span class="p">)})</span>
         <span class="n">step</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">jit</span><span class="p">(</span><span class="n">sampler</span><span class="o">.</span><span class="n">step</span><span class="p">)</span>
         <span class="n">state</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">step</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">next_key</span><span class="p">(),</span> <span class="n">state</span><span class="p">)</span>
+        <span class="n">traces_of_first_step</span> <span class="o">=</span> <span class="n">num_traces</span>
         <span class="n">state</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">step</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">next_key</span><span class="p">(),</span> <span class="n">state</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">test_convergence_1d_gaussian</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Samples must have mean ≈ 0 and std ≈ 1 for a 1-D standard normal."""</span>
-        <span class="n">sampler</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">my_sampler</span><span class="p">(</span><span class="n">std_normal_logdensity</span><span class="p">,</span> <span class="n">step_size</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
-        <span class="n">state</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">]))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertEqual</span><span class="p">(</span><span class="n">num_traces</span><span class="p">,</span> <span class="n">traces_of_first_step</span><span class="p">)</span>
+        <span class="n">chex</span><span class="o">.</span><span class="n">assert_trees_all_close</span><span class="p">(</span>
+            <span class="n">state</span><span class="o">.</span><span class="n">logdensity</span><span class="p">,</span> <span class="n">std_normal_logdensity</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">position</span><span class="p">),</span> <span class="n">rtol</span><span class="o">=</span><span class="mf">1e-5</span>
+        <span class="p">)</span>
 
-        <span class="k">def</span><span class="w"> </span><span class="nf">one_step</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">key</span><span class="p">):</span>
-            <span class="n">state</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">state</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">state</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">position</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">test_exact_draws_stay_exact</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""A sampler that leaves the target invariant turns exact draws into exact draws."""</span>
+        <span class="c1"># Large enough that about a third of the proposals is rejected.</span>
+        <span class="n">sampler</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">my_sampler</span><span class="p">(</span><span class="n">std_normal_logdensity</span><span class="p">,</span> <span class="n">step_size</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+        <span class="n">draws</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">next_key</span><span class="p">(),</span> <span class="p">(</span><span class="mi">4000</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
+        <span class="n">final</span><span class="p">,</span> <span class="n">acceptance_rate</span> <span class="o">=</span> <span class="n">run_from_draws</span><span class="p">(</span><span class="n">sampler</span><span class="p">,</span> <span class="n">draws</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">next_key</span><span class="p">(),</span> <span class="mi">20</span><span class="p">)</span>
 
-        <span class="n">keys</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">next_key</span><span class="p">(),</span> <span class="mi">5_000</span><span class="p">)</span>
-        <span class="n">_</span><span class="p">,</span> <span class="n">samples</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">scan</span><span class="p">(</span><span class="n">one_step</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">keys</span><span class="p">)</span>
-        <span class="n">samples</span> <span class="o">=</span> <span class="n">samples</span><span class="p">[</span><span class="mi">1_000</span><span class="p">:]</span>  <span class="c1"># discard burn-in</span>
-
-        <span class="bp">self</span><span class="o">.</span><span class="n">assertAllClose</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">samples</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">assertAllClose</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">std</span><span class="p">(</span><span class="n">samples</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">test_pytree_position</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""The kernel must work with dict / nested PyTree positions."""</span>
-        <span class="k">def</span><span class="w"> </span><span class="nf">logdensity</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
-            <span class="k">return</span> <span class="o">-</span><span class="mf">0.5</span> <span class="o">*</span> <span class="p">(</span><span class="n">x</span><span class="p">[</span><span class="s2">"a"</span><span class="p">]</span> <span class="o">**</span> <span class="mi">2</span> <span class="o">+</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">x</span><span class="p">[</span><span class="s2">"b"</span><span class="p">]</span> <span class="o">**</span> <span class="mi">2</span><span class="p">))</span>
-
-        <span class="n">sampler</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">my_sampler</span><span class="p">(</span><span class="n">logdensity</span><span class="p">,</span> <span class="n">step_size</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
-        <span class="n">state</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">init</span><span class="p">({</span><span class="s2">"a"</span><span class="p">:</span> <span class="mf">0.0</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">3</span><span class="p">)})</span>
-        <span class="n">new_state</span><span class="p">,</span> <span class="n">info</span> <span class="o">=</span> <span class="n">sampler</span><span class="o">.</span><span class="n">step</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">next_key</span><span class="p">(),</span> <span class="n">state</span><span class="p">)</span>
-        <span class="n">chex</span><span class="o">.</span><span class="n">assert_trees_all_equal_shapes</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="n">new_state</span><span class="p">)</span>
+        <span class="c1"># Standard errors: 0.016 on a mean, 0.022 on a variance.</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_allclose</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">final</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">atol</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_allclose</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">cov</span><span class="p">(</span><span class="n">final</span><span class="o">.</span><span class="n">T</span><span class="p">),</span> <span class="n">jnp</span><span class="o">.</span><span class="n">eye</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span> <span class="n">atol</span><span class="o">=</span><span class="mf">0.12</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">assertBetween</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">acceptance_rate</span><span class="p">)),</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.95</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>Additionally, <strong>add a row to <code class="docutils literal notranslate"><span class="pre">tests/mcmc/test_sampling.py</span></code></strong> in the
-<code class="docutils literal notranslate"><span class="pre">regression_test_cases</span></code> list so your algorithm participates in the shared
-accuracy regression suite:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-    <span class="s2">"algorithm"</span><span class="p">:</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">my_sampler</span><span class="p">,</span>
-    <span class="s2">"initial_position"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"log_scale"</span><span class="p">:</span> <span class="mf">0.0</span><span class="p">,</span> <span class="s2">"coefs"</span><span class="p">:</span> <span class="mf">4.0</span><span class="p">},</span>
-    <span class="s2">"parameters"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"step_size"</span><span class="p">:</span> <span class="mf">0.1</span><span class="p">},</span>
-    <span class="s2">"num_warmup_steps"</span><span class="p">:</span> <span class="mi">1_000</span><span class="p">,</span>
-    <span class="s2">"num_sampling_steps"</span><span class="p">:</span> <span class="mi">3_000</span><span class="p">,</span>
-<span class="p">},</span>
+<p>The second test needs no burn-in and does not depend on how fast the chain mixes. Pick the
+parameters so that proposals are really rejected: otherwise a wrong acceptance step passes.
+If the proposal has a direction, use an asymmetric target such as <code class="docutils literal notranslate"><span class="pre">smooth_skewed_logdensity</span></code>.</p>
+<p>Break the sampler on purpose, for example by dropping a term of the acceptance ratio, and
+see the test fail. A test that nothing can break is worth nothing.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">JAX_PLATFORM_NAME</span><span class="o">=</span>cpu<span class="w"> </span>uv<span class="w"> </span>run<span class="w"> </span>pytest<span class="w"> </span>tests/mcmc/test_my_sampler.py<span class="w"> </span>tests/test_api_protocols.py<span class="w"> </span>tests/test_numerical_invariants.py<span class="w"> </span>-q
 </pre></div>
 </div>
-</section>
-<section id="run-tests">
-<h3>7.4 Run tests<a class="headerlink" href="#run-tests" title="Link to this heading">#</a></h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>mamba<span class="w"> </span>run<span class="w"> </span>-n<span class="w"> </span>blackjax<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/mcmc/test_my_sampler.py<span class="w"> </span>-x
-mamba<span class="w"> </span>run<span class="w"> </span>-n<span class="w"> </span>blackjax<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/mcmc/test_sampling.py<span class="w"> </span>-x
-</pre></div>
-</div>
-</section>
 </section>
 <hr class="docutils" />
 <section id="pr-checklist">
@@ -938,10 +894,10 @@ mamba<span class="w"> </span>run<span class="w"> </span>-n<span class="w"> </spa
 </ul>
 <p><strong>Tests</strong></p>
 <ul class="simple">
-<li><p>[ ] <code class="docutils literal notranslate"><span class="pre">test_jit_and_no_recompile</span></code> with <code class="docutils literal notranslate"><span class="pre">&#64;chex.assert_max_traces(n=2)</span></code></p></li>
-<li><p>[ ] <code class="docutils literal notranslate"><span class="pre">test_convergence_1d_gaussian</span></code> or equivalent accuracy test</p></li>
-<li><p>[ ] <code class="docutils literal notranslate"><span class="pre">test_pytree_position</span></code></p></li>
-<li><p>[ ] Row added to <code class="docutils literal notranslate"><span class="pre">tests/mcmc/test_sampling.py</span></code> regression suite</p></li>
+<li><p>[ ] Sampler added to <code class="docutils literal notranslate"><span class="pre">MCMC_ALGORITHMS</span></code> and <code class="docutils literal notranslate"><span class="pre">make_mcmc_algorithm</span></code> in <code class="docutils literal notranslate"><span class="pre">tests/fixtures.py</span></code></p></li>
+<li><p>[ ] One step on a pytree, compiled once</p></li>
+<li><p>[ ] Exact draws stay exact, or an equivalent check of the target</p></li>
+<li><p>[ ] Each test seen failing with the sampler broken on purpose</p></li>
 </ul>
 <p><strong>Registration</strong></p>
 <ul class="simple">
@@ -1057,13 +1013,7 @@ types break generic adaptation wrappers and make testing harder.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#vi">VI</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#testing">7. Testing</a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#file-location">7.1 File location</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#base-class-and-fixtures">7.2 Base class and fixtures</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#required-test-cases">7.3 Required test cases</a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#run-tests">7.4 Run tests</a></li>
-</ul>
-</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#testing">7. Testing</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pr-checklist">8. PR Checklist</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#common-pitfalls-informed-by-real-prs">9. Common Pitfalls (informed by real PRs)</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adaptation-state-leaking-into-sampler-state">Adaptation state leaking into sampler state</a></li>

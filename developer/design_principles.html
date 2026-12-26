@@ -56,7 +56,7 @@
     <link rel="prev" title="Bibliography" href="../bib.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g6966eb3cb" />
+  <meta name="docsearch:version" content="0.1.dev1+g17eca4601" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -857,22 +857,10 @@ algorithms.</p>
 <hr class="docutils" />
 <section id="testing-conventions">
 <h2>7. Testing Conventions<a class="headerlink" href="#testing-conventions" title="Link to this heading">#</a></h2>
-<p>Tests live in <code class="docutils literal notranslate"><span class="pre">tests/</span></code>, mirroring the <code class="docutils literal notranslate"><span class="pre">blackjax/</span></code> module structure.</p>
-<ul class="simple">
-<li><p>All test classes inherit <code class="docutils literal notranslate"><span class="pre">BlackJAXTest</span></code> (from <code class="docutils literal notranslate"><span class="pre">tests/fixtures.py</span></code>) for date-based PRNG
-keys and JAX-aware assertions.</p></li>
-<li><p>Use <code class="docutils literal notranslate"><span class="pre">self.next_key()</span></code> for each independent random operation.</p></li>
-<li><p>Use <code class="docutils literal notranslate"><span class="pre">std_normal_logdensity</span></code> as the canonical test target.</p></li>
-<li><p>Decorate kernel tests with <code class="docutils literal notranslate"><span class="pre">&#64;chex.assert_max_traces(n=2)</span></code> to verify kernels do not trigger
-excess recompilation.</p></li>
-<li><p>Every MCMC algorithm must have a <strong>protocol conformance test</strong> that verifies:</p>
-<ul>
-<li><p><code class="docutils literal notranslate"><span class="pre">init(position,</span> <span class="pre">logdensity_fn)</span></code> returns the declared <code class="docutils literal notranslate"><span class="pre">State</span></code> type</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">step(rng_key,</span> <span class="pre">state)</span> <span class="pre">-&gt;</span> <span class="pre">(State,</span> <span class="pre">Info)</span></code> matches the <code class="docutils literal notranslate"><span class="pre">SamplingAlgorithm</span></code> contract</p></li>
-<li><p>Parameter names match the declared API</p></li>
-</ul>
-</li>
-</ul>
+<p>Tests live in <code class="docutils literal notranslate"><span class="pre">tests/</span></code>, mirroring the <code class="docutils literal notranslate"><span class="pre">blackjax/</span></code> module structure. The rules for writing
+them are in <a class="reference external" href="https://github.com/blackjax-devs/blackjax/blob/main/CONTRIBUTING.md#tests">CONTRIBUTING.md</a>,
+and the tests that a new algorithm needs are in the
+<a class="reference internal" href="new_algorithm_guide.html"><span class="std std-doc">algorithm guide</span></a>.</p>
 </section>
 <hr class="docutils" />
 <section id="what-the-gold-standard-looks-like">
