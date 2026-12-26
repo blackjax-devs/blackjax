@@ -12,7 +12,9 @@
 - [ ] The branch is rebased on the latest `main`
 - [ ] Commit messages are clear and descriptive
 - [ ] `pre-commit run --all-files` passes (ruff, mypy)
-- [ ] Tests cover the changes (`mamba run -n blackjax python -m pytest tests/`)
+- [ ] The tests fail without this change, and reuse an existing run where they can ([how to test](https://github.com/blackjax-devs/blackjax/blob/main/CONTRIBUTING.md#tests))
+- [ ] `make test` passes
+- [ ] Changed results for a fixed seed, and calls that break, are listed above
 
 **Code quality**
 - [ ] Public functions have docstrings following the [NumPy style guide](https://numpydoc.readthedocs.io/en/latest/format.html)
