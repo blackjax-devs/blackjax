@@ -789,6 +789,30 @@ class ParetoKhatTest(chex.TestCase):
         k = float(_jitted("pareto_khat", tail="upper")(x))
         assert np.isfinite(k), f"expected finite k̂, got {k}"
 
+    def test_psis_weights_small_tail_large_offset(self):
+        psis = _jitted("psis_weights")
+        # Multiples of 8 remain representable at both float32 offsets.
+        ratios = np.array([0, -8, -16, 0], dtype=np.float32)
+        expected, _ = psis(ratios)
+        for offset in (1e8, -1e8):
+            log_w, k = psis(np.full(4, offset, dtype=np.float32))
+            self.assertEqual(float(k), np.inf)
+            np.testing.assert_array_equal(np.exp(log_w), np.full(4, 0.25))
+            shifted, _ = psis(ratios + offset)
+            np.testing.assert_array_equal(shifted, expected)
+
+    def test_psis_weights_small_tail_infinite_ratio(self):
+        ratios = np.array([np.inf, 0, -np.inf, 1], dtype=np.float32)
+        log_w, k = _jitted("psis_weights")(ratios)
+        self.assertEqual(float(k), np.inf)
+        np.testing.assert_array_equal(log_w, [np.nan, -np.inf, -np.inf, -np.inf])
+
+    def test_psis_weights_small_tail_integer_promotion(self):
+        with jax.enable_x64():
+            for dtype in (np.int32, np.bool_):
+                log_w, _ = jax.eval_shape(diagnostics.psis_weights, np.zeros(4, dtype))
+                self.assertEqual(log_w.dtype, np.float32)
+
     def test_psis_weights_tied_tail_does_not_return_nan(self):
         # Tied log-ratios at the tail threshold produce zero lower-quartile
         # exceedances; psis_weights must stay finite and properly normalized.
