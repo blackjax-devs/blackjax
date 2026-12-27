@@ -39,7 +39,13 @@ class PartialPosteriorsMutationTest(parameterized.TestCase):
             batch_size=batch_size,
         )
         state = sampler.init(jnp.linspace(-1.5, 1.5, 8).reshape(-1, 1), 2)
-        step = jax.jit(sampler.step)
+
+        @jax.jit
+        def step(key, state, mask):
+            result, infos = jax.lax.scan(
+                lambda s, m: sampler.step(key, s, m), state, mask[None, :]
+            )
+            return result, jax.tree.map(lambda x: x[0], infos)
 
         @jax.jit
         def expected_step(chain_keys, positions, previous_mask, mask):
@@ -60,7 +66,7 @@ class PartialPosteriorsMutationTest(parameterized.TestCase):
 
         # Include unchanged masks, then two successive data additions.
         for i, mask in enumerate(([0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.0])):
-            mask = jnp.array(mask)
+            mask = jnp.array(mask, dtype=bool if batch_size == 0 else float)
             key = jax.random.key(i)
             result, info = step(key, state, mask)
             updating_key = jax.random.split(key)[0]
