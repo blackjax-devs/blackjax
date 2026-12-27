@@ -127,11 +127,13 @@ class AdaptiveScheduleTest(BlackJAXTest):
     def test_step_reaches_target_ess(self):
         # Systematic resampling copies the particles exactly 4, 3 and 1 times.
         weights = jnp.array([0.5, 0.375, 0.125, 0.0, 0.0, 0.0, 0.0, 0.0])
-        particles = jnp.array([0.0, 2.0, 5.0, 1.0, 3.0, 4.0, 6.0, 7.0])
+        # A zero likelihood at x < 0 gave the others no weight. They are not resampled,
+        # so they must not lower the target either.
+        particles = jnp.array([0.0, 2.0, 5.0, -1.0, -2.0, -3.0, -4.0, -5.0])
         target_ess = 0.75
         smc = adaptive_tempered_smc(
             lambda x: 0.0,
-            lambda x: -x,
+            lambda x: jnp.where(x < 0, -jnp.inf, -x),
             lambda key, state, logdensity_fn: (state, None),
             blackjax.additive_step_random_walk.init,
             {},
