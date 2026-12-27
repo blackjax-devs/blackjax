@@ -54,8 +54,12 @@ def overdamped_langevin():
 
 
 def sghmc(alpha: float = 0.01, beta: float = 0):
-    """Euler solver for the diffusion equation of the SGHMC algorithm :cite:p:`chen2014stochastic`,
-    with parameters alpha and beta scaled according to :cite:p:`ma2015complete`.
+    """Symplectic Euler solver for the diffusion equation of the SGHMC algorithm
+    :cite:p:`chen2014stochastic`, with parameters alpha and beta scaled according to
+    :cite:p:`ma2015complete`.
+
+    The position moves with the updated momentum. With the previous momentum the energy
+    of an oscillator grows by a factor ``1 + step_size**2 * curvature`` at every step.
 
     This algorithm was ported from :cite:p:`coullon2022sgmcmcjax`.
 
@@ -70,7 +74,6 @@ def sghmc(alpha: float = 0.01, beta: float = 0):
         temperature: float = 1.0,
     ):
         noise = generate_gaussian_noise(rng_key, position)
-        position = jax.tree.map(lambda x, p: x + step_size * p, position, momentum)
         momentum = jax.tree.map(
             lambda p, g, n: (
                 (1.0 - alpha * step_size) * p
@@ -86,6 +89,7 @@ def sghmc(alpha: float = 0.01, beta: float = 0):
             logdensity_grad,
             noise,
         )
+        position = jax.tree.map(lambda x, p: x + step_size * p, position, momentum)
 
         return position, momentum
 
@@ -93,7 +97,10 @@ def sghmc(alpha: float = 0.01, beta: float = 0):
 
 
 def sgnht(alpha: float = 0.01, beta: float = 0):
-    """Euler solver for the diffusion equation of the SGNHT algorithm :cite:p:`ding2014bayesian`.
+    """Symplectic Euler solver for the diffusion equation of the SGNHT algorithm
+    :cite:p:`ding2014bayesian`.
+
+    The position moves with the updated momentum, as in :func:`sghmc`.
 
     This algorithm was ported from :cite:p:`coullon2022sgmcmcjax`.
 
@@ -109,7 +116,6 @@ def sgnht(alpha: float = 0.01, beta: float = 0):
         temperature: float = 1.0,
     ):
         noise = generate_gaussian_noise(rng_key, position)
-        position = jax.tree.map(lambda x, p: x + step_size * p, position, momentum)
         momentum = jax.tree.map(
             lambda p, g, n: (
                 (1.0 - xi * step_size) * p
@@ -125,6 +131,7 @@ def sgnht(alpha: float = 0.01, beta: float = 0):
             logdensity_grad,
             noise,
         )
+        position = jax.tree.map(lambda x, p: x + step_size * p, position, momentum)
         momentum_dot = jax.tree.reduce(
             operator.add, jax.tree.map(lambda x: jnp.sum(x * x), momentum)
         )
