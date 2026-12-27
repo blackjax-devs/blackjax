@@ -87,6 +87,7 @@ def build_kernel(
             target_ess,
             max_delta,
             root_solver,
+            state.weights,
         )
         delta = jnp.clip(delta, 0.0, max_delta)
 

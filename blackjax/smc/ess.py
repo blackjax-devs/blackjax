@@ -62,6 +62,7 @@ def ess_solver(
     target_ess: float | Array,
     max_delta: float | Array,
     root_solver: Callable,
+    weights: Array | None = None,
 ) -> float | Array:
     """ESS solver for computing the next increment of SMC tempering.
 
@@ -81,6 +82,9 @@ def ess_solver(
         A solver to find the root of a function. Signature is
         root_solver(fun, min_delta, max_delta). Use e.g. dichotomy from
         blackjax.smc.solver.
+    weights: Array | None
+        Normalized weights of the particles, which will be resampled before the
+        increment is applied. The default is equal weights.
 
     Returns
     -------
@@ -88,12 +92,14 @@ def ess_solver(
         The increment that solves for the target ESS.
 
     """
-    logdensity = logdensity_fn(particles)
+    logdensity = logdensity_fn(particles).ravel()
     n_particles = logdensity.shape[0]
     # Any delta > 0 removes the particles whose likelihood is zero, so the ESS
     # cannot exceed the number of the others. A higher target has no solution but
     # delta = 0, and the temperature would never move.
-    n_nonzero = jnp.sum(~jnp.isneginf(logdensity))
+    if weights is None:
+        weights = jnp.full(n_particles, 1 / n_particles, logdensity.dtype)
+    n_nonzero = n_particles * jnp.sum(weights, where=~jnp.isneginf(logdensity))
     n_available = jnp.where(
         n_nonzero > n_particles * target_ess, n_particles, n_nonzero
     )
@@ -107,7 +113,14 @@ def ess_solver(
         # silent for symmetric log-likelihoods but breaks adaptive tempering
         # on asymmetric ones. See issue #914.
         log_weights = jnp.nan_to_num(delta * logdensity)
-        ess_val = log_ess(log_weights)
+        # ESS after resampling: n E[w]^2 / E[w^2], with averages over ``weights``.
+        shift = jnp.max(log_weights, where=weights > 0, initial=-jnp.inf)
+        log_weights = log_weights - shift
+        ess_val = (
+            jnp.log(n_particles)
+            + 2 * logsumexp(log_weights, b=weights)
+            - logsumexp(2 * log_weights, b=weights)
+        )
 
         return ess_val - target_val
 
