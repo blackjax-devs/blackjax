@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g17eca4601" />
+  <meta name="docsearch:version" content="0.1.dev1+g1c7de298a" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -531,8 +531,13 @@
 <div class="viewcode-block" id="sghmc">
 <a class="viewcode-back" href="../../../autoapi/blackjax/sgmcmc/diffusions/index.html#blackjax.sgmcmc.diffusions.sghmc">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">sghmc</span><span class="p">(</span><span class="n">alpha</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.01</span><span class="p">,</span> <span class="n">beta</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mi">0</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Euler solver for the diffusion equation of the SGHMC algorithm :cite:p:`chen2014stochastic`,</span>
-<span class="sd">    with parameters alpha and beta scaled according to :cite:p:`ma2015complete`.</span>
+<span class="w">    </span><span class="sd">"""Symplectic Euler solver for the diffusion equation of the SGHMC algorithm</span>
+<span class="sd">    :cite:p:`chen2014stochastic`, with parameters alpha and beta scaled according to</span>
+<span class="sd">    :cite:p:`ma2015complete`.</span>
+
+<span class="sd">    The position moves with the updated momentum. With the previous momentum the energy</span>
+<span class="sd">    of a frictionless oscillator grows by a factor ``1 + step_size**2 * curvature`` at</span>
+<span class="sd">    every step.</span>
 
 <span class="sd">    This algorithm was ported from :cite:p:`coullon2022sgmcmcjax`.</span>
 
@@ -547,7 +552,6 @@
         <span class="n">temperature</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">noise</span> <span class="o">=</span> <span class="n">generate_gaussian_noise</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
-        <span class="n">position</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">step_size</span> <span class="o">*</span> <span class="n">p</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">momentum</span><span class="p">)</span>
         <span class="n">momentum</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
             <span class="k">lambda</span> <span class="n">p</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="n">n</span><span class="p">:</span> <span class="p">(</span>
                 <span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">alpha</span> <span class="o">*</span> <span class="n">step_size</span><span class="p">)</span> <span class="o">*</span> <span class="n">p</span>
@@ -563,6 +567,7 @@
             <span class="n">logdensity_grad</span><span class="p">,</span>
             <span class="n">noise</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="n">position</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">step_size</span> <span class="o">*</span> <span class="n">p</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">momentum</span><span class="p">)</span>
 
         <span class="k">return</span> <span class="n">position</span><span class="p">,</span> <span class="n">momentum</span>
 
@@ -573,7 +578,10 @@
 <div class="viewcode-block" id="sgnht">
 <a class="viewcode-back" href="../../../autoapi/blackjax/sgmcmc/diffusions/index.html#blackjax.sgmcmc.diffusions.sgnht">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">sgnht</span><span class="p">(</span><span class="n">alpha</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.01</span><span class="p">,</span> <span class="n">beta</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mi">0</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Euler solver for the diffusion equation of the SGNHT algorithm :cite:p:`ding2014bayesian`.</span>
+<span class="w">    </span><span class="sd">"""Symplectic Euler solver for the diffusion equation of the SGNHT algorithm</span>
+<span class="sd">    :cite:p:`ding2014bayesian`.</span>
+
+<span class="sd">    The position moves with the updated momentum, as in :func:`sghmc`.</span>
 
 <span class="sd">    This algorithm was ported from :cite:p:`coullon2022sgmcmcjax`.</span>
 
@@ -589,7 +597,6 @@
         <span class="n">temperature</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">,</span>
     <span class="p">):</span>
         <span class="n">noise</span> <span class="o">=</span> <span class="n">generate_gaussian_noise</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
-        <span class="n">position</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">step_size</span> <span class="o">*</span> <span class="n">p</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">momentum</span><span class="p">)</span>
         <span class="n">momentum</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
             <span class="k">lambda</span> <span class="n">p</span><span class="p">,</span> <span class="n">g</span><span class="p">,</span> <span class="n">n</span><span class="p">:</span> <span class="p">(</span>
                 <span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">xi</span> <span class="o">*</span> <span class="n">step_size</span><span class="p">)</span> <span class="o">*</span> <span class="n">p</span>
@@ -605,6 +612,7 @@
             <span class="n">logdensity_grad</span><span class="p">,</span>
             <span class="n">noise</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="n">position</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">p</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">step_size</span> <span class="o">*</span> <span class="n">p</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">momentum</span><span class="p">)</span>
         <span class="n">momentum_dot</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">reduce</span><span class="p">(</span>
             <span class="n">operator</span><span class="o">.</span><span class="n">add</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">x</span> <span class="o">*</span> <span class="n">x</span><span class="p">),</span> <span class="n">momentum</span><span class="p">)</span>
         <span class="p">)</span>
