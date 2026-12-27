@@ -63,13 +63,13 @@ class SGHMCKernelTest(BlackJAXTest):
         """At zero temperature and friction the trajectory is deterministic.
 
         The momentum starts at 0 and gains ``step_size`` per step, so after 5 steps
-        the position moved by ``step_size**2 * (1 + 2 + 3 + 4 + 5)``.
+        the position moved by ``(5 * step_size)**2 / 2``, as for a constant force.
         """
         position = jnp.array([1.0, -2.0, 0.5])
         new_position = sghmc.build_kernel(alpha=0.0)(
             self.next_key(), position, _unit_gradient, MINIBATCH, 0.1, 5, 0.0
         )
-        np.testing.assert_allclose(new_position, position + 0.15, rtol=1e-5)
+        np.testing.assert_allclose(new_position, position + 0.125, rtol=1e-5)
 
     def test_long_trajectory_keeps_the_energy(self):
         """A frictionless oscillator keeps its amplitude."""
@@ -79,7 +79,7 @@ class SGHMCKernelTest(BlackJAXTest):
         )
         # Eigenvalues exp(+-i w) of one step, with cos(w) = 1 - step_size**2 / 2.
         w = np.arccos(1 - 0.1**2 / 2)
-        expected = np.cos(1000.5 * w) / np.cos(0.5 * w) * position
+        expected = np.cos(1000 * w) * position
         np.testing.assert_allclose(new_position, expected, atol=1e-3)
 
     def test_momentum_refresh_scales_with_temperature(self):

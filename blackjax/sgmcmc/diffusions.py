@@ -59,7 +59,8 @@ def sghmc(alpha: float = 0.01, beta: float = 0):
     :cite:p:`ma2015complete`.
 
     The position moves with the updated momentum. With the previous momentum the energy
-    of an oscillator grows by a factor ``1 + step_size**2 * curvature`` at every step.
+    of a frictionless oscillator grows by a factor ``1 + step_size**2 * curvature`` at
+    every step.
 
     This algorithm was ported from :cite:p:`coullon2022sgmcmcjax`.
 
