@@ -34,7 +34,8 @@ def init(particles: ArrayLikeTree, num_datapoints: int) -> PartialPosteriorsSMCS
     """
     num_particles = jax.tree.flatten(particles)[0][0].shape[0]
     weights = jnp.ones(num_particles) / num_particles
-    return PartialPosteriorsSMCState(particles, weights, jnp.zeros(num_datapoints))
+    data_mask = jnp.zeros(num_datapoints, dtype=bool)
+    return PartialPosteriorsSMCState(particles, weights, data_mask)
 
 
 def build_kernel(
@@ -86,6 +87,9 @@ def build_kernel(
     def step(
         key, state: PartialPosteriorsSMCState, data_mask: Array
     ) -> tuple[PartialPosteriorsSMCState, smc.base.SMCInfo]:
+        # Keep binary float masks compatible with scan without coercing integer indices.
+        if jnp.issubdtype(data_mask.dtype, jnp.floating):
+            data_mask = data_mask.astype(bool)
         logposterior_fn = partial_logposterior_factory(data_mask)
 
         previous_logposterior_fn = partial_logposterior_factory(state.data_mask)
