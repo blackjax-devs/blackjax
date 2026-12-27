@@ -44,7 +44,7 @@ Module Contents
    :rtype: float | Array
 
 
-.. py:function:: ess_solver(logdensity_fn: collections.abc.Callable, particles: blackjax.types.ArrayLikeTree, target_ess: float | blackjax.types.Array, max_delta: float | blackjax.types.Array, root_solver: collections.abc.Callable) -> float | blackjax.types.Array
+.. py:function:: ess_solver(logdensity_fn: collections.abc.Callable, particles: blackjax.types.ArrayLikeTree, target_ess: float | blackjax.types.Array, max_delta: float | blackjax.types.Array, root_solver: collections.abc.Callable, weights: blackjax.types.Array | None = None) -> float | blackjax.types.Array
 
    ESS solver for computing the next increment of SMC tempering.
 
@@ -62,6 +62,9 @@ Module Contents
                        root_solver(fun, min_delta, max_delta). Use e.g. dichotomy from
                        blackjax.smc.solver.
    :type root_solver: Callable
+   :param weights: Normalized weights of the particles, which will be resampled before the
+                   increment is applied. The default is equal weights.
+   :type weights: Array | None
 
    :returns: **delta** -- The increment that solves for the target ESS.
    :rtype: float | Array
