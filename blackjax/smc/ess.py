@@ -94,11 +94,11 @@ def ess_solver(
     """
     logdensity = logdensity_fn(particles).ravel()
     n_particles = logdensity.shape[0]
-    # Any delta > 0 removes the particles whose likelihood is zero, so the ESS
-    # cannot exceed the number of the others. A higher target has no solution but
-    # delta = 0, and the temperature would never move.
     if weights is None:
         weights = jnp.full(n_particles, 1 / n_particles, logdensity.dtype)
+    # Any delta > 0 removes the particles whose likelihood is zero, so the ESS
+    # cannot exceed the (weighted) number of the others. A higher target has no solution but
+    # delta = 0, and the temperature would never move.
     n_nonzero = n_particles * jnp.sum(weights, where=~jnp.isneginf(logdensity))
     n_available = jnp.where(
         n_nonzero > n_particles * target_ess, n_particles, n_nonzero

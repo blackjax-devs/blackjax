@@ -146,6 +146,11 @@ class AdaptiveScheduleTest(BlackJAXTest):
             1 / jnp.sum(state.weights**2), target_ess * len(weights), rtol=1e-3
         )
 
+        # NaN weights, e.g. from a NaN likelihood, must not reach the temperature.
+        nan_state = smc.init(particles)._replace(weights=jnp.full(8, jnp.nan))
+        nan_state, _ = jax.jit(smc.step)(self.next_key(), nan_state)
+        assert nan_state.tempering_param == 0.0
+
 
 class BatchedTemperedSMCTest(BlackJAXTest):
     @parameterized.parameters("fixed", "adaptive")

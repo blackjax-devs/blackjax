@@ -89,7 +89,8 @@ def build_kernel(
             root_solver,
             state.weights,
         )
-        delta = jnp.clip(delta, 0.0, max_delta)
+        # Without a solution, a step with delta = 0 resamples and makes the weights equal.
+        delta = jnp.clip(jnp.nan_to_num(delta), 0.0, max_delta)
 
         return delta
 
