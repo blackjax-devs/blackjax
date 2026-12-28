@@ -55,10 +55,15 @@ def build_kernel(alpha: float = 0.01, beta: float = 0) -> Callable:
         momentum = generate_gaussian_noise(
             rng_key, position, sigma=jnp.sqrt(temperature)
         )
+        # The integrator moves the position after the momentum. Shifting the position by
+        # half a step before and after the trajectory makes this the leapfrog scheme.
+        # Without the shift a trajectory of L steps has a bias of order 1 / L.
+        half_step = 0.5 * step_size
+        position = jax.tree.map(lambda x, p: x + half_step * p, position, momentum)
         keys = jax.random.split(rng_key, num_integration_steps)
         (position, momentum), _ = jax.lax.scan(body_fn, (position, momentum), keys)
 
-        return position
+        return jax.tree.map(lambda x, p: x - half_step * p, position, momentum)
 
     return kernel
 

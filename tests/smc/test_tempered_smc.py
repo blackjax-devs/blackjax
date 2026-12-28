@@ -121,6 +121,39 @@ class TemperedSMCTest(SMCLinearRegressionTestCase):
         self.assert_linear_regression_test_case(result)
 
 
+class AdaptiveScheduleTest(BlackJAXTest):
+    """The schedule accounts for the resampling that precedes the reweighting."""
+
+    def test_step_reaches_target_ess(self):
+        # Systematic resampling copies the particles exactly 4, 3 and 1 times.
+        weights = jnp.array([0.5, 0.375, 0.125, 0.0, 0.0, 0.0, 0.0, 0.0])
+        # A zero likelihood at x < 0 gave the others no weight. They are not resampled,
+        # so they must not lower the target either.
+        particles = jnp.array([0.0, 2.0, 5.0, -1.0, -2.0, -3.0, -4.0, -5.0])
+        target_ess = 0.75
+        smc = adaptive_tempered_smc(
+            lambda x: 0.0,
+            lambda x: jnp.where(x < 0, -jnp.inf, -x),
+            lambda key, state, logdensity_fn: (state, None),
+            blackjax.additive_step_random_walk.init,
+            {},
+            resampling.systematic,
+            target_ess,
+            num_mcmc_steps=1,
+        )
+        state = smc.init(particles)._replace(weights=weights)
+        state, _ = jax.jit(smc.step)(self.next_key(), state)
+        assert state.tempering_param < 1.0
+        np.testing.assert_allclose(
+            1 / jnp.sum(state.weights**2), target_ess * len(weights), rtol=1e-3
+        )
+
+        # NaN weights, e.g. from a NaN likelihood, must not reach the temperature.
+        nan_state = smc.init(particles)._replace(weights=jnp.full(8, jnp.nan))
+        nan_state, _ = jax.jit(smc.step)(self.next_key(), nan_state)
+        assert nan_state.tempering_param == 0.0
+
+
 class BatchedTemperedSMCTest(BlackJAXTest):
     @parameterized.parameters("fixed", "adaptive")
     def test_batch_size_does_not_change_the_step(self, schedule):

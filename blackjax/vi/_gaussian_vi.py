@@ -84,10 +84,22 @@ def _objective_value_from_log_ratio(
 
         # negative Monte Carlo Renyi variational bound:
         # -L_hat_alpha = (1 / (alpha - 1)) * log mean(exp((alpha - 1) * (logq - logp)))
-        scaled = (alpha - 1.0) * log_ratio
-        return (jsp.special.logsumexp(scaled) - jnp.log(log_ratio.shape[0])) / (
-            alpha - 1.0
+        dtype = jnp.result_type(log_ratio, alpha - 1.0)
+        # Backpropagating through log1p can overflow float16 before the
+        # division by the sample count cancels the large intermediate.
+        compute_dtype = jnp.float32 if dtype in (jnp.float16, jnp.bfloat16) else dtype
+        delta = jnp.asarray(alpha - 1.0, dtype=compute_dtype)
+        scaled = delta * log_ratio.astype(compute_dtype)
+        # Near the KL limit, logsumexp(scaled) and log(N) can round to
+        # the same value. Compute the small change from 1 directly, but
+        # keep logsumexp for large arguments where expm1 can overflow.
+        log_mean = jax.lax.cond(
+            jnp.all(jnp.abs(scaled) <= 1),
+            lambda x: jnp.log1p(jnp.mean(jnp.expm1(x))),
+            lambda x: jsp.special.logsumexp(x) - jnp.log(x.shape[0]),
+            scaled,
         )
+        return (log_mean / delta).astype(dtype)
 
     raise TypeError(f"Unsupported objective type: {type(objective)!r}")
 

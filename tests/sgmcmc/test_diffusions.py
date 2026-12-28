@@ -55,9 +55,6 @@ class DiffusionTest(BlackJAXTest):
         chex.assert_trees_all_close(actual, expected, rtol=1e-5, atol=1e-6)
 
     def expected_underdamped(self, friction):
-        position = jax.tree.map(
-            lambda x, p: x + STEP_SIZE * p, self.position, self.momentum
-        )
         momentum = jax.tree.map(
             lambda p, g, n: (
                 p
@@ -69,6 +66,8 @@ class DiffusionTest(BlackJAXTest):
             self.grad,
             self.noise,
         )
+        # The position moves with the new momentum, which keeps the energy bounded.
+        position = jax.tree.map(lambda x, p: x + STEP_SIZE * p, self.position, momentum)
         return position, momentum
 
     def test_sghmc(self):

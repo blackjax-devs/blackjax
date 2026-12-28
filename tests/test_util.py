@@ -222,9 +222,19 @@ class PSISWeightsTest(chex.TestCase):
         """k=inf signals that the tail is too small for a reliable GPD fit."""
         # n=20 gives M = min(max(int(3*sqrt(20)),5), 4) = 4 < 5 → degenerate.
         log_ratios = jr.normal(jr.key(7), (20,))
-        log_w, k = psis_weights(log_ratios)
-        self.assertTrue(jnp.isinf(k))
+        log_w, k = self.psis_weights(log_ratios)
+        self.assertEqual(float(k), np.inf)
         np.testing.assert_allclose(jnp.exp(log_w).sum(), 1.0, atol=1e-5)
+
+        # A large common offset must still give each sample weight 1/20.
+        for offset in (-1e8, 1e8):
+            log_w, _ = self.psis_weights(np.full(20, offset, dtype=np.float32))
+            np.testing.assert_allclose(log_w, -np.log(20))
+
+        # Subtracting the maximum in uint8 would wrap around.
+        values = np.arange(20.0)
+        log_w, _ = self.psis_weights(values.astype(np.uint8))
+        np.testing.assert_allclose(log_w, values - np.logaddexp.reduce(values))
 
 
 class GaussianNoiseDtypeTest(chex.TestCase):

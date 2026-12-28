@@ -990,11 +990,11 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
     if M < 5:
         # Too few tail samples for a reliable GPD fit; return normalised
         # weights and k=inf to signal this to the caller.
-        if n and jnp.issubdtype(log_ratios.dtype, jnp.floating):
-            # A large offset can round away the logsumexp correction.
-            offset = jax.lax.stop_gradient(jnp.max(log_ratios))
-            log_ratios = log_ratios - jnp.where(jnp.isfinite(offset), offset, 0.0)
-        log_w = log_ratios - jax.nn.logsumexp(log_ratios)
+        # Promote before log_softmax subtracts the maximum to avoid integer overflow.
+        if not jnp.issubdtype(log_ratios.dtype, jnp.inexact):
+            dtype = jnp.float64 if log_ratios.dtype.itemsize == 8 else jnp.float32
+            log_ratios = log_ratios.astype(dtype)
+        log_w = jax.nn.log_softmax(log_ratios)
         return log_w, jnp.asarray(jnp.inf)
 
     # Stabilise numerically.
