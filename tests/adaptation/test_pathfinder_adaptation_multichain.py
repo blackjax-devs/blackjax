@@ -90,6 +90,14 @@ def test_single_chain_multipath_metric(imm_estimator):
     assert 5**-0.5 < ratio < 5**0.5, f"trace is {ratio} times the target's"
 
 
+def test_empirical_metric_of_a_one_dimensional_target():
+    """Regression test: the metric was a scalar, which the kernel rejects."""
+    _, parameters = jax.eval_shape(
+        lambda: _run(position=START[:1], n_paths=2, imm_estimator="psis_empirical")
+    )
+    assert parameters["inverse_mass_matrix"].shape == (1, 1)
+
+
 def test_multichain_multipath_with_a_pytree_position():
     """A dict position works, and n_paths defaults to num_chains.
 

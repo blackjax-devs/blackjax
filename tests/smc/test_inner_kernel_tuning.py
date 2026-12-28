@@ -119,6 +119,12 @@ class MeanAndStdFromParticlesTest(BlackJAXTest):
             ),
         )
 
+    def test_covariance_of_univariate_particles_is_a_matrix(self):
+        """Regression test: it was a scalar, which no kernel takes as a metric."""
+        cov = particles_covariance_matrix(np.array([10.0, 3.0]))
+        assert cov.shape == (1, 1)
+        np.testing.assert_allclose(cov, [[12.25]])
+
 
 class InverseMassMatrixFromParticles(BlackJAXTest):
     def test_inverse_mass_matrix_from_particles(self):
