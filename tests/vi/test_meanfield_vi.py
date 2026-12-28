@@ -125,6 +125,13 @@ class MFVIUnitTest(BlackJAXTest):
                 value, expected, rtol=1e-6, err_msg=f"alpha={alpha}"
             )
 
+        # exp overflows for one sample, or underflows for all of them.
+        for large, expected in (([0, 0, 200], 200 - np.log(3)), ([-1000] * 3, -1000)):
+            value = _objective_value_from_log_ratio(
+                jnp.array(large, dtype=float), RenyiAlpha(alpha=2.0)
+            )
+            np.testing.assert_allclose(value, expected, rtol=1e-6)
+
     def test_renyi_float16_gradient_near_kl(self):
         """Equal log ratios give their common value and equal sample weights."""
         objective = RenyiAlpha(alpha=0.99998)
