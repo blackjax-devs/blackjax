@@ -117,12 +117,33 @@ class MFVIUnitTest(BlackJAXTest):
         for alpha, expected in (
             (0.5, -2.0 * np.log(np.mean(1.0 / np.sqrt(ratio)))),
             (2.0, np.log(np.mean(ratio))),
+            (1.0 - 1e-4, -1e4 * np.log(np.mean(ratio**-1e-4))),
             (1.0, 2.0),  # the KL objective, i.e. the mean log-ratio
         ):
             value = _objective_value_from_log_ratio(log_ratio, RenyiAlpha(alpha=alpha))
             np.testing.assert_allclose(
                 value, expected, rtol=1e-6, err_msg=f"alpha={alpha}"
             )
+
+        # exp overflows for one sample, or underflows for all of them.
+        for large, expected in (([0, 0, 200], 200 - np.log(3)), ([-1000] * 3, -1000)):
+            value = _objective_value_from_log_ratio(
+                jnp.array(large, dtype=float), RenyiAlpha(alpha=2.0)
+            )
+            np.testing.assert_allclose(value, expected, rtol=1e-6)
+
+    def test_renyi_float16_gradient_near_kl(self):
+        """Equal log ratios give their common value and equal sample weights."""
+        objective = RenyiAlpha(alpha=0.99998)
+
+        def loss(x):
+            return _objective_value_from_log_ratio(x, objective)
+
+        x = jnp.full(3, 30000.0, dtype=jnp.float16)
+        value, grad = jax.jit(jax.value_and_grad(loss))(x)
+        self.assertEqual(value.dtype, x.dtype)
+        np.testing.assert_array_equal(value, 30000.0)
+        np.testing.assert_array_equal(grad, np.full(3, 1 / 3, dtype=np.float16))
 
     def test_objective_value_invalid_objective_raises(self):
         """Unsupported objective types should raise TypeError."""
