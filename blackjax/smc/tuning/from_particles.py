@@ -26,7 +26,8 @@ def particles_means(particles):
 
 
 def particles_covariance_matrix(particles):
-    return jnp.cov(particles_as_rows(particles), ddof=0, rowvar=False)
+    # `jnp.cov` returns a scalar for a single variable.
+    return jnp.atleast_2d(jnp.cov(particles_as_rows(particles), ddof=0, rowvar=False))
 
 
 def inverse_mass_matrix_from_particles(particles) -> Array:

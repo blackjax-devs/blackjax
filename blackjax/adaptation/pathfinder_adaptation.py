@@ -647,8 +647,9 @@ def pathfinder_adaptation(
             flat_imm_samples = jax.vmap(lambda x: ravel_pytree(x)[0])(
                 imm_samples_pytree
             )
-            # (psis_imm_n_samples, d) -> dense (d, d) covariance
-            shared_imm = jnp.cov(flat_imm_samples.T)  # (d, d)
+            # (psis_imm_n_samples, d) -> dense (d, d) covariance; `jnp.cov` returns
+            # a scalar when d = 1.
+            shared_imm = jnp.atleast_2d(jnp.cov(flat_imm_samples.T))
 
         # ----- Resample init positions via PSIS -----
         samples_flat_for_init = jax.tree.map(
