@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gec98843f1" />
+  <meta name="docsearch:version" content="0.1.dev1+gcf64debc8" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -715,9 +715,7 @@
     <span class="c1"># rng_key, info and params are unused here but required by the</span>
     <span class="c1"># adaptive-kernel callback protocol (update_inner_kernel_params_fn).</span>
     <span class="k">del</span> <span class="n">rng_key</span><span class="p">,</span> <span class="n">info</span><span class="p">,</span> <span class="n">params</span>
-    <span class="k">return</span> <span class="p">{</span>
-        <span class="s2">"cov"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">atleast_2d</span><span class="p">(</span><span class="n">particles_covariance_matrix</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">particles</span><span class="o">.</span><span class="n">position</span><span class="p">))</span>
-    <span class="p">}</span></div>
+    <span class="k">return</span> <span class="p">{</span><span class="s2">"cov"</span><span class="p">:</span> <span class="n">particles_covariance_matrix</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">particles</span><span class="o">.</span><span class="n">position</span><span class="p">)}</span></div>
 
 
 
@@ -747,7 +745,7 @@
 <span class="sd">    A parameter dictionary containing the lower-triangular Cholesky factor.</span>
 <span class="sd">    """</span>
     <span class="k">del</span> <span class="n">rng_key</span><span class="p">,</span> <span class="n">info</span><span class="p">,</span> <span class="n">params</span>
-    <span class="n">covariance</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">atleast_2d</span><span class="p">(</span><span class="n">particles_covariance_matrix</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">particles</span><span class="o">.</span><span class="n">position</span><span class="p">))</span>
+    <span class="n">covariance</span> <span class="o">=</span> <span class="n">particles_covariance_matrix</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">particles</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
     <span class="k">return</span> <span class="p">{</span><span class="s2">"covariance_factor"</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">cholesky</span><span class="p">(</span><span class="n">covariance</span><span class="p">)}</span></div>
 
 
