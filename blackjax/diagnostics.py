@@ -990,7 +990,11 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
     if M < 5:
         # Too few tail samples for a reliable GPD fit; return normalised
         # weights and k=inf to signal this to the caller.
-        log_w = log_ratios - jax.nn.logsumexp(log_ratios)
+        # Promote before log_softmax subtracts the maximum to avoid integer overflow.
+        if not jnp.issubdtype(log_ratios.dtype, jnp.inexact):
+            dtype = jnp.float64 if log_ratios.dtype.itemsize == 8 else jnp.float32
+            log_ratios = log_ratios.astype(dtype)
+        log_w = jax.nn.log_softmax(log_ratios)
         return log_w, jnp.asarray(jnp.inf)
 
     # Stabilise numerically.
