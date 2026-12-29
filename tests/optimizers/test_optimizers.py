@@ -146,6 +146,19 @@ class OptimizerTest(chex.TestCase):
         np.testing.assert_allclose(np.diag(inv_hess_1), np.diag(cov), rtol=0.02)
         np.testing.assert_allclose(inv_hess_1, inv_hess_2, rtol=0.02)
 
+    def test_inverse_hessian_factors_of_short_steps(self):
+        """The length of a step does not change the inverse Hessian.
+
+        In one dimension it is ``s / z``. The second pair is one that the path left out.
+        """
+        alpha = jnp.ones(1, jnp.float32)
+        for step in (1.0, 1e-4, 1e-8):
+            S = jnp.array([[step, 0.0]], jnp.float32)
+            factors = lbfgs_inverse_hessian_factors(S, 4 * S, alpha)
+            np.testing.assert_allclose(
+                lbfgs_inverse_hessian_formula_1(alpha, *factors), [[0.25]], rtol=1e-5
+            )
+
 
 if __name__ == "__main__":
     absltest.main()

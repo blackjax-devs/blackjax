@@ -365,9 +365,10 @@ def lbfgs_inverse_hessian_factors(S, Z, alpha):
     """
     param_dims = S.shape[-1]
     StZ = S.T @ Z
-    R = jnp.triu(StZ) + jnp.eye(param_dims, dtype=S.dtype) * jnp.finfo(S.dtype).eps
-
     eta = jnp.diag(StZ)
+    # The pairs that the path leaves out are zero and only need R to be invertible.
+    # The products of short steps can be far below eps, so do not add eps to them.
+    R = jnp.triu(StZ) + jnp.diag(jnp.where(eta == 0, 1, 0).astype(S.dtype))
 
     beta = jnp.hstack((alpha[:, None] * Z, S))
 
