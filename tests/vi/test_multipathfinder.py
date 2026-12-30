@@ -49,21 +49,25 @@ class MultipathfinderTest(BlackJAXTest):
         assert info is None
 
     def test_sample_follows_importance_weights(self):
-        """Draws come from the pool of all paths, in proportion to ``p / q``."""
+        """Draws come from the pool of all paths, in proportion to ``p / q``.
+
+        A draw where the target is NaN is never returned, and changes no other weight.
+        """
         path_of_draw = jnp.broadcast_to(jnp.arange(3.0)[:, None], (3, 20))
         # Path 1 holds all the mass, as its approximation is far too thin there.
         logq = jnp.array([1.0, -2.0, 0.0])[:, None] * jnp.ones((3, 20))
         state = MultipathfinderState(
             path_states=None,
             samples={"path": path_of_draw, "column": jnp.tile(jnp.arange(20), (3, 1))},
-            logp=logq + 30.0 * (path_of_draw == 1),
+            logp=(logq + 30.0 * (path_of_draw == 1)).at[1, 0].set(jnp.nan),
             logq=logq,
         )
         algo = blackjax.multipathfinder(std_normal_logdensity)
         samples = algo.sample(self.next_key(), state, 200)
         np.testing.assert_array_equal(samples["path"], np.ones(200))
-        # Its 20 draws have equal weights, so that all of them show up.
+        # Its 19 valid draws have equal weights, so that all of them show up.
         assert len(np.unique(samples["column"])) > 10
+        assert 0 not in np.asarray(samples["column"])
 
 
 if __name__ == "__main__":

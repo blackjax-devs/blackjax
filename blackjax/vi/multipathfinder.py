@@ -153,6 +153,9 @@ def psis_weights(state: MultipathfinderState) -> tuple[Array, Array]:
         unreliable estimates.
     """
     log_ratios = (state.logp - state.logq).ravel()
+    # The target may be NaN at draws outside its support, and a single NaN would make
+    # every weight NaN. These draws get no weight, just as MCMC kernels reject them.
+    log_ratios = jnp.where(jnp.isnan(log_ratios), -jnp.inf, log_ratios)
     return _psis_weights(log_ratios)
 
 
