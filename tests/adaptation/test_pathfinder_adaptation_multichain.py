@@ -68,6 +68,24 @@ def test_multichain_single_path():
     assert "_pathfinder_psis_pareto_k" not in parameters
 
 
+@pytest.mark.parametrize("num_chains", [1, 2])
+def test_single_path_does_not_start_at_nan(num_chains):
+    """A chain that starts at a NaN log density rejects every proposal.
+
+    The target is NaN everywhere but at START, so the chains must stay there.
+    """
+
+    def logdensity_fn(x):
+        return jnp.where(jnp.all(x == START), std_normal_logdensity(x), jnp.nan)
+
+    state, _ = _run(
+        logdensity_fn=logdensity_fn, num_steps=1, num_chains=num_chains, n_paths=1
+    )
+    np.testing.assert_array_equal(
+        jnp.atleast_2d(state.position), jnp.tile(START, (num_chains, 1))
+    )
+
+
 @pytest.mark.parametrize("imm_estimator", ["lbfgs_psis_mixture", "psis_empirical"])
 def test_single_chain_multipath_metric(imm_estimator):
     """The metric is a covariance matrix of the right size for this target."""
