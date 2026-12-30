@@ -168,6 +168,8 @@ def step(
     particles, update_info = update_fn(keys, particles, state.update_parameters)
 
     log_weights = weight_fn(particles)
+    # A NaN likelihood counts as zero. It would make the weights of all particles NaN.
+    log_weights = jnp.where(jnp.isnan(log_weights), -jnp.inf, log_weights)
     # ``softmax``, not ``exp(log_weights - logsumexp(log_weights))``: a large
     # log likelihood rounds the log-sum correction away in that difference.
     weights = jax.nn.softmax(log_weights)

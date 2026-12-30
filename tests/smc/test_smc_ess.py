@@ -116,13 +116,17 @@ class SMCEffectiveSampleSizeTest(BlackJAXTest):
 
         A zero likelihood removes its particle for every delta > 0. With fewer
         than ``target_ess`` left, the only solution of the plain target is
-        delta = 0, which leaves the temperature where it is.
+        delta = 0, which leaves the temperature where it is. A NaN likelihood
+        counts as zero.
         """
         num_particles, target_ess = 1000, 0.5
         num_nonzero = int(fraction_nonzero * num_particles)
         x = jax.random.normal(self.next_key(), (num_particles,))
+        index = jnp.arange(num_particles)
         loglikelihood = jnp.where(
-            jnp.arange(num_particles) < num_nonzero, -50.0 * x**2, -jnp.inf
+            index < num_nonzero,
+            -50.0 * x**2,
+            jnp.where(index % 2 == 0, -jnp.inf, jnp.nan),
         )
         delta = jax.jit(
             lambda values: ess.ess_solver(
