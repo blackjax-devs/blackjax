@@ -193,27 +193,31 @@ class TestMEADSAdaptation(BlackJAXTest):
         self.assertEqual(num_traces, 1, "the second run traced the loop again")
 
     def test_run_returns_parameters_ghmc_accepts(self):
-        """Scalar parameters, a diagonal scale, and a finite step taken with them."""
-        num_chains, dim = 16, 2
-        logdensity, positions = self._make_problem(num_chains, dim)
+        """Scalar parameters, a diagonal scale, and a finite step taken with them.
+
+        The position is a matrix, whose scale is not a dense mass matrix.
+        """
+        num_chains, shape = 16, (2, 2)
+        logdensity, positions = self._make_problem(num_chains, 4)
+        positions = positions.reshape(num_chains, *shape)
 
         warmup = blackjax.meads_adaptation(
             logdensity, num_chains=num_chains, num_folds=4
         )
         (last_states, params), _ = warmup.run(self.next_key(), positions, num_steps=5)
 
-        self.assertEqual(last_states.position.shape, (num_chains, dim))
+        self.assertEqual(last_states.position.shape, (num_chains, *shape))
         # Parameters should be scalar (mean across folds)
         self.assertEqual(params["step_size"].shape, ())
         self.assertEqual(params["alpha"].shape, ())
         self.assertEqual(params["delta"].shape, ())
         # The default metric is diagonal.
-        self.assertEqual(params["momentum_inverse_scale"].shape, (dim,))
+        self.assertEqual(params["momentum_inverse_scale"].shape, shape)
 
         step = jax.jit(jax.vmap(blackjax.ghmc(logdensity, **params).step))
         keys = jax.random.split(self.next_key(), num_chains)
         new_states, _ = step(keys, last_states)
-        self.assertEqual(new_states.position.shape, (num_chains, dim))
+        self.assertEqual(new_states.position.shape, (num_chains, *shape))
         self.assertTrue(jnp.all(jnp.isfinite(new_states.logdensity)))
 
 

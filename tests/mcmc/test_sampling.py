@@ -1089,6 +1089,35 @@ class GHMCRichMetricTest(chex.TestCase):
         np.testing.assert_allclose(jnp.mean(samples, axis=0), loc, atol=0.35)
         np.testing.assert_allclose(jnp.cov(samples.T), cov, atol=0.6)
 
+    def test_step_does_not_depend_on_position_layout(self):
+        """A scale with the shape of a matrix position is not a dense metric."""
+        position, scale = jnp.arange(1.0, 5.0), jnp.array([1.0, 2.0, 0.5, 3.0])
+
+        @jax.jit
+        def run(key):
+            def step(shape, momentum_inverse_scale):
+                algorithm = blackjax.ghmc(
+                    lambda x: -0.5 * jnp.sum((x.ravel() / scale) ** 2),
+                    step_size=0.5,
+                    momentum_inverse_scale=momentum_inverse_scale,
+                    alpha=0.8,
+                    delta=1.3,
+                )
+                state = algorithm.init(position.reshape(shape), key)
+                state, _ = algorithm.step(key, state)
+                return ravel_pytree(state)[0]
+
+            shapes = [(4,), (2, 2), (1, 4), (2, 1, 2)]
+            dense = jnp.diag(scale**2)
+            return jnp.stack(
+                [step(shape, scale.reshape(shape)) for shape in shapes]
+                + [step(shape, dense) for shape in shapes]
+            )
+
+        # The momentum is drawn from the metric, so it shows the scale in any case.
+        states = np.asarray(run(self.key))
+        np.testing.assert_allclose(states, np.tile(states[0], (8, 1)), atol=1e-4)
+
     def test_diagonal_metric_matches_legacy_gaussian_euclidean(self):
         """Diagonal/scalar `momentum_inverse_scale` is unchanged by the
         generalization: it must still reproduce today's
