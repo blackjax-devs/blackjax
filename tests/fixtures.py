@@ -321,6 +321,7 @@ MCMC_ALGORITHMS = [
     "nuts",
     "mala",
     "dmala",
+    "categorical_dmala",
     "mclmc",
     "adjusted_mclmc",
     "adjusted_mclmc_dynamic",
@@ -368,6 +369,9 @@ def make_mcmc_algorithm(name, logdensity_fn=std_normal_logdensity, dtype=None):
         ),
         "mala": lambda: blackjax.mala(logdensity_fn, step_size=0.1),
         "dmala": lambda: blackjax.dmala(logdensity_fn, step_size=0.1),
+        "categorical_dmala": lambda: blackjax.categorical_dmala(
+            logdensity_fn, step_size=0.1
+        ),
         "mclmc": lambda: blackjax.mclmc(
             logdensity_fn,
             L=1.0,
