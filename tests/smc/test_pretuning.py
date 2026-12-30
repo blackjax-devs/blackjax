@@ -123,6 +123,25 @@ class TestUpdateParameterDistribution(BlackJAXTest):
             rtol=1e-3,
         )
 
+    def test_no_chain_moves(self):
+        """
+        Given that alpha is 0 and that no chain moved, then the weights are equal,
+        and stratified resampling keeps the parameters of every chain once.
+        """
+        new_parameter_distribution, _ = update_parameter_distribution(
+            self.next_key(),
+            {"param_a": jnp.array([1.0, 2.0, 3.0])},
+            self.previous_position,
+            self.previous_position,
+            measure_of_chain_mixing=lambda x, y, z: jnp.zeros(3),
+            alpha=0,
+            sigma_parameters={"param_a": 0.0},
+            acceptance_probability=None,
+        )
+        np.testing.assert_array_equal(
+            new_parameter_distribution["param_a"], [1.0, 2.0, 3.0]
+        )
+
     @parameterized.parameters(((1000,),), ((1000, 2),))
     def test_same_shape_parameters_get_independent_noise(self, shape):
         """Parameters of the same shape are perturbed by independent draws."""
