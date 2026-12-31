@@ -55,11 +55,11 @@ class MultipathfinderTest(BlackJAXTest):
         """
         path_of_draw = jnp.broadcast_to(jnp.arange(3.0)[:, None], (3, 20))
         # Path 1 holds all the mass, as its approximation is far too thin there.
-        logq = jnp.array([1.0, -2.0, 0.0])[:, None] * jnp.ones((3, 20))
+        logq = jnp.array([20.0, -20.0, 0.0])[:, None] * jnp.ones((3, 20))
         state = MultipathfinderState(
             path_states=None,
             samples={"path": path_of_draw, "column": jnp.tile(jnp.arange(20), (3, 1))},
-            logp=(logq + 30.0 * (path_of_draw == 1)).at[1, 0].set(jnp.nan),
+            logp=(logq - 100.0 + 30.0 * (path_of_draw == 1)).at[1, 0].set(jnp.nan),
             logq=logq,
         )
         algo = blackjax.multipathfinder(std_normal_logdensity)
