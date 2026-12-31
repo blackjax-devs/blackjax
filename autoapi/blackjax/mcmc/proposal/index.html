@@ -57,7 +57,7 @@
     <link rel="prev" title="blackjax.mcmc.periodic_orbital" href="../periodic_orbital/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gcf64debc8" />
+  <meta name="docsearch:version" content="0.1.dev1+geef850b12" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -661,7 +661,8 @@ to a new state, given some optional keyword arguments.</p>
 <p>In the static setting, the probability with which the new proposal is
 accepted is a function of the difference in energy between the previous and
 the current states. If the current energy is lower than the previous one
-then the new proposal is accepted with probability 1.</p>
+then the new proposal is accepted with probability 1. A NaN is a rejection
+with probability 0 of acceptance.</p>
 </dd></dl>
 
 <dl class="py function">

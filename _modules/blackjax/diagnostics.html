@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gcf64debc8" />
+  <meta name="docsearch:version" content="0.1.dev1+geef850b12" />
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -522,6 +522,17 @@
 <span class="p">]</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_remove_common_offset</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">ChainArray</span><span class="p">,</span> <span class="n">axes</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">ChainArray</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Preserve differences between chain means before reducing large draws."""</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">jnp</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">floating</span><span class="p">)</span> <span class="ow">or</span> <span class="mi">0</span> <span class="ow">in</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">x</span>
+    <span class="c1"># Use the point of the pooled range closest to zero for each parameter.</span>
+    <span class="c1"># This keeps the same origin across chains and leaves mixed signs alone.</span>
+    <span class="n">lower</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="n">axes</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">upper</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="n">axes</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">x</span> <span class="o">-</span> <span class="p">(</span><span class="n">lower</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="o">+</span> <span class="n">upper</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span>
+
+
 <div class="viewcode-block" id="potential_scale_reduction">
 <a class="viewcode-back" href="../../autoapi/blackjax/diagnostics/index.html#blackjax.diagnostics.potential_scale_reduction">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">potential_scale_reduction</span><span class="p">(</span>
@@ -560,6 +571,7 @@
     <span class="p">)</span>
 
     <span class="n">num_samples</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="n">sample_axis</span><span class="p">]</span>
+    <span class="n">input_array</span> <span class="o">=</span> <span class="n">_remove_common_offset</span><span class="p">(</span><span class="n">input_array</span><span class="p">,</span> <span class="p">(</span><span class="n">chain_axis</span><span class="p">,</span> <span class="n">sample_axis</span><span class="p">))</span>
     <span class="c1"># Compute stats for each chain</span>
     <span class="n">per_chain_mean</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="n">sample_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="n">per_chain_var</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">var</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="n">sample_axis</span><span class="p">,</span> <span class="n">ddof</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -656,6 +668,9 @@
         <span class="s2">"N &gt; 1 (samples per chain)."</span>
     <span class="p">)</span>
 
+    <span class="n">input_array</span> <span class="o">=</span> <span class="n">_remove_common_offset</span><span class="p">(</span>
+        <span class="n">input_array</span><span class="p">,</span> <span class="p">(</span><span class="n">superchain_axis</span><span class="p">,</span> <span class="n">chain_axis</span><span class="p">,</span> <span class="n">sample_axis</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="c1"># --- means at each level ---</span>
     <span class="c1"># chain mean: average over samples for each chain</span>
     <span class="c1"># f_bar^(.mk) — shape keeps superchain and chain dims</span>
@@ -849,6 +864,7 @@
         <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span>
 
+    <span class="n">input_array</span> <span class="o">=</span> <span class="n">_remove_common_offset</span><span class="p">(</span><span class="n">input_array</span><span class="p">,</span> <span class="p">(</span><span class="n">chain_axis</span><span class="p">,</span> <span class="n">sample_axis</span><span class="p">))</span>
     <span class="n">mean_across_chain</span> <span class="o">=</span> <span class="n">input_array</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="n">sample_axis</span><span class="p">,</span> <span class="n">keepdims</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="c1"># Compute autocovariance estimates for every lag for the input array using FFT.</span>
     <span class="n">centered_array</span> <span class="o">=</span> <span class="n">input_array</span> <span class="o">-</span> <span class="n">mean_across_chain</span>

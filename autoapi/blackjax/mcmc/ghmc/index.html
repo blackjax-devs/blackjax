@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.mcmc.elliptical_slice" href="../elliptical_slice/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+gcf64debc8" />
+  <meta name="docsearch:version" content="0.1.dev1+geef850b12" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -652,7 +652,8 @@ inverse mass matrix directly, no squaring), a
 <a class="reference internal" href="../metrics/index.html#blackjax.mcmc.metrics.LowRankInverseMassMatrix" title="blackjax.mcmc.metrics.LowRankInverseMassMatrix"><code class="xref py py-class docutils literal notranslate"><span class="pre">LowRankInverseMassMatrix</span></code></a>, a
 <code class="xref py py-class docutils literal notranslate"><span class="pre">Metric</span></code>, or a callable; these are
 forwarded to <a class="reference internal" href="../metrics/index.html#blackjax.mcmc.metrics.default_metric" title="blackjax.mcmc.metrics.default_metric"><code class="xref py py-func docutils literal notranslate"><span class="pre">default_metric()</span></code></a>
-unchanged.</p></li>
+unchanged. An array with the same shape as the position is always a
+scale.</p></li>
 <li><p><strong>alpha</strong> – The value defining the persistence of the momentum variable.</p></li>
 <li><p><strong>delta</strong> – The value defining the deterministic translation of the slice variable.</p></li>
 <li><p><strong>divergence_threshold</strong> – The absolute value of the difference in energy between two states above

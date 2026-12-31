@@ -141,7 +141,8 @@ Module Contents
                                   :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix`, a
                                   :class:`~blackjax.mcmc.metrics.Metric`, or a callable; these are
                                   forwarded to :func:`~blackjax.mcmc.metrics.default_metric`
-                                  unchanged.
+                                  unchanged. An array with the same shape as the position is always a
+                                  scale.
    :param alpha: The value defining the persistence of the momentum variable.
    :param delta: The value defining the deterministic translation of the slice variable.
    :param divergence_threshold: The absolute value of the difference in energy between two states above
