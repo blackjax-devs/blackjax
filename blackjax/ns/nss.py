@@ -598,9 +598,11 @@ def build_swig_kernel(
     init_state_fn
         Builds a particle state from a position and birth log-likelihood.
     num_inner_steps
-        Number of coordinate sweeps per new particle. Prefer
-        ``num_inner_steps >= max(5, 2 * dim)`` for reliable mixing (bare ``dim`` is
-        the minimum; see :func:`swig_as_top_level_api`).
+        Number of full coordinate sweeps per new particle (each sweep performs
+        ``dim`` univariate slices). On roughly axis-aligned targets a small
+        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly
+        correlated targets need many more sweeps (or :func:`build_kernel`
+        instead). See :func:`swig_as_top_level_api`.
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
@@ -775,11 +777,11 @@ def swig_as_top_level_api(
     loglikelihood_fn
         Log-likelihood of a single particle.
     num_inner_steps
-        Number of coordinate sweeps per new particle. Use
-        ``num_inner_steps >= max(5, 2 * dim)`` for reliable mixing within the
-        likelihood contour; bare ``dim`` is the minimum and can bias the evidence
-        *upward* for ``dim > 10`` (the inner chain must decorrelate the new particle
-        from the deleted one, not merely satisfy the constraint).
+        Number of full coordinate sweeps per new particle (each sweep performs
+        ``dim`` univariate slices). On roughly axis-aligned targets a small
+        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly
+        correlated targets need many more sweeps (or :func:`as_top_level_api`
+        instead), and insufficient mixing can bias the evidence *upward*.
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
