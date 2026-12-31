@@ -998,7 +998,8 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
     Tail size: ``M = min(floor(3*sqrt(n/r_eff)), n//5)``, matching the paper.
     The GPD is only applied when ``k >= 1/3``; lighter tails are left
     unsmoothed (only normalised).  Fitting uses empirical Bayes in
-    importance-ratio space, the same approach as ArviZ.
+    importance-ratio space, the same approach as ArviZ.  A draw with a log
+    ratio of ``-inf`` gets no weight.  If all draws have one, every weight is NaN.
     """
     n = log_ratios.shape[0]
     M = min(max(int(3.0 * (n / r_eff) ** 0.5), 5), n // 5)
@@ -1043,6 +1044,8 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
         lw_sorted.at[n - M :].set(jnp.log(smoothed)),
         lw_sorted,
     )
+    # The tail can reach into the draws with a ratio of zero. They keep zero weight.
+    lw_smooth = jnp.where(jnp.isneginf(lw_sorted), -jnp.inf, lw_smooth)
 
     # Restore original ordering and normalise.
     lw_orig = jnp.zeros_like(lw_smooth).at[sorted_idx].set(lw_smooth)
