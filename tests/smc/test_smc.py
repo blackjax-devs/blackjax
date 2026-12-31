@@ -50,11 +50,12 @@ class SMCTest(BlackJAXTest):
             jax.random.key(1),
             state,
             identity_update,
-            lambda x: -1e6 - x,
+            # A NaN likelihood counts as zero.
+            lambda x: jnp.where(x == 3, jnp.nan, -1e6 - x),
             resampling.systematic,
         )
         np.testing.assert_array_equal(info.ancestors, np.arange(4))
-        expected = np.exp(-np.arange(4))
+        expected = np.array([1.0, np.exp(-1), np.exp(-2), 0.0])
         np.testing.assert_allclose(state.weights, expected / expected.sum(), rtol=1e-6)
 
     @chex.variants(with_jit=True)

@@ -93,6 +93,8 @@ def ess_solver(
 
     """
     logdensity = logdensity_fn(particles).ravel()
+    # A NaN likelihood counts as zero, as in the weight update of ``smc.base.step``.
+    logdensity = jnp.where(jnp.isnan(logdensity), -jnp.inf, logdensity)
     n_particles = logdensity.shape[0]
     if weights is None:
         weights = jnp.full(n_particles, 1 / n_particles, logdensity.dtype)
