@@ -55,7 +55,7 @@
     <link rel="next" title="A Quick Introduction to Blackjax" href="examples/quickstart.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+ga0b6d81e3" />
+  <meta name="docsearch:version" content="0.1.dev1+g702371b74" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -264,6 +264,7 @@
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/adjusted_mclmc/index.html">blackjax.mcmc.adjusted_mclmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/adjusted_mclmc_dynamic/index.html">blackjax.mcmc.adjusted_mclmc_dynamic</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/barker/index.html">blackjax.mcmc.barker</a></li>
+<li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/categorical_dmala/index.html">blackjax.mcmc.categorical_dmala</a></li>
 <li class="toctree-l3 has-children"><a class="reference internal" href="autoapi/blackjax/mcmc/composed/index.html">blackjax.mcmc.composed</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l4"><a class="reference internal" href="autoapi/blackjax/mcmc/composed/step_size/index.html">blackjax.mcmc.composed.step_size</a></li>
 <li class="toctree-l4"><a class="reference internal" href="autoapi/blackjax/mcmc/composed/trajectory_length/index.html">blackjax.mcmc.composed.trajectory_length</a></li>
@@ -634,42 +635,47 @@ marked <em>Sampling Book</em> are covered in depth at
 <td><p><a class="reference internal" href="examples/discrete_langevin.html"><span class="std std-doc">Discrete Langevin</span></a></p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/dmala/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">ghmc</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">categorical_dmala</span></code></p></td>
+<td><p>Metropolis-adjusted Langevin on categorical states</p></td>
+<td><p><a class="reference internal" href="examples/discrete_langevin.html"><span class="std std-doc">Discrete Langevin</span></a></p></td>
+<td><p><a class="reference internal" href="autoapi/blackjax/mcmc/categorical_dmala/index.html"><span class="doc std std-doc">API</span></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">ghmc</span></code></p></td>
 <td><p>Generalised HMC (persistent momentum)</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/ghmc/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">barker</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">barker</span></code></p></td>
 <td><p>Barker proposal (gradient-based MH)</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/barker/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">rmh</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">rmh</span></code></p></td>
 <td><p>Random-walk Metropolis-Hastings</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/random_walk/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">irmh</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">irmh</span></code></p></td>
 <td><p>Independent Random-walk MH</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/random_walk/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">additive_step_random_walk</span></code> / <code class="docutils literal notranslate"><span class="pre">normal_random_walk</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">additive_step_random_walk</span></code> / <code class="docutils literal notranslate"><span class="pre">normal_random_walk</span></code></p></td>
 <td><p>Additive-step random walk (Gaussian or custom)</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/random_walk/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">mgrad_gaussian</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">mgrad_gaussian</span></code></p></td>
 <td><p>Marginal latent Gaussian sampler</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/marginal_latent_gaussian/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">elliptical_slice</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">elliptical_slice</span></code></p></td>
 <td><p>Elliptical slice sampling</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/elliptical_slice/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">orbital_hmc</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">orbital_hmc</span></code></p></td>
 <td><p>Periodic orbital / periodic HMC</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/periodic_orbital/index.html"><span class="doc std std-doc">API</span></a></p></td>

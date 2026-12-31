@@ -35,6 +35,7 @@ Attributes
    blackjax.rmhmc
    blackjax.mala
    blackjax.dmala
+   blackjax.categorical_dmala
    blackjax.mgrad_gaussian
    blackjax.laplace_hmc
    blackjax.orbital_hmc
@@ -95,6 +96,8 @@ Package Contents
 .. py:data:: mala
 
 .. py:data:: dmala
+
+.. py:data:: categorical_dmala
 
 .. py:data:: mgrad_gaussian
 

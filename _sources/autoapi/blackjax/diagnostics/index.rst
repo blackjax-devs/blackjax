@@ -340,7 +340,8 @@ Module Contents
    Tail size: ``M = min(floor(3*sqrt(n/r_eff)), n//5)``, matching the paper.
    The GPD is only applied when ``k >= 1/3``; lighter tails are left
    unsmoothed (only normalised).  Fitting uses empirical Bayes in
-   importance-ratio space, the same approach as ArviZ.
+   importance-ratio space, the same approach as ArviZ.  A draw with a log
+   ratio of ``-inf`` gets no weight.  If all draws have one, every weight is NaN.
 
 
 .. py:class:: DivergenceConcentrationReport

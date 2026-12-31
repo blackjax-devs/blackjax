@@ -8,7 +8,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <title>Metropolis-adjusted Langevin sampling on binary variables</title>
+    <title>Metropolis-adjusted Langevin sampling on discrete variables</title>
   
   
   
@@ -56,7 +56,7 @@
     <link rel="prev" title="Speed-up Guide" href="speed_up_guide.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+ga0b6d81e3" />
+  <meta name="docsearch:version" content="0.1.dev1+g702371b74" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -140,6 +140,10 @@
     </div>
   
 
+  
+    <button class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
   
 </div>
 
@@ -259,6 +263,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/adjusted_mclmc/index.html">blackjax.mcmc.adjusted_mclmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/adjusted_mclmc_dynamic/index.html">blackjax.mcmc.adjusted_mclmc_dynamic</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/barker/index.html">blackjax.mcmc.barker</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../autoapi/blackjax/mcmc/categorical_dmala/index.html">blackjax.mcmc.categorical_dmala</a></li>
 <li class="toctree-l3 has-children"><a class="reference internal" href="../autoapi/blackjax/mcmc/composed/index.html">blackjax.mcmc.composed</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l4"><a class="reference internal" href="../autoapi/blackjax/mcmc/composed/step_size/index.html">blackjax.mcmc.composed.step_size</a></li>
 <li class="toctree-l4"><a class="reference internal" href="../autoapi/blackjax/mcmc/composed/trajectory_length/index.html">blackjax.mcmc.composed.trajectory_length</a></li>
@@ -445,7 +450,9 @@
 <button class="btn btn-sm pst-navbar-icon search-button search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
     <i class="fa-solid fa-magnifying-glass fa-lg"></i>
 </button>
-
+<button class="sidebar-toggle secondary-toggle btn btn-sm pst-navbar-icon" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
 </div></div>
       
     </div>
@@ -456,11 +463,19 @@
               
 
 <div id="jb-print-docs-body" class="onlyprint">
-    <h1>Metropolis-adjusted Langevin sampling on binary variables</h1>
+    <h1>Metropolis-adjusted Langevin sampling on discrete variables</h1>
     <!-- Table of contents -->
     <div id="print-main-content">
         <div id="jb-print-toc">
             
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#categorical-variables">Categorical variables</a></li>
+</ul>
+            </nav>
         </div>
     </div>
 </div>
@@ -470,8 +485,8 @@
 <div id="searchbox"></div>
                 <article class="bd-article">
                   
-  <section id="metropolis-adjusted-langevin-sampling-on-binary-variables">
-<h1>Metropolis-adjusted Langevin sampling on binary variables<a class="headerlink" href="#metropolis-adjusted-langevin-sampling-on-binary-variables" title="Link to this heading">#</a></h1>
+  <section id="metropolis-adjusted-langevin-sampling-on-discrete-variables">
+<h1>Metropolis-adjusted Langevin sampling on discrete variables<a class="headerlink" href="#metropolis-adjusted-langevin-sampling-on-discrete-variables" title="Link to this heading">#</a></h1>
 <p><code class="docutils literal notranslate"><span class="pre">blackjax.dmala</span></code> implements the binary Metropolis-adjusted discrete Langevin
 algorithm from <span class="bibtex-citation" id="id1">Zhang <em>et al.</em> [<a class="reference internal" href="../bib.html#id60" title="Ruqi Zhang, Xingchao Liu, and Qiang Liu. A Langevin-like sampler for discrete distributions. In Kamalika Chaudhuri, Stefanie Jegelka, Le Song, Csaba Szepesvari, Gang Niu, and Sivan Sabato, editors, Proceedings of the 39th International Conference on Machine Learning, volume 162 of Proceedings of Machine Learning Research, 26375–26396. PMLR, 17–23 Jul 2022. URL: https://proceedings.mlr.press/v162/zhang22t.html.">ZLL22</a>]</span>.
 All coordinates can be proposed in a single transition. The forward and reverse
@@ -479,8 +494,9 @@ proposal probabilities enter the Metropolis correction.</p>
 <p>The state consists of zero/one values, represented as floating-point arrays to
 allow gradients of a differentiable extension of the log probability. The
 extension guides proposals; its values on the binary states define the target.
-This API supports binary arrays and PyTrees, not categorical or constrained
-combinatorial spaces. It implements the adjusted algorithm, not DULA.</p>
+This API supports binary arrays and PyTrees; for more than two values, see
+<a class="reference internal" href="#categorical-variables">categorical variables</a> below. Constrained combinatorial
+spaces are not supported. It implements the adjusted algorithm, not DULA.</p>
 <p>For example, sample a two-bit interacting model. Its four states can also be
 enumerated to obtain the exact target mean:</p>
 <div class="cell docutils container">
@@ -527,6 +543,56 @@ chain mix slowly. Samples form a Markov chain and are correlated. Inspect
 acceptance and convergence diagnostics rather than treating the iterations as
 independent draws. Kernels are not compiled automatically; use <code class="docutils literal notranslate"><span class="pre">jax.jit</span></code> for
 individual transitions or <code class="docutils literal notranslate"><span class="pre">jax.lax.scan</span></code> for a compiled loop.</p>
+<section id="categorical-variables">
+<span id="id2"></span><h2>Categorical variables<a class="headerlink" href="#categorical-variables" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">blackjax.categorical_dmala</span></code> samples variables that take one of several values, such
+as the colours of a Potts model or the tokens of a sequence. Each variable is a one-hot
+vector along the last axis, so four variables with three categories have a position of
+shape <code class="docutils literal notranslate"><span class="pre">(4,</span> <span class="pre">3)</span></code>. The leaves of a PyTree may have different numbers of categories.</p>
+<p>Here is a chain of four variables whose neighbours prefer the same category. Its 81
+states can be enumerated:</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-ipython3 notranslate"><div class="highlight"><pre><span></span><span class="n">field</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">-</span><span class="mf">0.5</span><span class="p">])</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">potts_logdensity</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">x</span> <span class="o">@</span> <span class="n">field</span><span class="p">)</span> <span class="o">+</span> <span class="mf">0.8</span> <span class="o">*</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">x</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">*</span> <span class="n">x</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
+
+<span class="n">algorithm</span> <span class="o">=</span> <span class="n">blackjax</span><span class="o">.</span><span class="n">categorical_dmala</span><span class="p">(</span><span class="n">potts_logdensity</span><span class="p">,</span> <span class="n">step_size</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+<span class="n">initial_state</span> <span class="o">=</span> <span class="n">algorithm</span><span class="o">.</span><span class="n">init</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">one_hot</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">]),</span> <span class="mi">3</span><span class="p">))</span>
+
+<span class="n">final_state</span><span class="p">,</span> <span class="n">samples</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">lax</span><span class="o">.</span><span class="n">scan</span><span class="p">(</span>
+    <span class="n">step</span><span class="p">,</span> <span class="n">initial_state</span><span class="p">,</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">key</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="mi">20_000</span><span class="p">)</span>
+<span class="p">)</span>
+
+<span class="n">grid</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="o">*</span><span class="p">[</span><span class="n">jnp</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">3</span><span class="p">)]</span> <span class="o">*</span> <span class="mi">4</span><span class="p">,</span> <span class="n">indexing</span><span class="o">=</span><span class="s2">"ij"</span><span class="p">),</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+<span class="n">states</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">one_hot</span><span class="p">(</span><span class="n">grid</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span> <span class="mi">3</span><span class="p">)</span>
+<span class="n">probabilities</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">softmax</span><span class="p">(</span><span class="n">jax</span><span class="o">.</span><span class="n">vmap</span><span class="p">(</span><span class="n">potts_logdensity</span><span class="p">)(</span><span class="n">states</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Exact marginals:"</span><span class="p">,</span> <span class="n">jnp</span><span class="o">.</span><span class="n">tensordot</span><span class="p">(</span><span class="n">probabilities</span><span class="p">,</span> <span class="n">states</span><span class="p">,</span> <span class="n">axes</span><span class="o">=</span><span class="mi">1</span><span class="p">),</span> <span class="n">sep</span><span class="o">=</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Sample frequencies:"</span><span class="p">,</span> <span class="n">samples</span><span class="p">[</span><span class="mi">1000</span><span class="p">:]</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span> <span class="n">sep</span><span class="o">=</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+<div class="cell_output docutils container">
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>Exact marginals:
+[[0.5767042  0.27584043 0.14745508]
+ [0.6207482  0.256837   0.1224146 ]
+ [0.6207482  0.256837   0.12241459]
+ [0.57670426 0.27584046 0.1474551 ]]
+Sample frequencies:
+[[0.5766842  0.2765263  0.14678948]
+ [0.62794733 0.25289473 0.1191579 ]
+ [0.625      0.2548421  0.12015789]
+ [0.57699996 0.27510527 0.14789474]]
+</pre></div>
+</div>
+</div>
+</div>
+<p>For a variable at category j, category k has the logit
+<code class="docutils literal notranslate"><span class="pre">gradient[k]</span> <span class="pre">/</span> <span class="pre">2</span> <span class="pre">-</span> <span class="pre">(k</span> <span class="pre">!=</span> <span class="pre">j)</span> <span class="pre">/</span> <span class="pre">alpha</span></code>. Two one-hot vectors are twice as far apart as two
+values of a bit, so <code class="docutils literal notranslate"><span class="pre">step_size=2</span> <span class="pre">*</span> <span class="pre">alpha</span></code> on two categories makes the same proposals as
+<code class="docutils literal notranslate"><span class="pre">blackjax.dmala</span></code> with <code class="docutils literal notranslate"><span class="pre">step_size=alpha</span></code>.</p>
+</section>
 </section>
 
 
@@ -564,6 +630,23 @@ individual transitions or <code class="docutils literal notranslate"><span class
             </div>
             
             
+              
+                <dialog id="pst-secondary-sidebar-modal"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item"><div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#categorical-variables">Categorical variables</a></li>
+</ul>
+  </nav></div>
+
+</div></div>
               
             
           </div>

@@ -13,6 +13,7 @@ Submodules
    /autoapi/blackjax/mcmc/adjusted_mclmc/index
    /autoapi/blackjax/mcmc/adjusted_mclmc_dynamic/index
    /autoapi/blackjax/mcmc/barker/index
+   /autoapi/blackjax/mcmc/categorical_dmala/index
    /autoapi/blackjax/mcmc/composed/index
    /autoapi/blackjax/mcmc/coupled_hmc/index
    /autoapi/blackjax/mcmc/diffusions/index
