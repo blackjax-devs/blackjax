@@ -97,6 +97,9 @@ def update_parameter_distribution(
         previous_particles, latest_particles, acceptance_probability
     )
     weights = alpha + chain_mixing_measurement
+    # With alpha = 0 and no chain that moved, the weights are 0 / 0. Equal weights
+    # are the limit for a small alpha.
+    weights = jnp.where(jnp.all(weights == 0), 1.0, weights)
     weights = weights / jnp.sum(weights)
     resampling_idx = stratified(resampling_key, weights, len(chain_mixing_measurement))
     return (
