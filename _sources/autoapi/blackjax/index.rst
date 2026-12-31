@@ -45,6 +45,7 @@ Attributes
    blackjax.adjusted_mclmc
    blackjax.elliptical_slice
    blackjax.slice_sampling
+   blackjax.nurs
    blackjax.coordinate_slice
    blackjax.ghmc
    blackjax.barker
@@ -64,6 +65,9 @@ Attributes
    blackjax.partial_posteriors_smc
    blackjax.persistent_sampling_smc
    blackjax.pretuning
+   blackjax.nss
+   blackjax.nsswig
+   blackjax.nnurs
    blackjax.sgld
    blackjax.sghmc
    blackjax.sgnht
@@ -118,6 +122,8 @@ Package Contents
 
 .. py:data:: slice_sampling
 
+.. py:data:: nurs
+
 .. py:data:: coordinate_slice
 
 .. py:data:: ghmc
@@ -155,6 +161,12 @@ Package Contents
 .. py:data:: persistent_sampling_smc
 
 .. py:data:: pretuning
+
+.. py:data:: nss
+
+.. py:data:: nsswig
+
+.. py:data:: nnurs
 
 .. py:data:: sgld
 

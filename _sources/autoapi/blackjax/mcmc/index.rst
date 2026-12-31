@@ -33,6 +33,7 @@ Submodules
    /autoapi/blackjax/mcmc/marginal_latent_gaussian/index
    /autoapi/blackjax/mcmc/mclmc/index
    /autoapi/blackjax/mcmc/metrics/index
+   /autoapi/blackjax/mcmc/nurs/index
    /autoapi/blackjax/mcmc/nuts/index
    /autoapi/blackjax/mcmc/periodic_orbital/index
    /autoapi/blackjax/mcmc/proposal/index

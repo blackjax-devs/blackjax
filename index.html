@@ -55,7 +55,7 @@
     <link rel="next" title="A Quick Introduction to Blackjax" href="examples/quickstart.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+ga7ff5f2f9" />
+  <meta name="docsearch:version" content="0.1.dev1+g8fdea0939" />
   
     
     <script src="_static/searchtools.js"></script>
@@ -289,6 +289,7 @@
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/marginal_latent_gaussian/index.html">blackjax.mcmc.marginal_latent_gaussian</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/mclmc/index.html">blackjax.mcmc.mclmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/metrics/index.html">blackjax.mcmc.metrics</a></li>
+<li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/nurs/index.html">blackjax.mcmc.nurs</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/nuts/index.html">blackjax.mcmc.nuts</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/periodic_orbital/index.html">blackjax.mcmc.periodic_orbital</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/mcmc/proposal/index.html">blackjax.mcmc.proposal</a></li>
@@ -304,6 +305,7 @@
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/ns/base/index.html">blackjax.ns.base</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/ns/from_mcmc/index.html">blackjax.ns.from_mcmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/ns/integrator/index.html">blackjax.ns.integrator</a></li>
+<li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/ns/nnurs/index.html">blackjax.ns.nnurs</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/ns/nss/index.html">blackjax.ns.nss</a></li>
 <li class="toctree-l3"><a class="reference internal" href="autoapi/blackjax/ns/utils/index.html">blackjax.ns.utils</a></li>
 </ul>
@@ -485,6 +487,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mcmc-laplace-preconditioned-family">MCMC — Laplace-preconditioned family</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stochastic-gradient-mcmc">Stochastic Gradient MCMC</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sequential-monte-carlo">Sequential Monte Carlo</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#nested-sampling">Nested Sampling</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#variational-inference">Variational Inference</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adaptation-warmup">Adaptation / Warmup</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#diagnostics-utilities">Diagnostics &amp; Utilities</a><ul class="nav section-nav flex-column">
@@ -677,7 +680,12 @@ marked <em>Sampling Book</em> are covered in depth at
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/elliptical_slice/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">orbital_hmc</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nurs</span></code></p></td>
+<td><p>No-Underrun Sampler (gradient-free)</p></td>
+<td><p>—</p></td>
+<td><p><a class="reference internal" href="autoapi/blackjax/mcmc/nurs/index.html"><span class="doc std std-doc">API</span></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">orbital_hmc</span></code></p></td>
 <td><p>Periodic orbital / periodic HMC</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/mcmc/periodic_orbital/index.html"><span class="doc std std-doc">API</span></a></p></td>
@@ -841,6 +849,36 @@ marked <em>Sampling Book</em> are covered in depth at
 <td><p>SMC pretuning step</p></td>
 <td><p>—</p></td>
 <td><p><a class="reference internal" href="autoapi/blackjax/smc/pretuning/index.html"><span class="doc std std-doc">API</span></a></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="nested-sampling">
+<h2>Nested Sampling<a class="headerlink" href="#nested-sampling" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p><code class="docutils literal notranslate"><span class="pre">blackjax.X</span></code></p></th>
+<th class="head"><p>Description</p></th>
+<th class="head"><p>Guide</p></th>
+<th class="head"><p>API</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nss</span></code></p></td>
+<td><p>Nested slice sampling</p></td>
+<td><p>—</p></td>
+<td><p><a class="reference internal" href="autoapi/blackjax/ns/nss/index.html"><span class="doc std std-doc">API</span></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">nsswig</span></code></p></td>
+<td><p>Nested slice-within-Gibbs sampling</p></td>
+<td><p>—</p></td>
+<td><p><a class="reference internal" href="autoapi/blackjax/ns/nss/index.html"><span class="doc std std-doc">API</span></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">nnurs</span></code></p></td>
+<td><p>Nested sampling with the No-Underrun Sampler</p></td>
+<td><p>—</p></td>
+<td><p><a class="reference internal" href="autoapi/blackjax/ns/nnurs/index.html"><span class="doc std std-doc">API</span></a></p></td>
 </tr>
 </tbody>
 </table>
@@ -1032,6 +1070,7 @@ marked <em>Sampling Book</em> are covered in depth at
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mcmc-laplace-preconditioned-family">MCMC — Laplace-preconditioned family</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stochastic-gradient-mcmc">Stochastic Gradient MCMC</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sequential-monte-carlo">Sequential Monte Carlo</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#nested-sampling">Nested Sampling</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#variational-inference">Variational Inference</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adaptation-warmup">Adaptation / Warmup</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#diagnostics-utilities">Diagnostics &amp; Utilities</a><ul class="nav section-nav flex-column">

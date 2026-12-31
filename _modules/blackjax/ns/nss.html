@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+ga7ff5f2f9" />
+  <meta name="docsearch:version" content="0.1.dev1+g8fdea0939" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -283,6 +283,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/marginal_latent_gaussian/index.html">blackjax.mcmc.marginal_latent_gaussian</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/mclmc/index.html">blackjax.mcmc.mclmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/metrics/index.html">blackjax.mcmc.metrics</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/nurs/index.html">blackjax.mcmc.nurs</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/nuts/index.html">blackjax.mcmc.nuts</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/periodic_orbital/index.html">blackjax.mcmc.periodic_orbital</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/mcmc/proposal/index.html">blackjax.mcmc.proposal</a></li>
@@ -298,6 +299,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/ns/base/index.html">blackjax.ns.base</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/ns/from_mcmc/index.html">blackjax.ns.from_mcmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/ns/integrator/index.html">blackjax.ns.integrator</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/ns/nnurs/index.html">blackjax.ns.nnurs</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/ns/nss/index.html">blackjax.ns.nss</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../autoapi/blackjax/ns/utils/index.html">blackjax.ns.utils</a></li>
 </ul>
@@ -515,6 +517,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">blackjax.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">Array</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">,</span> <span class="n">PRNGKey</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="s2">"adaptive_covariance_factor"</span><span class="p">,</span>
     <span class="s2">"as_top_level_api"</span><span class="p">,</span>
     <span class="s2">"build_kernel"</span><span class="p">,</span>
     <span class="s2">"build_swig_kernel"</span><span class="p">,</span>
@@ -528,6 +531,14 @@
     <span class="s2">"slice_constrained_step"</span><span class="p">,</span>
     <span class="s2">"swig_as_top_level_api"</span><span class="p">,</span>
 <span class="p">]</span>
+
+<span class="c1"># Theorem 3 of Yallup, Kroupa &amp; Handley (2026, arXiv:2601.23252): in a</span>
+<span class="c1"># high-dimensional ellipsoid the expected slice cost is minimised at</span>
+<span class="c1"># w_* = kappa_inf * E[l] with kappa_inf ≈ 1.3035. Since E[N_out] = E[l] / w</span>
+<span class="c1"># holds identically for any geometry (Theorem 1), the optimal expected number</span>
+<span class="c1"># of stepping-out expansions is the universal constant 1 / kappa_inf ≈ 0.767.</span>
+<span class="n">_OPTIMAL_SLICE_WIDTH_RATIO</span> <span class="o">=</span> <span class="mf">1.3035</span>
+<span class="n">_TARGET_STEPPING_OUT_EXPANSIONS</span> <span class="o">=</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="n">_OPTIMAL_SLICE_WIDTH_RATIO</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">sample_direction_from_covariance_factor</span><span class="p">(</span>
@@ -602,18 +613,19 @@
     <span class="n">cov</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">covariance_factor</span><span class="p">:</span> <span class="n">Array</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">Array</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Proposal generator for nested slice sampling.</span>
+<span class="w">    </span><span class="sd">"""Proposal generator for nested slice and NURS sampling.</span>
 
 <span class="sd">    The nested-sampling analogue of</span>
 <span class="sd">    :func:`~blackjax.mcmc.slice.direction_proposal`: it steps along a</span>
-<span class="sd">    covariance-shaped direction and gates the hard likelihood constraint into</span>
-<span class="sd">    ``is_valid``. The returned ``slice_fn`` builds the candidate particle</span>
-<span class="sd">    (recording its log-likelihood, computed once) and reports it admissible only</span>
-<span class="sd">    when ``loglikelihood &gt; loglikelihood_0``. Override it to write a custom</span>
-<span class="sd">    nested stepper.</span>
+<span class="sd">    covariance-shaped direction (optionally scaled by ``scale``) and gates the</span>
+<span class="sd">    hard likelihood constraint into ``is_valid``. The returned ``slice_fn``</span>
+<span class="sd">    builds the candidate particle (recording its log-likelihood, computed once)</span>
+<span class="sd">    and reports it admissible only when ``loglikelihood &gt; loglikelihood_0``.</span>
+<span class="sd">    Override it to write a custom nested stepper.</span>
 
-<span class="sd">    The default NSS kernel supplies ``covariance_factor`` so the Cholesky</span>
+<span class="sd">    The default NSS / NNURS kernels supply ``covariance_factor`` so the Cholesky</span>
 <span class="sd">    factorization is shared by all inner steps. ``cov`` remains supported for</span>
 <span class="sd">    covariance-based custom parameter callbacks and direct callers.</span>
 
@@ -628,10 +640,13 @@
 <span class="sd">        not supplied.</span>
 <span class="sd">    covariance_factor</span>
 <span class="sd">        Precomputed lower-triangular Cholesky factor of the live covariance.</span>
+<span class="sd">    scale</span>
+<span class="sd">        Multiplicative scalar applied to ``covariance_factor`` to tune the</span>
+<span class="sd">        initial slice bracket width or NURS lattice spacing (default ``1.0``).</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
-<span class="sd">    A proposal generator consumed by the univariate slice kernel.</span>
+<span class="sd">    A proposal generator consumed by the univariate slice / NURS kernel.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">covariance_factor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">cov</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -640,10 +655,14 @@
     <span class="k">elif</span> <span class="n">cov</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Specify only one of cov and covariance_factor"</span><span class="p">)</span>
 
+    <span class="n">scaled_factor</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">scale</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">covariance_factor</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">*</span> <span class="n">covariance_factor</span>
+    <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">proposal_generator</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">logdensity_fn</span><span class="p">):</span>
         <span class="k">del</span> <span class="n">logdensity_fn</span>  <span class="c1"># NS gates on the recorded loglikelihood, not logdensity</span>
         <span class="n">direction</span> <span class="o">=</span> <span class="n">sample_direction_from_covariance_factor</span><span class="p">(</span>
-            <span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">covariance_factor</span>
+            <span class="n">rng_key</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">scaled_factor</span>
         <span class="p">)</span>
 
         <span class="k">def</span><span class="w"> </span><span class="nf">slice_fn</span><span class="p">(</span><span class="n">t</span><span class="p">):</span>
@@ -693,9 +712,9 @@
 <div class="viewcode-block" id="live_covariance">
 <a class="viewcode-back" href="../../../autoapi/blackjax/ns/nss/index.html#blackjax.ns.nss.live_covariance">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">live_covariance</span><span class="p">(</span>
-    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span><span class="p">,</span>
+    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">state</span><span class="p">:</span> <span class="n">NSState</span><span class="p">,</span>
-    <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span><span class="p">,</span>
+    <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">params</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Compute the live-point covariance for covariance-based custom proposals.</span>
@@ -725,9 +744,9 @@
 <div class="viewcode-block" id="live_covariance_factor">
 <a class="viewcode-back" href="../../../autoapi/blackjax/ns/nss/index.html#blackjax.ns.nss.live_covariance_factor">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">live_covariance_factor</span><span class="p">(</span>
-    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span><span class="p">,</span>
+    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">state</span><span class="p">:</span> <span class="n">NSState</span><span class="p">,</span>
-    <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span><span class="p">,</span>
+    <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">params</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Factor the live-point covariance once per nested-sampling step.</span>
@@ -753,12 +772,138 @@
 
 
 
+<div class="viewcode-block" id="adaptive_covariance_factor">
+<a class="viewcode-back" href="../../../autoapi/blackjax/ns/nss/index.html#blackjax.ns.nss.adaptive_covariance_factor">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">adaptive_covariance_factor</span><span class="p">(</span>
+    <span class="n">target</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">_TARGET_STEPPING_OUT_EXPANSIONS</span><span class="p">,</span>
+    <span class="n">statistic</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"num_expansions"</span><span class="p">,</span>
+    <span class="n">gain</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">,</span>
+    <span class="n">initial_scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">2.0</span><span class="p">,</span>
+    <span class="n">log_scale_bounds</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mf">10.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">),</span>
+    <span class="n">max_log_step</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Build an ``inner_kernel_params`` callback with online scale adaptation.</span>
+
+<span class="sd">    Pairs :func:`live_covariance_factor` with a scalar multiplier ``scale``</span>
+<span class="sd">    adapted by constant-gain stochastic approximation, using Theorems 1--3 of</span>
+<span class="sd">    Yallup, Kroupa &amp; Handley (2026, arXiv:2601.23252). Because</span>
+<span class="sd">    ``E[N_out] = E[l] / w`` holds identically for any contour geometry and the</span>
+<span class="sd">    optimal width satisfies ``w_* = kappa_inf * E[l]`` (``kappa_inf ≈ 1.3035``),</span>
+<span class="sd">    updating</span>
+
+<span class="sd">    .. code::</span>
+
+<span class="sd">        delta = clip(gain * (mean(N_out) - target),</span>
+<span class="sd">                     -max_log_step, max_log_step)</span>
+<span class="sd">        log s_{k+1} = clip(log s_k + delta, log_min, log_max)</span>
+
+<span class="sd">    with ``target = 1 / kappa_inf ≈ 0.767`` tracks the optimal slice</span>
+<span class="sd">    width online even on curved, thin-shell, or multimodal contours. Pass it to</span>
+<span class="sd">    :func:`as_top_level_api` as ``inner_kernel_params``; the default there is a</span>
+<span class="sd">    fixed width.</span>
+
+<span class="sd">    The same update drives Nested NURS with ``statistic="is_accepted"``: a move</span>
+<span class="sd">    rate above ``target`` means the lattice is too fine, so ``scale`` grows.</span>
+
+<span class="sd">    Adaptation reads ``info.update_info.&lt;statistic&gt;``; if a custom</span>
+<span class="sd">    ``update_strategy`` returns an ``update_info`` without a non-``None``</span>
+<span class="sd">    ``statistic`` attribute, ``scale`` is left unchanged.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    target</span>
+<span class="sd">        Target mean of ``statistic`` (default ``1 / 1.3035 ≈ 0.767``</span>
+<span class="sd">        stepping-out expansions per slice). Pass ``None`` to keep ``scale``</span>
+<span class="sd">        fixed at ``initial_scale``.</span>
+<span class="sd">    statistic</span>
+<span class="sd">        Name of the ``info.update_info`` field to track (default</span>
+<span class="sd">        ``"num_expansions"``; Nested NURS uses ``"is_accepted"``).</span>
+<span class="sd">    gain</span>
+<span class="sd">        Constant step gain applied to ``mean(statistic) - target``</span>
+<span class="sd">        (default ``0.5``).</span>
+<span class="sd">    initial_scale</span>
+<span class="sd">        Initial ``scale`` seeded at ``init`` (default ``2.0``, near where the</span>
+<span class="sd">        adaptation settles on ellipsoidal contours). Clipped to</span>
+<span class="sd">        ``[exp(log_min), exp(log_max)]``.</span>
+<span class="sd">    log_scale_bounds</span>
+<span class="sd">        ``(min, max)`` clip bounds for ``log(scale)`` (default ``(-10.0, 3.0)``).</span>
+<span class="sd">    max_log_step</span>
+<span class="sd">        Symmetric per-step clamp on the log-scale increment (default ``1.0``),</span>
+<span class="sd">        preventing a single high-expansion tangent slice from slamming</span>
+<span class="sd">        ``scale`` into the upper bound.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    An adaptive-kernel callback ``(rng_key, state, info, params) -&gt; params``</span>
+<span class="sd">    returning ``{"covariance_factor": L, "scale": scale}``.</span>
+<span class="sd">    """</span>
+    <span class="n">log_min</span><span class="p">,</span> <span class="n">log_max</span> <span class="o">=</span> <span class="n">log_scale_bounds</span>
+    <span class="k">if</span> <span class="n">initial_scale</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"initial_scale must be &gt; 0, got </span><span class="si">{</span><span class="n">initial_scale</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">gain</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"gain must be &gt;= 0, got </span><span class="si">{</span><span class="n">gain</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">max_log_step</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"max_log_step must be &gt;= 0, got </span><span class="si">{</span><span class="n">max_log_step</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">log_min</span> <span class="o">&gt;</span> <span class="n">log_max</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"log_scale_bounds must satisfy min &lt;= max, got </span><span class="si">{</span><span class="n">log_scale_bounds</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">target</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">target</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"target must be &gt;= 0, got </span><span class="si">{</span><span class="n">target</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">update_params</span><span class="p">(</span>
+        <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">state</span><span class="p">:</span> <span class="n">NSState</span><span class="p">,</span>
+        <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">params</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]:</span>
+        <span class="n">factor</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span>
+            <span class="n">live_covariance_factor</span><span class="p">(</span><span class="n">rng_key</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">info</span><span class="p">,</span> <span class="n">params</span><span class="p">)[</span><span class="s2">"covariance_factor"</span><span class="p">]</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">info</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">params</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="s2">"scale"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">params</span><span class="p">:</span>
+            <span class="n">log_init</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span>
+                <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">initial_scale</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">factor</span><span class="o">.</span><span class="n">dtype</span><span class="p">)),</span>
+                <span class="nb">min</span><span class="o">=</span><span class="n">log_min</span><span class="p">,</span>
+                <span class="nb">max</span><span class="o">=</span><span class="n">log_max</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">scale</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">log_init</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">factor</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">prev_scale</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">params</span><span class="p">[</span><span class="s2">"scale"</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">factor</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+            <span class="n">update_info</span> <span class="o">=</span> <span class="n">info</span><span class="o">.</span><span class="n">update_info</span>
+            <span class="n">fields</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">update_info</span><span class="p">,</span> <span class="s2">"_fields"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">target</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">fields</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">statistic</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">fields</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"update_info has no field </span><span class="si">{</span><span class="n">statistic</span><span class="si">!r}</span><span class="s2"> to adapt on; "</span>
+                    <span class="sa">f</span><span class="s2">"available fields: </span><span class="si">{</span><span class="n">fields</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="n">observed</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">update_info</span><span class="p">,</span> <span class="n">statistic</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">target</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">observed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">mean_observed</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">observed</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">factor</span><span class="o">.</span><span class="n">dtype</span><span class="p">))</span>
+                <span class="n">delta</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span>
+                    <span class="n">gain</span> <span class="o">*</span> <span class="p">(</span><span class="n">mean_observed</span> <span class="o">-</span> <span class="n">target</span><span class="p">),</span>
+                    <span class="nb">min</span><span class="o">=-</span><span class="n">max_log_step</span><span class="p">,</span>
+                    <span class="nb">max</span><span class="o">=</span><span class="n">max_log_step</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="n">prev_log</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">prev_scale</span><span class="p">)</span>
+                <span class="n">log_scale</span> <span class="o">=</span> <span class="n">prev_log</span> <span class="o">+</span> <span class="n">delta</span>
+                <span class="n">log_scale</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">log_scale</span><span class="p">),</span> <span class="n">log_scale</span><span class="p">,</span> <span class="n">prev_log</span><span class="p">)</span>
+                <span class="n">scale</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">log_scale</span><span class="p">,</span> <span class="nb">min</span><span class="o">=</span><span class="n">log_min</span><span class="p">,</span> <span class="nb">max</span><span class="o">=</span><span class="n">log_max</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span>
+                    <span class="n">factor</span><span class="o">.</span><span class="n">dtype</span>
+                <span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">scale</span> <span class="o">=</span> <span class="n">prev_scale</span>
+        <span class="k">return</span> <span class="p">{</span><span class="s2">"covariance_factor"</span><span class="p">:</span> <span class="n">factor</span><span class="p">,</span> <span class="s2">"scale"</span><span class="p">:</span> <span class="n">scale</span><span class="p">}</span>
+
+    <span class="k">return</span> <span class="n">update_params</span></div>
+
+
+
 <div class="viewcode-block" id="live_widths">
 <a class="viewcode-back" href="../../../autoapi/blackjax/ns/nss/index.html#blackjax.ns.nss.live_widths">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">live_widths</span><span class="p">(</span>
-    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span><span class="p">,</span>
+    <span class="n">rng_key</span><span class="p">:</span> <span class="n">PRNGKey</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">state</span><span class="p">:</span> <span class="n">NSState</span><span class="p">,</span>
-    <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span><span class="p">,</span>
+    <span class="n">info</span><span class="p">:</span> <span class="n">NSInfo</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">params</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ArrayTree</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Per-axis live-point spread (std): the per-coordinate slice widths for SwiG.</span>
@@ -959,9 +1104,11 @@
 <span class="sd">    init_state_fn</span>
 <span class="sd">        Builds a particle state from a position and birth log-likelihood.</span>
 <span class="sd">    num_inner_steps</span>
-<span class="sd">        Number of coordinate sweeps per new particle. Prefer</span>
-<span class="sd">        ``num_inner_steps &gt;= max(5, 2 * dim)`` for reliable mixing (bare ``dim`` is</span>
-<span class="sd">        the minimum; see :func:`swig_as_top_level_api`).</span>
+<span class="sd">        Number of full coordinate sweeps per new particle (each sweep performs</span>
+<span class="sd">        ``dim`` univariate slices). On roughly axis-aligned targets a small</span>
+<span class="sd">        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly</span>
+<span class="sd">        correlated targets need many more sweeps (or :func:`build_kernel`</span>
+<span class="sd">        instead). See :func:`swig_as_top_level_api`.</span>
 <span class="sd">    num_delete</span>
 <span class="sd">        Number of particles deleted and replaced per step (default 1).</span>
 <span class="sd">    max_steps</span>
@@ -1142,11 +1289,11 @@
 <span class="sd">    loglikelihood_fn</span>
 <span class="sd">        Log-likelihood of a single particle.</span>
 <span class="sd">    num_inner_steps</span>
-<span class="sd">        Number of coordinate sweeps per new particle. Use</span>
-<span class="sd">        ``num_inner_steps &gt;= max(5, 2 * dim)`` for reliable mixing within the</span>
-<span class="sd">        likelihood contour; bare ``dim`` is the minimum and can bias the evidence</span>
-<span class="sd">        *upward* for ``dim &gt; 10`` (the inner chain must decorrelate the new particle</span>
-<span class="sd">        from the deleted one, not merely satisfy the constraint).</span>
+<span class="sd">        Number of full coordinate sweeps per new particle (each sweep performs</span>
+<span class="sd">        ``dim`` univariate slices). On roughly axis-aligned targets a small</span>
+<span class="sd">        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly</span>
+<span class="sd">        correlated targets need many more sweeps (or :func:`as_top_level_api`</span>
+<span class="sd">        instead), and insufficient mixing can bias the evidence *upward*.</span>
 <span class="sd">    num_delete</span>
 <span class="sd">        Number of particles deleted and replaced per step (default 1).</span>
 <span class="sd">    max_steps</span>

@@ -56,7 +56,7 @@
     <link rel="prev" title="Reproducing the front page image of the repository" href="../../examples/howto_reproduce_the_blackjax_image.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+ga7ff5f2f9" />
+  <meta name="docsearch:version" content="0.1.dev1+g8fdea0939" />
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -288,6 +288,7 @@
 <li class="toctree-l3"><a class="reference internal" href="mcmc/marginal_latent_gaussian/index.html">blackjax.mcmc.marginal_latent_gaussian</a></li>
 <li class="toctree-l3"><a class="reference internal" href="mcmc/mclmc/index.html">blackjax.mcmc.mclmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="mcmc/metrics/index.html">blackjax.mcmc.metrics</a></li>
+<li class="toctree-l3"><a class="reference internal" href="mcmc/nurs/index.html">blackjax.mcmc.nurs</a></li>
 <li class="toctree-l3"><a class="reference internal" href="mcmc/nuts/index.html">blackjax.mcmc.nuts</a></li>
 <li class="toctree-l3"><a class="reference internal" href="mcmc/periodic_orbital/index.html">blackjax.mcmc.periodic_orbital</a></li>
 <li class="toctree-l3"><a class="reference internal" href="mcmc/proposal/index.html">blackjax.mcmc.proposal</a></li>
@@ -303,6 +304,7 @@
 <li class="toctree-l3"><a class="reference internal" href="ns/base/index.html">blackjax.ns.base</a></li>
 <li class="toctree-l3"><a class="reference internal" href="ns/from_mcmc/index.html">blackjax.ns.from_mcmc</a></li>
 <li class="toctree-l3"><a class="reference internal" href="ns/integrator/index.html">blackjax.ns.integrator</a></li>
+<li class="toctree-l3"><a class="reference internal" href="ns/nnurs/index.html">blackjax.ns.nnurs</a></li>
 <li class="toctree-l3"><a class="reference internal" href="ns/nss/index.html">blackjax.ns.nss</a></li>
 <li class="toctree-l3"><a class="reference internal" href="ns/utils/index.html">blackjax.ns.utils</a></li>
 </ul>
@@ -497,6 +499,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adjusted_mclmc"><code class="docutils literal notranslate"><span class="pre">adjusted_mclmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.elliptical_slice"><code class="docutils literal notranslate"><span class="pre">elliptical_slice</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.slice_sampling"><code class="docutils literal notranslate"><span class="pre">slice_sampling</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nurs"><code class="docutils literal notranslate"><span class="pre">nurs</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.coordinate_slice"><code class="docutils literal notranslate"><span class="pre">coordinate_slice</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ghmc"><code class="docutils literal notranslate"><span class="pre">ghmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.barker"><code class="docutils literal notranslate"><span class="pre">barker</span></code></a></li>
@@ -516,6 +519,9 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.partial_posteriors_smc"><code class="docutils literal notranslate"><span class="pre">partial_posteriors_smc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.persistent_sampling_smc"><code class="docutils literal notranslate"><span class="pre">persistent_sampling_smc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.pretuning"><code class="docutils literal notranslate"><span class="pre">pretuning</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nss"><code class="docutils literal notranslate"><span class="pre">nss</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nsswig"><code class="docutils literal notranslate"><span class="pre">nsswig</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nnurs"><code class="docutils literal notranslate"><span class="pre">nnurs</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sgld"><code class="docutils literal notranslate"><span class="pre">sgld</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sghmc"><code class="docutils literal notranslate"><span class="pre">sghmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sgnht"><code class="docutils literal notranslate"><span class="pre">sgnht</span></code></a></li>
@@ -619,61 +625,73 @@
 <tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.slice_sampling" title="blackjax.slice_sampling"><code class="xref py py-obj docutils literal notranslate"><span class="pre">slice_sampling</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.coordinate_slice" title="blackjax.coordinate_slice"><code class="xref py py-obj docutils literal notranslate"><span class="pre">coordinate_slice</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.nurs" title="blackjax.nurs"><code class="xref py py-obj docutils literal notranslate"><span class="pre">nurs</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.ghmc" title="blackjax.ghmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ghmc</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.coordinate_slice" title="blackjax.coordinate_slice"><code class="xref py py-obj docutils literal notranslate"><span class="pre">coordinate_slice</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.barker" title="blackjax.barker"><code class="xref py py-obj docutils literal notranslate"><span class="pre">barker</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.ghmc" title="blackjax.ghmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">ghmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.barker_proposal" title="blackjax.barker_proposal"><code class="xref py py-obj docutils literal notranslate"><span class="pre">barker_proposal</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.barker" title="blackjax.barker"><code class="xref py py-obj docutils literal notranslate"><span class="pre">barker</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.gist_step_size" title="blackjax.gist_step_size"><code class="xref py py-obj docutils literal notranslate"><span class="pre">gist_step_size</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.barker_proposal" title="blackjax.barker_proposal"><code class="xref py py-obj docutils literal notranslate"><span class="pre">barker_proposal</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.gist_trajectory_length" title="blackjax.gist_trajectory_length"><code class="xref py py-obj docutils literal notranslate"><span class="pre">gist_trajectory_length</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.gist_step_size" title="blackjax.gist_step_size"><code class="xref py py-obj docutils literal notranslate"><span class="pre">gist_step_size</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.mhmc" title="blackjax.mhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">mhmc</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.gist_trajectory_length" title="blackjax.gist_trajectory_length"><code class="xref py py-obj docutils literal notranslate"><span class="pre">gist_trajectory_length</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.multinomial_hmc" title="blackjax.multinomial_hmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">multinomial_hmc</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.mhmc" title="blackjax.mhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">mhmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.dmhmc" title="blackjax.dmhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">dmhmc</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.multinomial_hmc" title="blackjax.multinomial_hmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">multinomial_hmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.laplace_mhmc" title="blackjax.laplace_mhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">laplace_mhmc</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.dmhmc" title="blackjax.dmhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">dmhmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.laplace_dhmc" title="blackjax.laplace_dhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">laplace_dhmc</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.laplace_mhmc" title="blackjax.laplace_mhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">laplace_mhmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.laplace_dmhmc" title="blackjax.laplace_dmhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">laplace_dmhmc</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.laplace_dhmc" title="blackjax.laplace_dhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">laplace_dhmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.adaptive_persistent_sampling_smc" title="blackjax.adaptive_persistent_sampling_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">adaptive_persistent_sampling_smc</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.laplace_dmhmc" title="blackjax.laplace_dmhmc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">laplace_dmhmc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.adaptive_tempered_smc" title="blackjax.adaptive_tempered_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">adaptive_tempered_smc</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.adaptive_persistent_sampling_smc" title="blackjax.adaptive_persistent_sampling_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">adaptive_persistent_sampling_smc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.tempered_smc" title="blackjax.tempered_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">tempered_smc</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.adaptive_tempered_smc" title="blackjax.adaptive_tempered_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">adaptive_tempered_smc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.inner_kernel_tuning" title="blackjax.inner_kernel_tuning"><code class="xref py py-obj docutils literal notranslate"><span class="pre">inner_kernel_tuning</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.tempered_smc" title="blackjax.tempered_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">tempered_smc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.partial_posteriors_smc" title="blackjax.partial_posteriors_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">partial_posteriors_smc</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.inner_kernel_tuning" title="blackjax.inner_kernel_tuning"><code class="xref py py-obj docutils literal notranslate"><span class="pre">inner_kernel_tuning</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.persistent_sampling_smc" title="blackjax.persistent_sampling_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">persistent_sampling_smc</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.partial_posteriors_smc" title="blackjax.partial_posteriors_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">partial_posteriors_smc</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.pretuning" title="blackjax.pretuning"><code class="xref py py-obj docutils literal notranslate"><span class="pre">pretuning</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.persistent_sampling_smc" title="blackjax.persistent_sampling_smc"><code class="xref py py-obj docutils literal notranslate"><span class="pre">persistent_sampling_smc</span></code></a></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.pretuning" title="blackjax.pretuning"><code class="xref py py-obj docutils literal notranslate"><span class="pre">pretuning</span></code></a></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.nss" title="blackjax.nss"><code class="xref py py-obj docutils literal notranslate"><span class="pre">nss</span></code></a></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.nsswig" title="blackjax.nsswig"><code class="xref py py-obj docutils literal notranslate"><span class="pre">nsswig</span></code></a></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.nnurs" title="blackjax.nnurs"><code class="xref py py-obj docutils literal notranslate"><span class="pre">nnurs</span></code></a></p></td>
 <td><p></p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.sgld" title="blackjax.sgld"><code class="xref py py-obj docutils literal notranslate"><span class="pre">sgld</span></code></a></p></td>
@@ -811,6 +829,11 @@
 <dd></dd></dl>
 
 <dl class="py data">
+<dt class="sig sig-object py" id="blackjax.nurs">
+<span class="sig-name descname"><span class="pre">nurs</span></span><a class="reference internal" href="../../_modules/blackjax.html#nurs"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.nurs" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py data">
 <dt class="sig sig-object py" id="blackjax.coordinate_slice">
 <span class="sig-name descname"><span class="pre">coordinate_slice</span></span><a class="reference internal" href="../../_modules/blackjax.html#coordinate_slice"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.coordinate_slice" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
@@ -903,6 +926,21 @@
 <dl class="py data">
 <dt class="sig sig-object py" id="blackjax.pretuning">
 <span class="sig-name descname"><span class="pre">pretuning</span></span><a class="reference internal" href="../../_modules/blackjax.html#pretuning"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.pretuning" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="blackjax.nss">
+<span class="sig-name descname"><span class="pre">nss</span></span><a class="reference internal" href="../../_modules/blackjax.html#nss"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.nss" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="blackjax.nsswig">
+<span class="sig-name descname"><span class="pre">nsswig</span></span><a class="reference internal" href="../../_modules/blackjax.html#nsswig"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.nsswig" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py data">
+<dt class="sig sig-object py" id="blackjax.nnurs">
+<span class="sig-name descname"><span class="pre">nnurs</span></span><a class="reference internal" href="../../_modules/blackjax.html#nnurs"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.nnurs" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
 
 <dl class="py data">
@@ -1032,6 +1070,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.adjusted_mclmc"><code class="docutils literal notranslate"><span class="pre">adjusted_mclmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.elliptical_slice"><code class="docutils literal notranslate"><span class="pre">elliptical_slice</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.slice_sampling"><code class="docutils literal notranslate"><span class="pre">slice_sampling</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nurs"><code class="docutils literal notranslate"><span class="pre">nurs</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.coordinate_slice"><code class="docutils literal notranslate"><span class="pre">coordinate_slice</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.ghmc"><code class="docutils literal notranslate"><span class="pre">ghmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.barker"><code class="docutils literal notranslate"><span class="pre">barker</span></code></a></li>
@@ -1051,6 +1090,9 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.partial_posteriors_smc"><code class="docutils literal notranslate"><span class="pre">partial_posteriors_smc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.persistent_sampling_smc"><code class="docutils literal notranslate"><span class="pre">persistent_sampling_smc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.pretuning"><code class="docutils literal notranslate"><span class="pre">pretuning</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nss"><code class="docutils literal notranslate"><span class="pre">nss</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nsswig"><code class="docutils literal notranslate"><span class="pre">nsswig</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.nnurs"><code class="docutils literal notranslate"><span class="pre">nnurs</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sgld"><code class="docutils literal notranslate"><span class="pre">sgld</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sghmc"><code class="docutils literal notranslate"><span class="pre">sghmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sgnht"><code class="docutils literal notranslate"><span class="pre">sgnht</span></code></a></li>
