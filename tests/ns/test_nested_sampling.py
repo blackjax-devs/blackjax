@@ -638,17 +638,17 @@ class NestedSliceSamplingTest(chex.TestCase):
         self.assertAlmostEqual(float(p_fix2["scale"]), 0.75, places=5)
 
     def test_width_adaptation_default_and_scaled_proposal(self):
-        """The adaptive default seeds 'scale'; live_covariance_factor omits it;
-        both scan cleanly without pytree/dtype mismatch."""
+        """The default uses live_covariance_factor (no 'scale'); opting into
+        adaptive_covariance_factor() seeds 'scale'; both scan cleanly."""
         positions = jax.random.normal(self.key, (20, 2))
-        algo_adapt = nss.as_top_level_api(
+        algo_fixed = nss.as_top_level_api(
             gaussian_logprior, gaussian_loglikelihood, num_inner_steps=4
         )
-        algo_fixed = nss.as_top_level_api(
+        algo_adapt = nss.as_top_level_api(
             gaussian_logprior,
             gaussian_loglikelihood,
             num_inner_steps=4,
-            inner_kernel_params=nss.live_covariance_factor,
+            inner_kernel_params=nss.adaptive_covariance_factor(),
         )
         state_adapt = algo_adapt.init(positions)
         state_fixed = algo_fixed.init(positions)
@@ -1153,7 +1153,11 @@ class NestedSamplingStatisticalTest(chex.TestCase):
         positions = jax.random.normal(init_key, (n_live, ndim))
 
         algo = nss.as_top_level_api(
-            logprior, loglikelihood, num_inner_steps=6, num_delete=5
+            logprior,
+            loglikelihood,
+            num_inner_steps=6,
+            num_delete=5,
+            inner_kernel_params=nss.adaptive_covariance_factor(),
         )
         state = algo.init(positions)
         step = jax.jit(algo.step)

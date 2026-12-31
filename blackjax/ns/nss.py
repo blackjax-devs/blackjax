@@ -606,9 +606,11 @@ def build_swig_kernel(
     init_state_fn
         Builds a particle state from a position and birth log-likelihood.
     num_inner_steps
-        Number of coordinate sweeps per new particle. Prefer
-        ``num_inner_steps >= max(5, 2 * dim)`` for reliable mixing (bare ``dim`` is
-        the minimum; see :func:`swig_as_top_level_api`).
+        Number of full coordinate sweeps per new particle (each sweep performs
+        ``dim`` univariate slices). On roughly axis-aligned targets a small
+        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly
+        correlated targets need many more sweeps (or :func:`build_kernel`
+        instead). See :func:`swig_as_top_level_api`.
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
@@ -699,9 +701,10 @@ def as_top_level_api(
     inner_kernel_params
         Computes the inner-kernel parameters from the live points,
         ``(rng_key, state, info, params) -> params``. When ``None``, uses
-        ``adaptive_covariance_factor()`` with the default proposal and
-        :func:`live_covariance` otherwise; pass :func:`live_covariance_factor`
-        for a fixed width. Used both to seed ``init`` and to update each step.
+        :func:`live_covariance_factor` with the default proposal and
+        :func:`live_covariance` otherwise; pass
+        ``adaptive_covariance_factor()`` for online slice-width adaptation.
+        Used both to seed ``init`` and to update each step.
     update_strategy
         Inner-kernel factory
         (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
@@ -726,9 +729,7 @@ def as_top_level_api(
     weighted correctly in the resampled posterior, but may be absent from the final
     live set.
     """
-    inner_kernel_params = _resolve_inner_kernel_params(
-        proposal, inner_kernel_params, adaptive_covariance_factor()
-    )
+    inner_kernel_params = _resolve_inner_kernel_params(proposal, inner_kernel_params)
     init_state_fn = partial(
         init_state_strategy,
         logprior_fn=logprior_fn,
@@ -786,11 +787,11 @@ def swig_as_top_level_api(
     loglikelihood_fn
         Log-likelihood of a single particle.
     num_inner_steps
-        Number of coordinate sweeps per new particle. Use
-        ``num_inner_steps >= max(5, 2 * dim)`` for reliable mixing within the
-        likelihood contour; bare ``dim`` is the minimum and can bias the evidence
-        *upward* for ``dim > 10`` (the inner chain must decorrelate the new particle
-        from the deleted one, not merely satisfy the constraint).
+        Number of full coordinate sweeps per new particle (each sweep performs
+        ``dim`` univariate slices). On roughly axis-aligned targets a small
+        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly
+        correlated targets need many more sweeps (or :func:`as_top_level_api`
+        instead), and insufficient mixing can bias the evidence *upward*.
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
