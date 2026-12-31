@@ -298,15 +298,20 @@ def ellipsis(position, momentum, theta, mean):
     """
     cos_theta = jnp.cos(theta)
     sin_theta = jnp.sin(theta)
+    # `theta` has the dtype of the log density, which may be wider.
     return (
         jax.tree.map(
-            lambda p, m, mu: (p - mu) * cos_theta + (m - mu) * sin_theta + mu,
+            lambda p, m, mu: ((p - mu) * cos_theta + (m - mu) * sin_theta + mu).astype(
+                m.dtype
+            ),
             position,
             momentum,
             mean,
         ),
         jax.tree.map(
-            lambda p, m, mu: (m - mu) * cos_theta - (p - mu) * sin_theta + mu,
+            lambda p, m, mu: ((m - mu) * cos_theta - (p - mu) * sin_theta + mu).astype(
+                m.dtype
+            ),
             position,
             momentum,
             mean,

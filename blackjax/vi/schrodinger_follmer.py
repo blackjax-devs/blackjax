@@ -117,8 +117,9 @@ def step(
 
     eps_sde = jax.random.normal(sde_key, ravelled_position.shape, dtype)
     eps_sde = unravel_fn(eps_sde)
+    # The drift has the dtype of the log density, which may be wider.
     next_position = jax.tree.map(
-        lambda a, b, c: a + step_size * b + step_size**0.5 * c,
+        lambda a, b, c: (a + step_size * b + step_size**0.5 * c).astype(c.dtype),
         state.position,
         drift,
         eps_sde,
