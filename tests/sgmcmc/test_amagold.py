@@ -124,6 +124,7 @@ class AMAGOLDTest(BlackJAXTest):
             step_size=0.18,
             num_integration_steps=4,
             friction=0.45,
+            momentum_variance=2.0,
             resample_momentum=refresh,
         )
 
