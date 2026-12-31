@@ -105,6 +105,7 @@ marked *Sampling Book* are covered in depth at
 | `additive_step_random_walk` / `normal_random_walk` | Additive-step random walk (Gaussian or custom) | — | [API](autoapi/blackjax/mcmc/random_walk/index) |
 | `mgrad_gaussian` | Marginal latent Gaussian sampler | — | [API](autoapi/blackjax/mcmc/marginal_latent_gaussian/index) |
 | `elliptical_slice` | Elliptical slice sampling | — | [API](autoapi/blackjax/mcmc/elliptical_slice/index) |
+| `nurs` | No-Underrun Sampler (gradient-free) | — | [API](autoapi/blackjax/mcmc/nurs/index) |
 | `orbital_hmc` | Periodic orbital / periodic HMC | — | [API](autoapi/blackjax/mcmc/periodic_orbital/index) |
 
 ## MCMC — MCLMC family
@@ -146,6 +147,14 @@ marked *Sampling Book* are covered in depth at
 | `adaptive_persistent_sampling_smc` | Adaptive persistent-particle SMC | — | [API](autoapi/blackjax/smc/adaptive_persistent_sampling/index) |
 | `inner_kernel_tuning` | SMC with per-step inner-kernel tuning | — | [API](autoapi/blackjax/smc/inner_kernel_tuning/index) |
 | `pretuning` | SMC pretuning step | — | [API](autoapi/blackjax/smc/pretuning/index) |
+
+## Nested Sampling
+
+| `blackjax.X` | Description | Guide | API |
+|---|---|---|---|
+| `nss` | Nested slice sampling | — | [API](autoapi/blackjax/ns/nss/index) |
+| `nsswig` | Nested slice-within-Gibbs sampling | — | [API](autoapi/blackjax/ns/nss/index) |
+| `nnurs` | Nested sampling with the No-Underrun Sampler | — | [API](autoapi/blackjax/ns/nnurs/index) |
 
 ## Variational Inference
 

@@ -16,9 +16,7 @@
 An example implementation of Nested Sampling with a slice sampler as the inner
 MCMC kernel (Yallup, Kroupa & Handley, 2026, arXiv:2601.23252). The default
 :func:`build_kernel` uses hit-and-run moves shaped by the live-point covariance;
-:func:`build_swig_kernel` offers an axis-aligned slice-within-Gibbs alternative;
-:func:`build_nurs_kernel` replaces slice sampling with the vectorized
-No-Underrun Sampler (Bou-Rabee et al., 2025, arXiv:2501.18548).
+:func:`build_swig_kernel` offers an axis-aligned slice-within-Gibbs alternative.
 """
 
 from collections.abc import Callable
@@ -31,7 +29,6 @@ import jax.numpy as jnp
 from blackjax import SamplingAlgorithm
 from blackjax.mcmc.slice import SliceInfo, random_order, stepping_out
 from blackjax.mcmc.slice import build_kernel as build_slice_kernel
-from blackjax.mcmc.slice import build_nurs_kernel as build_mcmc_nurs_kernel
 from blackjax.ns.adaptive import init
 from blackjax.ns.base import NSInfo, NSState, init_state_strategy
 from blackjax.ns.from_mcmc import build_kernel as build_from_mcmc_kernel
@@ -46,7 +43,6 @@ __all__ = [
     "adaptive_covariance_factor",
     "as_top_level_api",
     "build_kernel",
-    "build_nurs_kernel",
     "build_swig_kernel",
     "coordinate_constrained_step",
     "coordinate_proposal",
@@ -55,7 +51,6 @@ __all__ = [
     "live_covariance",
     "live_covariance_factor",
     "live_widths",
-    "nurs_as_top_level_api",
     "slice_constrained_step",
     "swig_as_top_level_api",
 ]
@@ -312,7 +307,9 @@ def adaptive_covariance_factor(
         log s_{k+1} = clip(log s_k + delta, log_min, log_max)
 
     with ``target = 1 / kappa_inf ≈ 0.767`` tracks the optimal slice
-    width online even on curved, thin-shell, or multimodal contours.
+    width online even on curved, thin-shell, or multimodal contours. Pass it to
+    :func:`as_top_level_api` as ``inner_kernel_params``; the default there is a
+    fixed width.
 
     The same update drives Nested NURS with ``statistic="is_accepted"``: a move
     rate above ``target`` means the lattice is too fine, so ``scale`` grows.
@@ -449,15 +446,13 @@ def slice_constrained_step(
 
 
 def _resolve_inner_kernel_params(
-    proposal: Callable,
-    inner_kernel_params: Callable | None,
-    default: Callable = live_covariance_factor,
+    proposal: Callable, inner_kernel_params: Callable | None
 ) -> Callable:
     """Choose optimized defaults without breaking covariance-based proposals."""
     if inner_kernel_params is not None:
         return inner_kernel_params
     if proposal is covariance_proposal:
-        return default
+        return live_covariance_factor
     return live_covariance
 
 
@@ -465,7 +460,7 @@ def build_kernel(
     init_state_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 200,
+    max_steps: int = 10,
     max_shrinkage: int = 100,
     proposal: Callable = covariance_proposal,
     inner_kernel_params: Callable | None = None,
@@ -484,21 +479,20 @@ def build_kernel(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per slice (default 200).
+        Cap on stepping-out expansions per slice (default 10).
     max_shrinkage
         Cap on shrinkage evaluations per slice (default 100).
     proposal
         Proposal factory ``(init_state_fn, loglikelihood_0, **params) ->
         proposal_generator`` (:func:`covariance_proposal` by default). The
-        default proposal consumes a precomputed ``covariance_factor`` and
-        optional ``scale``. Override to write a custom nested stepper; it
-        receives the output of ``inner_kernel_params`` as ``params``.
+        default proposal consumes a precomputed ``covariance_factor``. Override
+        to write a custom nested stepper.
     inner_kernel_params
         Computes the inner-kernel parameters from the live points each step,
         ``(rng_key, state, info, params) -> params``. When ``None``, uses
         :func:`live_covariance_factor` with the default proposal and
-        :func:`live_covariance` otherwise. Pass ``adaptive_covariance_factor()``
-        here and to ``init`` to adapt the slice width.
+        :func:`live_covariance` with a custom proposal, preserving the existing
+        covariance-based extension seam.
     update_strategy
         Inner-kernel factory
         (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
@@ -580,7 +574,7 @@ def build_swig_kernel(
     init_state_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 200,
+    max_steps: int = 10,
     max_shrinkage: int = 100,
     proposal: Callable = coordinate_proposal,
     coordinate_order: Callable = random_order,
@@ -610,7 +604,7 @@ def build_swig_kernel(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per univariate slice (default 200).
+        Cap on stepping-out expansions per univariate slice (default 10).
     max_shrinkage
         Cap on shrinkage evaluations per univariate slice (default 100).
     proposal
@@ -658,7 +652,7 @@ def as_top_level_api(
     loglikelihood_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 200,
+    max_steps: int = 10,
     max_shrinkage: int = 100,
     proposal: Callable = covariance_proposal,
     inner_kernel_params: Callable | None = None,
@@ -685,21 +679,20 @@ def as_top_level_api(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per slice (default 200).
+        Cap on stepping-out expansions per slice (default 10).
     max_shrinkage
         Cap on shrinkage evaluations per slice (default 100).
     proposal
         Proposal factory ``(init_state_fn, loglikelihood_0, **params) ->
         proposal_generator`` (:func:`covariance_proposal` by default). The
-        default proposal consumes a precomputed ``covariance_factor`` and
-        optional ``scale``. Override to write a custom nested stepper; it
-        receives the output of ``inner_kernel_params`` as ``params``.
+        default proposal consumes a precomputed ``covariance_factor``. Override
+        to write a custom nested stepper.
     inner_kernel_params
         Computes the inner-kernel parameters from the live points,
         ``(rng_key, state, info, params) -> params``. When ``None``, uses
-        ``adaptive_covariance_factor()`` with the default proposal and
-        :func:`live_covariance` otherwise; pass :func:`live_covariance_factor`
-        for a fixed width. Used both to seed ``init`` and to update each step.
+        :func:`live_covariance_factor` with the default proposal and
+        :func:`live_covariance` with a custom proposal. Used both to seed
+        ``init`` and to update each step.
     update_strategy
         Inner-kernel factory
         (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
@@ -724,9 +717,7 @@ def as_top_level_api(
     weighted correctly in the resampled posterior, but may be absent from the final
     live set.
     """
-    inner_kernel_params = _resolve_inner_kernel_params(
-        proposal, inner_kernel_params, adaptive_covariance_factor()
-    )
+    inner_kernel_params = _resolve_inner_kernel_params(proposal, inner_kernel_params)
     init_state_fn = partial(
         init_state_strategy,
         logprior_fn=logprior_fn,
@@ -762,7 +753,7 @@ def swig_as_top_level_api(
     loglikelihood_fn: Callable,
     num_inner_steps: int,
     num_delete: int = 1,
-    max_steps: int = 200,
+    max_steps: int = 10,
     max_shrinkage: int = 100,
     proposal: Callable = coordinate_proposal,
     coordinate_order: Callable = random_order,
@@ -792,7 +783,7 @@ def swig_as_top_level_api(
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
-        Cap on stepping-out expansions per univariate slice (default 200).
+        Cap on stepping-out expansions per univariate slice (default 10).
     max_shrinkage
         Cap on shrinkage evaluations per univariate slice (default 100).
     proposal
@@ -842,198 +833,6 @@ def swig_as_top_level_api(
         max_shrinkage=max_shrinkage,
         proposal=proposal,
         coordinate_order=coordinate_order,
-        inner_kernel_params=inner_kernel_params,
-        update_strategy=update_strategy,
-    )
-
-    def init_fn(position, rng_key=None):
-        return init(
-            position,
-            init_state_fn=jax.vmap(init_state_fn),
-            update_inner_kernel_params_fn=inner_kernel_params,
-            rng_key=rng_key,
-        )
-
-    def step_fn(rng_key, state):
-        return kernel(rng_key, state)
-
-    return SamplingAlgorithm(init_fn, step_fn)
-
-
-def build_nurs_kernel(
-    init_state_fn: Callable,
-    num_inner_steps: int,
-    num_delete: int = 1,
-    max_doublings: int = 3,
-    threshold: float = 1e-3,
-    selection: str = "metropolized",
-    vectorize_doublings: bool = True,
-    jitter: float = 0.5,
-    proposal: Callable = covariance_proposal,
-    inner_kernel_params: Callable | None = None,
-    update_strategy: Callable = update_with_mcmc_take_last,
-) -> Callable:
-    """Build the Nested No-Underrun Sampling (``nnurs``) kernel.
-
-    Composes :func:`~blackjax.mcmc.slice.build_nurs_kernel` with
-    :func:`slice_constrained_step` and
-    :func:`~blackjax.ns.from_mcmc.build_kernel`. By default, each replacement
-    step takes a hit-and-run NURS move in the live-point covariance metric
-    (:func:`covariance_proposal`, matching Bou-Rabee et al. 2025).
-
-    Parameters
-    ----------
-    init_state_fn
-        Builds a particle state from a position and birth log-likelihood.
-    num_inner_steps
-        Number of NURS steps per replacement particle.
-    num_delete
-        Number of particles deleted and replaced per step (default ``1``).
-    max_doublings
-        Maximum NURS orbit doublings per step (default ``3``, up to 8 points).
-    threshold
-        Endpoint-to-total mass stopping threshold ``eps`` (default ``1e-3``).
-    selection
-        NURS orbit selection rule: ``"metropolized"`` (default) or
-        ``"categorical"``.
-    vectorize_doublings
-        If ``True`` (default), evaluate all ``2 ** max_doublings - 1`` lattice
-        points in a single ``jax.vmap`` wave per step.
-    jitter
-        Relative spread of the NURS lattice spacing, in ``[0, 1)`` (default
-        ``0.5``).
-    proposal
-        Proposal factory ``(init_state_fn, loglikelihood_0, **params) ->
-        proposal_generator`` (:func:`covariance_proposal` by default), where
-        ``params`` is the output of ``inner_kernel_params``.
-    inner_kernel_params
-        Live-particle parameter callback ``(rng_key, state, info, params) ->
-        params``. When ``None``, uses :func:`live_covariance_factor` with the
-        default proposal and :func:`live_covariance` otherwise.
-    update_strategy
-        Inner-kernel factory
-        (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
-
-    Returns
-    -------
-    A kernel ``kernel(rng_key, state)`` that returns ``(new_state, info)``.
-    """
-    inner_kernel_params = _resolve_inner_kernel_params(proposal, inner_kernel_params)
-    nurs_kernel = build_mcmc_nurs_kernel(
-        max_doublings=max_doublings,
-        threshold=threshold,
-        selection=selection,
-        vectorize_doublings=vectorize_doublings,
-        jitter=jitter,
-    )
-    constrained_step_fn = slice_constrained_step(init_state_fn, nurs_kernel, proposal)
-    return build_from_mcmc_kernel(
-        constrained_step_fn,
-        num_inner_steps,
-        inner_kernel_params,
-        num_delete,
-        update_strategy=update_strategy,
-    )
-
-
-def nurs_as_top_level_api(
-    logprior_fn: Callable,
-    loglikelihood_fn: Callable,
-    num_inner_steps: int,
-    num_delete: int = 1,
-    max_doublings: int = 3,
-    threshold: float = 1e-3,
-    selection: str = "metropolized",
-    vectorize_doublings: bool = True,
-    jitter: float = 0.5,
-    proposal: Callable = covariance_proposal,
-    inner_kernel_params: Callable | None = None,
-    update_strategy: Callable = update_with_mcmc_take_last,
-) -> SamplingAlgorithm:
-    """Creates a Nested No-Underrun Sampling (``nnurs``) algorithm, ``blackjax.nnurs``.
-
-    Nested Sampling with a vectorized hit-and-run No-Underrun Sampler
-    (Bou-Rabee et al. 2025) inner kernel in the live-point covariance metric
-    with online lattice-spacing adaptation.
-
-    Parameters
-    ----------
-    logprior_fn
-        Log-prior of a single particle.
-    loglikelihood_fn
-        Log-likelihood of a single particle.
-    num_inner_steps
-        Number of NURS steps per replacement particle.
-    num_delete
-        Number of particles deleted and replaced per step (default ``1``).
-    max_doublings
-        Maximum NURS orbit doublings per step (default ``3``).
-    threshold
-        Endpoint-to-total mass stopping threshold ``eps`` (default ``1e-3``).
-    selection
-        NURS orbit selection rule: ``"metropolized"`` (default) or
-        ``"categorical"``.
-    vectorize_doublings
-        If ``True`` (default), evaluate all ``2 ** max_doublings - 1`` lattice
-        points in a single ``jax.vmap`` wave per step.
-    jitter
-        Relative spread of the NURS lattice spacing, in ``[0, 1)`` (default
-        ``0.5``).
-    proposal
-        Proposal factory (:func:`covariance_proposal` by default).
-    inner_kernel_params
-        Live-particle parameter callback. When ``None``, uses
-        ``adaptive_covariance_factor(statistic="is_accepted", target=0.6,
-        initial_scale=1.0)`` with the default proposal, which tunes the lattice
-        spacing to a 0.6 move rate (near optimal for ``max_doublings=3`` on
-        ellipsoidal contours), and :func:`live_covariance` otherwise. Pass
-        :func:`live_covariance_factor` for a fixed spacing.
-    update_strategy
-        Inner-kernel factory
-        (default: :func:`~blackjax.ns.from_mcmc.update_with_mcmc_take_last`).
-
-    Returns
-    -------
-    A ``SamplingAlgorithm`` whose ``step(rng_key, state)`` returns
-    ``(new_state, info)``.
-
-    Notes
-    -----
-    The live particles in the run state (``state.particles``) are **not** posterior
-    samples: they are the current likelihood shell and at termination collapse to
-    the highest-likelihood mode. For correctly-weighted posterior draws, pass the
-    dead points through :func:`~blackjax.ns.utils.finalise` and resample with
-    :func:`~blackjax.ns.utils.sample`.
-
-    Because the adapted spacing ``scale`` is folded into :func:`covariance_proposal`,
-    ``info.update_info.step_size`` records the jitter factor in ``[1 - jitter,
-    1 + jitter]`` while the adapted scale is stored in
-    ``state.inner_kernel_params["scale"]``.
-    """
-    # Directions have Mahalanobis length 2, so the mean lattice spacing is 2 * scale;
-    # on ellipsoidal contours a 0.6 move rate settles near scale 1.
-    inner_kernel_params = _resolve_inner_kernel_params(
-        proposal,
-        inner_kernel_params,
-        adaptive_covariance_factor(
-            statistic="is_accepted", target=0.6, initial_scale=1.0
-        ),
-    )
-    init_state_fn = partial(
-        init_state_strategy,
-        logprior_fn=logprior_fn,
-        loglikelihood_fn=loglikelihood_fn,
-    )
-    kernel = build_nurs_kernel(
-        init_state_fn,
-        num_inner_steps,
-        num_delete,
-        max_doublings=max_doublings,
-        threshold=threshold,
-        selection=selection,
-        vectorize_doublings=vectorize_doublings,
-        jitter=jitter,
-        proposal=proposal,
         inner_kernel_params=inner_kernel_params,
         update_strategy=update_strategy,
     )

@@ -12,8 +12,8 @@ from absl.testing import absltest, parameterized
 from scipy.stats import norm
 
 from blackjax.mcmc import random_walk
-from blackjax.mcmc.slice import fixed_order
-from blackjax.ns import adaptive, base, from_mcmc, integrator, nss, utils
+from blackjax.mcmc.slice import SliceInfo, fixed_order
+from blackjax.ns import adaptive, base, from_mcmc, integrator, nnurs, nss, utils
 
 # Particles in each mock or short run that is post-processed: one size for all, so
 # that they share the operations compiled for it.
@@ -301,6 +301,58 @@ class NestedSliceSamplingTest(chex.TestCase):
         _, valid_high = gen_high(self.key, position, None)(0.0)
         self.assertFalse(bool(valid_high))
 
+        # The scale multiplies the direction.
+        gen_scaled = nss.covariance_proposal(
+            init_state_fn, loglik - 1.0, jnp.eye(3), scale=0.25
+        )
+        moved, scaled = (
+            g(self.key, position, None)(1.0)[0].position for g in (gen, gen_scaled)
+        )
+        np.testing.assert_allclose(scaled - position, (moved - position) / 4, atol=1e-6)
+
+    def test_adaptive_covariance_factor(self):
+        """The scale follows the tracked statistic, within its bounds."""
+        target, gain, max_log_step, log_scale_bounds = 0.7, 0.5, 0.8, (-0.2, 1.0)
+        make = functools.partial(
+            nss.adaptive_covariance_factor,
+            gain=gain,
+            initial_scale=1.5,
+            log_scale_bounds=log_scale_bounds,
+            max_log_step=max_log_step,
+        )
+        positions = jax.random.normal(self.key, (30, 2))
+        state = base.NSState(base.StateWithLogLikelihood(positions, 0.0, 0.0, 0.0))
+        # Means 0.7 (the target), 1.2, 100 (step limit) and 0 (lower bound)
+        means = np.array([0.7, 1.2, 100.0, 0.0])
+        num_expansions = means[:, None] + np.array([-0.1, 0.1]) * (means[:, None] > 0)
+
+        @jax.jit
+        def scales(num_expansions, scale):
+            def update(num_expansions, target):
+                info = SliceInfo(None, num_expansions, None, None, None)
+                params = {"covariance_factor": None, "scale": scale}
+                return make(target)(None, state, base.NSInfo(None, info), params)
+
+            return jax.vmap(lambda n: update(n, target)["scale"])(num_expansions), (
+                update(num_expansions, None)["scale"]
+            )
+
+        adapted, fixed = scales(num_expansions, 1.1)
+        steps = np.clip(gain * (means - target), -max_log_step, max_log_step)
+        expected = np.exp(np.clip(np.log(1.1) + steps, *log_scale_bounds))
+        np.testing.assert_allclose(adapted, expected, rtol=1e-5)
+        np.testing.assert_allclose(fixed, 1.1, rtol=1e-6)
+
+        initial = make(target)(None, state, None, {})
+        np.testing.assert_allclose(initial["scale"], 1.5, rtol=1e-6)
+        factor = initial["covariance_factor"]
+        np.testing.assert_allclose(
+            factor @ factor.T, np.cov(positions, rowvar=False, ddof=0), rtol=1e-4
+        )
+        info = base.NSInfo(None, SliceInfo(None, None, None, None, None))
+        with self.assertRaisesRegex(ValueError, "no field 'is_moved'"):
+            make(target, "is_moved")(None, state, info, initial)
+
     @parameterized.named_parameters(
         (
             "nss",
@@ -509,6 +561,52 @@ class NestedSamplingStatisticalTest(chex.TestCase):
             jnp.logaddexp(state.integrator.logZ, state.integrator.logZ_live)
         )
         self.assertAlmostEqual(total_logZ, analytic_logZ, delta=0.75)
+
+    def test_nnurs_evidence_and_spacing(self):
+        """End-to-end: nested NURS recovers the analytic evidence of a 2D Gaussian
+        prior x correlated-Gaussian likelihood, and adapts its lattice spacing."""
+        like_mean = jnp.array([0.5, -0.5])
+        like_cov = jnp.array([[0.3, 0.2], [0.2, 0.3]])
+        analytic_logZ = stats.multivariate_normal.logpdf(
+            jnp.zeros(2), like_mean, jnp.eye(2) + like_cov
+        )
+        num_live, num_delete, num_inner_steps, num_steps = 200, 20, 6, 60
+        algo = nnurs.as_top_level_api(
+            gaussian_logprior,
+            lambda x: stats.multivariate_normal.logpdf(x, like_mean, like_cov),
+            num_inner_steps,
+            num_delete,
+        )
+
+        @jax.jit
+        def run(rng_key):
+            init_key, run_key = jax.random.split(rng_key)
+            state = algo.init(jax.random.normal(init_key, (num_live, 2)))
+
+            def one_step(state, key):
+                new_state, info = algo.step(key, state)
+                # Equal if all moves are rejected: the particle is then a copy.
+                is_above = jnp.min(new_state.particles.loglikelihood) >= jnp.max(
+                    info.particles.loglikelihood
+                )
+                scale = state.inner_kernel_params["scale"]
+                return new_state, (scale, info.update_info.is_accepted, is_above)
+
+            return jax.lax.scan(one_step, state, jax.random.split(run_key, num_steps))
+
+        state, (scales, is_accepted, is_above) = run(self.key)
+
+        self.assertTrue(is_above.all(), "a live point is below the contour")
+        self.assertEqual(is_accepted.shape, (num_steps, num_delete, num_inner_steps))
+        move_rate = np.mean(is_accepted, axis=(1, 2))
+        # The scale starts at one and follows log s += 0.5 * (move rate - 0.6).
+        log_scales = np.concatenate([[0.0], np.cumsum(0.5 * (move_rate - 0.6))])[:-1]
+        np.testing.assert_allclose(scales, np.exp(log_scales), rtol=1e-4)
+        np.testing.assert_allclose(move_rate[-30:].mean(), 0.6, atol=0.05)
+
+        self.assertLess(state.integrator.logZ_live - state.integrator.logZ, -3.0)
+        total_logZ = jnp.logaddexp(state.integrator.logZ, state.integrator.logZ_live)
+        self.assertAlmostEqual(float(total_logZ), float(analytic_logZ), delta=0.5)
 
     def test_swig_2d_gaussian_evidence(self):
         """End-to-end: the SwiG (slice-within-Gibbs) sampler recovers the analytic
