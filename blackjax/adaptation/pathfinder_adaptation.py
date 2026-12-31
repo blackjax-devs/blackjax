@@ -449,7 +449,9 @@ def pathfinder_adaptation(
     def draw_init_position(rng_key, pathfinder_state):
         """Draw from the fit, or take its iterate if the log density is not finite.
 
-        A chain that starts at a NaN log density rejects every proposal.
+        A chain that starts at a NaN log density rejects every proposal. If no ELBO
+        on the path is finite, the iterate is the initial position given by the user,
+        and the inverse mass matrix of the fit is the identity.
         """
         draw, _ = vi.pathfinder.sample(rng_key, pathfinder_state)
         keep = jnp.isfinite(logdensity_fn(draw))
