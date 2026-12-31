@@ -138,7 +138,7 @@ class FRVITest(BlackJAXTest):
             self.next_key(),
             frvi,
             num_steps=num_steps,
-            initial_state=frvi.init(initial_position),
+            initial_position=initial_position,
             transform=lambda state, info: None,
         )
         return state

@@ -172,7 +172,7 @@ class MFVITest(BlackJAXTest):
             self.next_key(),
             mfvi,
             num_steps=15_000,
-            initial_state=mfvi.init({"x_1": 0.0, "x_2": 0.0}),
+            initial_position={"x_1": 0.0, "x_2": 0.0},
             transform=lambda state, info: None,
         )
 

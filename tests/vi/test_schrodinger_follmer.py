@@ -4,11 +4,28 @@ import jax.numpy as jnp
 from absl.testing import absltest
 from jax.flatten_util import ravel_pytree
 
+from blackjax.util import run_inference_algorithm
+from blackjax.vi.schrodinger_follmer import SchrodingerFollmerState
 from blackjax.vi.schrodinger_follmer import as_top_level_api as schrodinger_follmer
 from tests.fixtures import BlackJAXTest, normal_mean_model, std_normal_logdensity
 
 
 class SchrodingerFollmerTest(BlackJAXTest):
+    def test_run_from_initial_position(self):
+        algorithm = schrodinger_follmer(std_normal_logdensity, 1, 1)
+        state, _ = jax.eval_shape(
+            lambda key, position: run_inference_algorithm(
+                key, algorithm, num_steps=1, initial_position=position
+            ),
+            self.next_key(),
+            {"x": jax.ShapeDtypeStruct((2,), jnp.float32)},
+        )
+        expected = SchrodingerFollmerState(
+            {"x": jax.ShapeDtypeStruct((2,), jnp.float32)},
+            jax.ShapeDtypeStruct((), jnp.float32),
+        )
+        chex.assert_trees_all_equal_shapes(state, expected)
+
     def test_coordinate_shape_invariance(self):
         """Leaves of every rank give the same result as one flat vector."""
         position = {
