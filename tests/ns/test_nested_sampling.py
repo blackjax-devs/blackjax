@@ -353,6 +353,16 @@ class NestedSliceSamplingTest(chex.TestCase):
         with self.assertRaisesRegex(ValueError, "no field 'is_moved'"):
             make(target, "is_moved")(None, state, info, initial)
 
+        for name, value in {
+            "target": -1.0,
+            "gain": -0.1,
+            "initial_scale": 0.0,
+            "log_scale_bounds": (1.0, -1.0),
+            "max_log_step": -0.5,
+        }.items():
+            with self.assertRaisesRegex(ValueError, name):
+                nss.adaptive_covariance_factor(**{name: value})
+
     @parameterized.named_parameters(
         (
             "nss",
