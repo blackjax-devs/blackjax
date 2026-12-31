@@ -44,6 +44,7 @@ from .mcmc.random_walk import (
 from .ns import nss as _nss
 from .optimizers import dual_averaging, lbfgs
 from .progress_bar import progress_bar
+from .sgmcmc import amagold as _amagold
 from .sgmcmc import csgld as _csgld
 from .sgmcmc import sghmc as _sghmc
 from .sgmcmc import sgld as _sgld
@@ -225,6 +226,7 @@ sgld = generate_top_level_api_from(_sgld)
 sghmc = generate_top_level_api_from(_sghmc)
 sgnht = generate_top_level_api_from(_sgnht)
 csgld = generate_top_level_api_from(_csgld)
+amagold = generate_top_level_api_from(_amagold)
 svgd = generate_top_level_api_from(_svgd)
 
 # variational inference
@@ -309,6 +311,7 @@ __all__ = [
     "sghmc",
     "sgnht",
     "csgld",
+    "amagold",
     "svgd",
     "pathfinder",  # vi
     "multipathfinder",
