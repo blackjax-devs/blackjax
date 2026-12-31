@@ -716,6 +716,7 @@ def _reference_psis(log_ratios, tail_size):
     if k >= 1 / 3:
         quantiles = genpareto.ppf((np.arange(tail_size) + 0.5) / tail_size, k)
         ratios[order[-tail_size:]] = np.minimum(threshold + sigma * quantiles, 1.0)
+    ratios[np.isneginf(log_ratios)] = 0.0
     return np.log(ratios / ratios.sum()), k
 
 
@@ -780,6 +781,15 @@ class ParetoFitOracleTest(chex.TestCase):
         if tail_size > 5 and scale != 1.0:  # else k is close to 1/3
             self.assertEqual(expected_k >= 1 / 3, scale == 4.0)
         kwargs = {} if r_eff is None else {"r_eff": r_eff}
+        with jax.enable_x64():
+            log_weights, k = _jitted("psis_weights", **kwargs)(log_ratios)
+        np.testing.assert_allclose(k, expected_k, rtol=1e-9)
+        np.testing.assert_allclose(log_weights, expected, rtol=1e-9)
+
+        # With 50 draws inside the support, the larger tails reach the other ones.
+        log_ratios[50:] = -np.inf
+        with np.errstate(over="ignore", divide="ignore"):
+            expected, expected_k = _reference_psis(log_ratios, tail_size)
         with jax.enable_x64():
             log_weights, k = _jitted("psis_weights", **kwargs)(log_ratios)
         np.testing.assert_allclose(k, expected_k, rtol=1e-9)
