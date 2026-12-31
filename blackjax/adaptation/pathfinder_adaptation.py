@@ -446,6 +446,19 @@ def pathfinder_adaptation(
         target_acceptance_rate,
     )
 
+    def draw_init_position(rng_key, pathfinder_state):
+        """Draw from the fit, or take its iterate if the log density is not finite.
+
+        A chain that starts at a NaN log density rejects every proposal. If no ELBO
+        on the path is finite, the iterate is the initial position given by the user,
+        and the inverse mass matrix of the fit is the identity.
+        """
+        draw, _ = vi.pathfinder.sample(rng_key, pathfinder_state)
+        keep = jnp.isfinite(logdensity_fn(draw))
+        return jax.tree.map(
+            lambda x, y: jnp.where(keep, x, y), draw, pathfinder_state.position
+        )
+
     def one_step(carry, rng_key):
         state, adaptation_state = carry
         new_state, info = mcmc_kernel(
@@ -512,7 +525,7 @@ def pathfinder_adaptation(
             initial_step_size,
         )
 
-        init_position, _ = vi.pathfinder.sample(sample_key, pathfinder_state)
+        init_position = draw_init_position(sample_key, pathfinder_state)
         init_state = algorithm.init(init_position, logdensity_fn)
 
         keys = jax.random.split(rng_key, num_steps)
@@ -547,12 +560,9 @@ def pathfinder_adaptation(
         # Sample num_chains init positions from the single Pathfinder fit.
         sample_keys = jax.random.split(sample_key, num_chains)
 
-        @jax.vmap
-        def sample_one(key):
-            pos, _ = vi.pathfinder.sample(key, pathfinder_state)
-            return pos
-
-        init_positions = sample_one(sample_keys)
+        init_positions = jax.vmap(draw_init_position, (0, None))(
+            sample_keys, pathfinder_state
+        )
 
         # Initialize chains.
         @jax.vmap
