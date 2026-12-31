@@ -97,6 +97,7 @@ marked *Sampling Book* are covered in depth at
 | `rmhmc` | Riemannian Manifold HMC | — | [API](autoapi/blackjax/mcmc/rmhmc/index) |
 | `mala` | Metropolis-Adjusted Langevin Algorithm | — | [API](autoapi/blackjax/mcmc/mala/index) |
 | `dmala` | Metropolis-adjusted Langevin on binary states | [Discrete Langevin](examples/discrete_langevin.md) | [API](autoapi/blackjax/mcmc/dmala/index) |
+| `categorical_dmala` | Metropolis-adjusted Langevin on categorical states | [Discrete Langevin](examples/discrete_langevin.md) | [API](autoapi/blackjax/mcmc/categorical_dmala/index) |
 | `ghmc` | Generalised HMC (persistent momentum) | — | [API](autoapi/blackjax/mcmc/ghmc/index) |
 | `barker` | Barker proposal (gradient-based MH) | — | [API](autoapi/blackjax/mcmc/barker/index) |
 | `rmh` | Random-walk Metropolis-Hastings | — | [API](autoapi/blackjax/mcmc/random_walk/index) |

@@ -2,6 +2,7 @@ from . import (
     adjusted_mclmc,
     adjusted_mclmc_dynamic,
     barker,
+    categorical_dmala,
     dmala,
     elliptical_slice,
     ghmc,
@@ -20,6 +21,7 @@ from . import (
 
 __all__ = [
     "barker",
+    "categorical_dmala",
     "dmala",
     "elliptical_slice",
     "ghmc",
