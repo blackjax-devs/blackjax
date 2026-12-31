@@ -50,6 +50,17 @@ __all__ = [
 ]
 
 
+def _remove_common_offset(x: ChainArray, axes: tuple[int, ...]) -> ChainArray:
+    """Preserve differences between chain means before reducing large draws."""
+    if not jnp.issubdtype(x.dtype, jnp.floating) or 0 in x.shape:
+        return x
+    # Use the point of the pooled range closest to zero for each parameter.
+    # This keeps the same origin across chains and leaves mixed signs alone.
+    lower = x.min(axis=axes, keepdims=True)
+    upper = x.max(axis=axes, keepdims=True)
+    return x - (lower.clip(0, None) + upper.clip(None, 0))
+
+
 def potential_scale_reduction(
     input_array: ChainArray, chain_axis: int = 0, sample_axis: int = 1
 ) -> Array:
@@ -86,6 +97,7 @@ def potential_scale_reduction(
     )
 
     num_samples = input_array.shape[sample_axis]
+    input_array = _remove_common_offset(input_array, (chain_axis, sample_axis))
     # Compute stats for each chain
     per_chain_mean = input_array.mean(axis=sample_axis, keepdims=True)
     per_chain_var = input_array.var(axis=sample_axis, ddof=1, keepdims=True)
@@ -179,6 +191,9 @@ def nested_rhat(
         "N > 1 (samples per chain)."
     )
 
+    input_array = _remove_common_offset(
+        input_array, (superchain_axis, chain_axis, sample_axis)
+    )
     # --- means at each level ---
     # chain mean: average over samples for each chain
     # f_bar^(.mk) — shape keeps superchain and chain dims
@@ -366,6 +381,7 @@ def effective_sample_size(
         keepdims=True,
     )
 
+    input_array = _remove_common_offset(input_array, (chain_axis, sample_axis))
     mean_across_chain = input_array.mean(axis=sample_axis, keepdims=True)
     # Compute autocovariance estimates for every lag for the input array using FFT.
     centered_array = input_array - mean_across_chain
