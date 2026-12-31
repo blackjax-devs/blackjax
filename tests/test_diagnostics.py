@@ -112,6 +112,25 @@ class DiagnosticsTest(chex.TestCase):
         with self.assertRaises(AssertionError):
             diagnostics.potential_scale_reduction(jnp.zeros((1, 61)))
 
+    def test_chain_diagnostics_with_large_common_offsets(self):
+        """The draws remain distinct in float32, but their means round to a tie."""
+        draws = np.array([[-1, 0] * 4, [1, 0] * 4], dtype=np.float64)
+        shifted = (draws[..., None] + np.array([1e7, -1e7])).astype(np.float32)
+
+        @jax.jit
+        def compute(x):
+            return (
+                diagnostics.potential_scale_reduction(x),
+                diagnostics.nested_rhat(x[:, None, :]),
+                diagnostics.effective_sample_size(x),
+            )
+
+        rhat, nested, ess = compute(shifted)
+        np.testing.assert_allclose(rhat, _reference_split_rhat(draws), rtol=1e-5)
+        # Between-chain variance is 1/2 and within-chain variance is 2/7.
+        np.testing.assert_allclose(nested, np.sqrt(1 + 0.5 / (2 / 7)), rtol=1e-5)
+        np.testing.assert_allclose(ess, _reference_stan_ess(draws), rtol=1e-5)
+
     @parameterized.parameters((5, 40), (5, 1), (1, 40))
     def test_nested_rhat_matches_definition(self, num_chains, num_samples):
         """Agrees with equations 6-8 written in NumPy, whatever the axis order."""
