@@ -59,31 +59,40 @@ def test_single_chain_single_path():
 
 
 def test_multichain_single_path():
-    """One fit, several chains: a step size per chain and one shared metric."""
-    state, parameters = _run(num_chains=4, n_paths=1)
-    assert state.position.shape == (4, DIM)
-    assert parameters["step_size"].shape == (4,)
+    """One fit, several chains: a step size per chain and one shared metric.
+
+    A chain starts at its draw from the fit, or at START if the draw is outside the
+    support. Half of the draws are, so with 16 chains both kinds occur for nearly
+    every key. The steps are tiny, so the chains stay close to where they started.
+    """
+
+    def logdensity_fn(x):
+        return jnp.where(x[0] > 0, std_normal_logdensity(x), -jnp.inf)
+
+    state, parameters = _run(
+        logdensity_fn=logdensity_fn, num_chains=16, n_paths=1, initial_step_size=1e-6
+    )
+    assert jnp.all(jnp.isfinite(state.logdensity))
+    is_at_start = jnp.all(jnp.abs(state.position - START) < 0.01, axis=1)
+    assert 0 < jnp.sum(is_at_start) < 16
+    assert state.position.shape == (16, DIM)
+    assert parameters["step_size"].shape == (16,)
     assert jnp.all(parameters["step_size"] > 0)
     assert parameters["inverse_mass_matrix"].shape == (DIM, DIM)
     assert "_pathfinder_psis_pareto_k" not in parameters
 
 
-@pytest.mark.parametrize("num_chains", [1, 2])
-def test_single_path_does_not_start_at_nan(num_chains):
+def test_single_path_does_not_start_at_nan():
     """A chain that starts at a NaN log density rejects every proposal.
 
-    The target is NaN everywhere but at START, so the chains must stay there.
+    The target is NaN everywhere but at START, so the chain must stay there.
     """
 
     def logdensity_fn(x):
         return jnp.where(jnp.all(x == START), std_normal_logdensity(x), jnp.nan)
 
-    state, _ = _run(
-        logdensity_fn=logdensity_fn, num_steps=1, num_chains=num_chains, n_paths=1
-    )
-    np.testing.assert_array_equal(
-        jnp.atleast_2d(state.position), jnp.tile(START, (num_chains, 1))
-    )
+    state, _ = _run(logdensity_fn=logdensity_fn, num_steps=1)
+    np.testing.assert_array_equal(state.position, START)
 
 
 @pytest.mark.parametrize("imm_estimator", ["lbfgs_psis_mixture", "psis_empirical"])
