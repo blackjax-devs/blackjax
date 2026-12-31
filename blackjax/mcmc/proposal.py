@@ -221,9 +221,11 @@ def static_binomial_sampling(
     In the static setting, the probability with which the new proposal is
     accepted is a function of the difference in energy between the previous and
     the current states. If the current energy is lower than the previous one
-    then the new proposal is accepted with probability 1.
+    then the new proposal is accepted with probability 1. A NaN is a rejection
+    with probability 0 of acceptance.
 
     """
+    log_p_accept = jnp.where(jnp.isnan(log_p_accept), -jnp.inf, log_p_accept)
     p_accept = jnp.clip(jnp.exp(log_p_accept), max=1)
     do_accept = jax.random.bernoulli(rng_key, p_accept)
     info = do_accept, p_accept, None

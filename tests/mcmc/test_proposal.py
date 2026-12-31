@@ -5,7 +5,10 @@ import pytest
 from absl.testing import parameterized
 from jax import numpy as jnp
 
-from blackjax.mcmc.proposal import nonreversible_slice_sampling
+from blackjax.mcmc.proposal import (
+    nonreversible_slice_sampling,
+    static_binomial_sampling,
+)
 from blackjax.mcmc.random_walk import normal
 
 
@@ -24,6 +27,16 @@ def test_nonreversible_slice_keeps_its_value_on_rejection():
         )
         assert is_accepted
         np.testing.assert_allclose(slice_next, 0.2 * np.exp(1.0), rtol=1e-6)
+
+
+def test_nan_is_a_rejection_with_zero_probability():
+    """Step size adaptation averages the probability, so it must not be NaN."""
+    state, (is_accepted, p_accept, _) = static_binomial_sampling(
+        jax.random.key(20261230), jnp.array(jnp.nan), 0.0, 1.0
+    )
+    assert not is_accepted
+    assert state == 0.0
+    assert p_accept == 0.0
 
 
 class TestNormalProposalDistribution(chex.TestCase):
