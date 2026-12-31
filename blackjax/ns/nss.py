@@ -40,6 +40,7 @@ from blackjax.smc.tuning.from_particles import (
 from blackjax.types import Array, ArrayTree, PRNGKey
 
 __all__ = [
+    "adaptive_covariance_factor",
     "as_top_level_api",
     "build_kernel",
     "build_swig_kernel",
@@ -53,6 +54,14 @@ __all__ = [
     "slice_constrained_step",
     "swig_as_top_level_api",
 ]
+
+# Theorem 3 of Yallup, Kroupa & Handley (2026, arXiv:2601.23252): in a
+# high-dimensional ellipsoid the expected slice cost is minimised at
+# w_* = kappa_inf * E[l] with kappa_inf ≈ 1.3035. Since E[N_out] = E[l] / w
+# holds identically for any geometry (Theorem 1), the optimal expected number
+# of stepping-out expansions is the universal constant 1 / kappa_inf ≈ 0.767.
+_OPTIMAL_SLICE_WIDTH_RATIO = 1.3035
+_TARGET_STEPPING_OUT_EXPANSIONS = 1.0 / _OPTIMAL_SLICE_WIDTH_RATIO
 
 
 def sample_direction_from_covariance_factor(
@@ -125,18 +134,19 @@ def covariance_proposal(
     cov: Array | None = None,
     *,
     covariance_factor: Array | None = None,
+    scale: float | Array = 1.0,
 ) -> Callable:
-    """Proposal generator for nested slice sampling.
+    """Proposal generator for nested slice and NURS sampling.
 
     The nested-sampling analogue of
     :func:`~blackjax.mcmc.slice.direction_proposal`: it steps along a
-    covariance-shaped direction and gates the hard likelihood constraint into
-    ``is_valid``. The returned ``slice_fn`` builds the candidate particle
-    (recording its log-likelihood, computed once) and reports it admissible only
-    when ``loglikelihood > loglikelihood_0``. Override it to write a custom
-    nested stepper.
+    covariance-shaped direction (optionally scaled by ``scale``) and gates the
+    hard likelihood constraint into ``is_valid``. The returned ``slice_fn``
+    builds the candidate particle (recording its log-likelihood, computed once)
+    and reports it admissible only when ``loglikelihood > loglikelihood_0``.
+    Override it to write a custom nested stepper.
 
-    The default NSS kernel supplies ``covariance_factor`` so the Cholesky
+    The default NSS / NNURS kernels supply ``covariance_factor`` so the Cholesky
     factorization is shared by all inner steps. ``cov`` remains supported for
     covariance-based custom parameter callbacks and direct callers.
 
@@ -151,10 +161,13 @@ def covariance_proposal(
         not supplied.
     covariance_factor
         Precomputed lower-triangular Cholesky factor of the live covariance.
+    scale
+        Multiplicative scalar applied to ``covariance_factor`` to tune the
+        initial slice bracket width or NURS lattice spacing (default ``1.0``).
 
     Returns
     -------
-    A proposal generator consumed by the univariate slice kernel.
+    A proposal generator consumed by the univariate slice / NURS kernel.
     """
     if covariance_factor is None:
         if cov is None:
@@ -163,10 +176,14 @@ def covariance_proposal(
     elif cov is not None:
         raise ValueError("Specify only one of cov and covariance_factor")
 
+    scaled_factor = (
+        jnp.asarray(scale, dtype=covariance_factor.dtype) * covariance_factor
+    )
+
     def proposal_generator(rng_key, position, logdensity_fn):
         del logdensity_fn  # NS gates on the recorded loglikelihood, not logdensity
         direction = sample_direction_from_covariance_factor(
-            rng_key, position, covariance_factor
+            rng_key, position, scaled_factor
         )
 
         def slice_fn(t):
@@ -210,9 +227,9 @@ def coordinate_proposal(
 
 
 def live_covariance(
-    rng_key: PRNGKey,
+    rng_key: PRNGKey | None,
     state: NSState,
-    info: NSInfo,
+    info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
 ) -> dict[str, ArrayTree]:
     """Compute the live-point covariance for covariance-based custom proposals.
@@ -239,9 +256,9 @@ def live_covariance(
 
 
 def live_covariance_factor(
-    rng_key: PRNGKey,
+    rng_key: PRNGKey | None,
     state: NSState,
-    info: NSInfo,
+    info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
 ) -> dict[str, ArrayTree]:
     """Factor the live-point covariance once per nested-sampling step.
@@ -266,10 +283,133 @@ def live_covariance_factor(
     return {"covariance_factor": jnp.linalg.cholesky(covariance)}
 
 
+def adaptive_covariance_factor(
+    target: float | None = _TARGET_STEPPING_OUT_EXPANSIONS,
+    statistic: str = "num_expansions",
+    gain: float = 0.5,
+    initial_scale: float = 2.0,
+    log_scale_bounds: tuple[float, float] = (-10.0, 3.0),
+    max_log_step: float = 1.0,
+) -> Callable:
+    """Build an ``inner_kernel_params`` callback with online scale adaptation.
+
+    Pairs :func:`live_covariance_factor` with a scalar multiplier ``scale``
+    adapted by constant-gain stochastic approximation, using Theorems 1--3 of
+    Yallup, Kroupa & Handley (2026, arXiv:2601.23252). Because
+    ``E[N_out] = E[l] / w`` holds identically for any contour geometry and the
+    optimal width satisfies ``w_* = kappa_inf * E[l]`` (``kappa_inf ≈ 1.3035``),
+    updating
+
+    .. code::
+
+        delta = clip(gain * (mean(N_out) - target),
+                     -max_log_step, max_log_step)
+        log s_{k+1} = clip(log s_k + delta, log_min, log_max)
+
+    with ``target = 1 / kappa_inf ≈ 0.767`` tracks the optimal slice
+    width online even on curved, thin-shell, or multimodal contours. Pass it to
+    :func:`as_top_level_api` as ``inner_kernel_params``; the default there is a
+    fixed width.
+
+    The same update drives Nested NURS with ``statistic="is_accepted"``: a move
+    rate above ``target`` means the lattice is too fine, so ``scale`` grows.
+
+    Adaptation reads ``info.update_info.<statistic>``; if a custom
+    ``update_strategy`` returns an ``update_info`` without a non-``None``
+    ``statistic`` attribute, ``scale`` is left unchanged.
+
+    Parameters
+    ----------
+    target
+        Target mean of ``statistic`` (default ``1 / 1.3035 ≈ 0.767``
+        stepping-out expansions per slice). Pass ``None`` to keep ``scale``
+        fixed at ``initial_scale``.
+    statistic
+        Name of the ``info.update_info`` field to track (default
+        ``"num_expansions"``; Nested NURS uses ``"is_accepted"``).
+    gain
+        Constant step gain applied to ``mean(statistic) - target``
+        (default ``0.5``).
+    initial_scale
+        Initial ``scale`` seeded at ``init`` (default ``2.0``, near where the
+        adaptation settles on ellipsoidal contours). Clipped to
+        ``[exp(log_min), exp(log_max)]``.
+    log_scale_bounds
+        ``(min, max)`` clip bounds for ``log(scale)`` (default ``(-10.0, 3.0)``).
+    max_log_step
+        Symmetric per-step clamp on the log-scale increment (default ``1.0``),
+        preventing a single high-expansion tangent slice from slamming
+        ``scale`` into the upper bound.
+
+    Returns
+    -------
+    An adaptive-kernel callback ``(rng_key, state, info, params) -> params``
+    returning ``{"covariance_factor": L, "scale": scale}``.
+    """
+    log_min, log_max = log_scale_bounds
+    if initial_scale <= 0.0:
+        raise ValueError(f"initial_scale must be > 0, got {initial_scale}")
+    if gain < 0.0:
+        raise ValueError(f"gain must be >= 0, got {gain}")
+    if max_log_step < 0.0:
+        raise ValueError(f"max_log_step must be >= 0, got {max_log_step}")
+    if log_min > log_max:
+        raise ValueError(
+            f"log_scale_bounds must satisfy min <= max, got {log_scale_bounds}"
+        )
+    if target is not None and target < 0.0:
+        raise ValueError(f"target must be >= 0, got {target}")
+
+    def update_params(
+        rng_key: PRNGKey | None,
+        state: NSState,
+        info: NSInfo | None,
+        params: dict[str, ArrayTree] | None = None,
+    ) -> dict[str, ArrayTree]:
+        factor = jnp.asarray(
+            live_covariance_factor(rng_key, state, info, params)["covariance_factor"]
+        )
+        if info is None or params is None or "scale" not in params:
+            log_init = jnp.clip(
+                jnp.log(jnp.asarray(initial_scale, dtype=factor.dtype)),
+                min=log_min,
+                max=log_max,
+            )
+            scale = jnp.exp(log_init).astype(factor.dtype)
+        else:
+            prev_scale = jnp.asarray(params["scale"], dtype=factor.dtype)
+            update_info = info.update_info
+            fields = getattr(update_info, "_fields", None)
+            if target is not None and fields is not None and statistic not in fields:
+                raise ValueError(
+                    f"update_info has no field {statistic!r} to adapt on; "
+                    f"available fields: {fields}"
+                )
+            observed = getattr(update_info, statistic, None)
+            if target is not None and observed is not None:
+                mean_observed = jnp.mean(jnp.asarray(observed, dtype=factor.dtype))
+                delta = jnp.clip(
+                    gain * (mean_observed - target),
+                    min=-max_log_step,
+                    max=max_log_step,
+                )
+                prev_log = jnp.log(prev_scale)
+                log_scale = prev_log + delta
+                log_scale = jnp.where(jnp.isfinite(log_scale), log_scale, prev_log)
+                scale = jnp.exp(jnp.clip(log_scale, min=log_min, max=log_max)).astype(
+                    factor.dtype
+                )
+            else:
+                scale = prev_scale
+        return {"covariance_factor": factor, "scale": scale}
+
+    return update_params
+
+
 def live_widths(
-    rng_key: PRNGKey,
+    rng_key: PRNGKey | None,
     state: NSState,
-    info: NSInfo,
+    info: NSInfo | None,
     params: dict[str, ArrayTree] | None = None,
 ) -> dict[str, ArrayTree]:
     """Per-axis live-point spread (std): the per-coordinate slice widths for SwiG.
@@ -458,9 +598,11 @@ def build_swig_kernel(
     init_state_fn
         Builds a particle state from a position and birth log-likelihood.
     num_inner_steps
-        Number of coordinate sweeps per new particle. Prefer
-        ``num_inner_steps >= max(5, 2 * dim)`` for reliable mixing (bare ``dim`` is
-        the minimum; see :func:`swig_as_top_level_api`).
+        Number of full coordinate sweeps per new particle (each sweep performs
+        ``dim`` univariate slices). On roughly axis-aligned targets a small
+        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly
+        correlated targets need many more sweeps (or :func:`build_kernel`
+        instead). See :func:`swig_as_top_level_api`.
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps
@@ -635,11 +777,11 @@ def swig_as_top_level_api(
     loglikelihood_fn
         Log-likelihood of a single particle.
     num_inner_steps
-        Number of coordinate sweeps per new particle. Use
-        ``num_inner_steps >= max(5, 2 * dim)`` for reliable mixing within the
-        likelihood contour; bare ``dim`` is the minimum and can bias the evidence
-        *upward* for ``dim > 10`` (the inner chain must decorrelate the new particle
-        from the deleted one, not merely satisfy the constraint).
+        Number of full coordinate sweeps per new particle (each sweep performs
+        ``dim`` univariate slices). On roughly axis-aligned targets a small
+        number of sweeps (e.g. ``2`` to ``5``) is usually sufficient; strongly
+        correlated targets need many more sweeps (or :func:`as_top_level_api`
+        instead), and insufficient mixing can bias the evidence *upward*.
     num_delete
         Number of particles deleted and replaced per step (default 1).
     max_steps

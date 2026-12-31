@@ -23,17 +23,19 @@ Available modules:
   with per-step inner-kernel parameter tuning and evidence tracking.
 - `nss`: Nested slice sampling, with hit-and-run (``build_kernel``) or
   slice-within-Gibbs (``build_swig_kernel``) inner kernels.
+- `nnurs`: Nested sampling with the No-Underrun Sampler as the inner kernel.
 - `integrator`: NSIntegrator for tracking evidence integration.
 - `utils`: Utility functions for processing nested sampling results.
 - `from_mcmc`: Utilities to build nested sampling algorithms from MCMC kernels.
 """
 
-from . import adaptive, base, from_mcmc, integrator, nss, utils
+from . import adaptive, base, from_mcmc, integrator, nnurs, nss, utils
 
 __all__ = [
     "base",
     "adaptive",
     "integrator",
+    "nnurs",
     "nss",
     "utils",
     "from_mcmc",

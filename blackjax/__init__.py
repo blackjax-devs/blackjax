@@ -30,6 +30,7 @@ from .mcmc import laplace_hmc as _laplace_hmc
 from .mcmc import mala as _mala
 from .mcmc import marginal_latent_gaussian, periodic_orbital, random_walk
 from .mcmc import mclmc as _mclmc
+from .mcmc import nurs as _nurs
 from .mcmc import nuts as _nuts
 from .mcmc import rmhmc as _rmhmc
 from .mcmc import slice as _slice
@@ -41,6 +42,7 @@ from .mcmc.random_walk import (
     normal_random_walk,
     rmh_as_top_level_api,
 )
+from .ns import nnurs as _nnurs
 from .ns import nss as _nss
 from .optimizers import dual_averaging, lbfgs
 from .progress_bar import progress_bar
@@ -140,6 +142,7 @@ adjusted_mclmc_dynamic = generate_top_level_api_from(_adjusted_mclmc_dynamic)
 adjusted_mclmc = generate_top_level_api_from(_adjusted_mclmc)
 elliptical_slice = generate_top_level_api_from(_elliptical_slice)
 slice_sampling = generate_top_level_api_from(_slice)
+nurs = generate_top_level_api_from(_nurs)
 coordinate_slice = GenerateSamplingAPI(
     _slice.coordinate_slice, _slice.init, _slice.build_coordinate_kernel
 )
@@ -218,8 +221,9 @@ nss = generate_top_level_api_from(_nss)
 nsswig = GenerateSamplingAPI(
     _nss.swig_as_top_level_api, _nss.init, _nss.build_swig_kernel
 )
+nnurs = generate_top_level_api_from(_nnurs)
 
-ns_family = [nss, nsswig]
+ns_family = [nss, nsswig, nnurs]
 
 # stochastic gradient mcmc
 sgld = generate_top_level_api_from(_sgld)
@@ -274,6 +278,7 @@ __all__ = [
     "elliptical_slice",
     "slice_sampling",
     "coordinate_slice",
+    "nurs",
     "gist_step_size",
     "gist_trajectory_length",
     "mclmc",
@@ -307,6 +312,9 @@ __all__ = [
     "partial_posteriors_smc",
     "pretuning",
     "inner_kernel_tuning",
+    "nss",  # ns
+    "nsswig",
+    "nnurs",
     "sgld",  # sgmcmc
     "sghmc",
     "sgnht",
