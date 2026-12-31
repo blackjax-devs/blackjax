@@ -99,8 +99,10 @@ class TestUpdateParameterDistribution(BlackJAXTest):
         (
             new_parameter_distribution,
             chain_mixing_measurement,
-        ) = update_parameter_distribution(
-            self.next_key(),
+        ) = jax.jit(
+            update_parameter_distribution, static_argnames="measure_of_chain_mixing"
+        )(
+            jax.random.key(20261231),
             {
                 "param_a": jnp.array([1.0, 2.0, 3.0]),
                 "param_b": jnp.array([[5.0, 6.0], [6.0, 7.0], [4.0, 5.0]]),
@@ -122,6 +124,9 @@ class TestUpdateParameterDistribution(BlackJAXTest):
             jnp.array([[5.0, 6.0], [5.0, 6.0], [5.0, 6.0]]),
             rtol=1e-3,
         )
+        # Every chain has its own noise, although all come from the same chain.
+        for values in new_parameter_distribution.values():
+            assert len(np.unique(values, axis=0)) == 3
 
     def test_no_chain_moves(self):
         """

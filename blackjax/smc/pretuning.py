@@ -52,8 +52,8 @@ def update_parameter_distribution(
     acceptance_probability: Array,
 ):
     """Given an existing parameter distribution that was used to mutate previous_particles
-    into latest_particles, updates that parameter distribution by resampling from previous_param_samples after adding
-    noise to those samples. The weights used are a linear function of the measure of chain mixing.
+    into latest_particles, updates that parameter distribution by resampling from previous_param_samples and then
+    adding noise to each resampled value. The weights used are a linear function of the measure of chain mixing.
     Only works with float parameters, not integers.
     See Equation 4 in https://arxiv.org/pdf/1005.1193.pdf
 
@@ -72,26 +72,12 @@ def update_parameter_distribution(
     sigma_parameters:
         noise to add to the population of parameters to mutate them. must have the same shape of
         previous_param_samples.
+        With one scale per chain, the scale belongs to the chain after the resampling.
     acceptance_probability:
         the energy difference for each of the chains when taking a step from previous_particles
         into latest_particles.
     """
     noise_key, resampling_key = jax.random.split(key, 2)
-
-    # One key per parameter, so that parameters of the same shape are not
-    # perturbed by the same draw.
-    leaves = jax.tree.leaves(previous_param_samples)
-    noise_keys = jax.tree.unflatten(
-        jax.tree.structure(previous_param_samples),
-        jax.random.split(noise_key, len(leaves)),
-    )
-    noises = jax.tree.map(
-        lambda x, s, k: generate_gaussian_noise(k, x.astype("float32"), sigma=s),
-        previous_param_samples,
-        sigma_parameters,
-        noise_keys,
-    )
-    new_samples = jax.tree.map(lambda x, y: x + y, noises, previous_param_samples)
 
     chain_mixing_measurement = measure_of_chain_mixing(
         previous_particles, latest_particles, acceptance_probability
@@ -102,10 +88,25 @@ def update_parameter_distribution(
     weights = jnp.where(jnp.all(weights == 0), 1.0, weights)
     weights = weights / jnp.sum(weights)
     resampling_idx = stratified(resampling_key, weights, len(chain_mixing_measurement))
-    return (
-        jax.tree.map(lambda x: x[resampling_idx], new_samples),
-        chain_mixing_measurement,
+    resampled_params = jax.tree.map(
+        lambda x: jnp.asarray(x)[resampling_idx], previous_param_samples
     )
+
+    # One key per parameter, so that parameters of the same shape are not
+    # perturbed by the same draw.
+    leaves = jax.tree.leaves(previous_param_samples)
+    noise_keys = jax.tree.unflatten(
+        jax.tree.structure(previous_param_samples),
+        jax.random.split(noise_key, len(leaves)),
+    )
+    noises = jax.tree.map(
+        lambda x, s, k: generate_gaussian_noise(k, x.astype("float32"), sigma=s),
+        resampled_params,
+        sigma_parameters,
+        noise_keys,
+    )
+    new_samples = jax.tree.map(lambda x, y: x + y, noises, resampled_params)
+    return new_samples, chain_mixing_measurement
 
 
 def default_measure_factory(state):
