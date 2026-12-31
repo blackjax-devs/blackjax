@@ -10,6 +10,7 @@ Submodules
 .. toctree::
    :maxdepth: 1
 
+   /autoapi/blackjax/sgmcmc/amagold/index
    /autoapi/blackjax/sgmcmc/csgld/index
    /autoapi/blackjax/sgmcmc/diffusions/index
    /autoapi/blackjax/sgmcmc/gradients/index

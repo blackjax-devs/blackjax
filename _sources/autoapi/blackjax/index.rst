@@ -68,6 +68,7 @@ Attributes
    blackjax.sghmc
    blackjax.sgnht
    blackjax.csgld
+   blackjax.amagold
    blackjax.svgd
    blackjax.fullrank_vi
    blackjax.meanfield_vi
@@ -162,6 +163,8 @@ Package Contents
 .. py:data:: sgnht
 
 .. py:data:: csgld
+
+.. py:data:: amagold
 
 .. py:data:: svgd
 

@@ -56,7 +56,7 @@
     <link rel="prev" title="Reproducing the front page image of the repository" href="../../examples/howto_reproduce_the_blackjax_image.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g702371b74" />
+  <meta name="docsearch:version" content="0.1.dev1+ga7ff5f2f9" />
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -221,6 +221,7 @@
 <li class="toctree-l1"><a class="reference internal" href="../../examples/howto_custom_gradients.html">Use custom gradients?</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../examples/howto_other_frameworks.html">Use non-JAX log-prob functions?</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../examples/howto_metropolis_within_gibbs.html">Build a Metropolis-Within-Gibbs sampler?</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../examples/howto_amagold.html">Sample with AMAGOLD?</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../examples/howto_laplace_hmc.html">Use Laplace-preconditioned HMC?</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../examples/howto_reproduce_the_blackjax_image.html">Sample from the word BlackJAX using BlackJAX?</a></li>
 </ul>
@@ -308,6 +309,7 @@
 </details></li>
 <li class="toctree-l2"><a class="reference internal" href="progress_reader/index.html">blackjax.progress_reader</a></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="sgmcmc/index.html">blackjax.sgmcmc</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l3"><a class="reference internal" href="sgmcmc/amagold/index.html">blackjax.sgmcmc.amagold</a></li>
 <li class="toctree-l3"><a class="reference internal" href="sgmcmc/csgld/index.html">blackjax.sgmcmc.csgld</a></li>
 <li class="toctree-l3"><a class="reference internal" href="sgmcmc/diffusions/index.html">blackjax.sgmcmc.diffusions</a></li>
 <li class="toctree-l3"><a class="reference internal" href="sgmcmc/gradients/index.html">blackjax.sgmcmc.gradients</a></li>
@@ -518,6 +520,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sghmc"><code class="docutils literal notranslate"><span class="pre">sghmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sgnht"><code class="docutils literal notranslate"><span class="pre">sgnht</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.csgld"><code class="docutils literal notranslate"><span class="pre">csgld</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.amagold"><code class="docutils literal notranslate"><span class="pre">amagold</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.svgd"><code class="docutils literal notranslate"><span class="pre">svgd</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.fullrank_vi"><code class="docutils literal notranslate"><span class="pre">fullrank_vi</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.meanfield_vi"><code class="docutils literal notranslate"><span class="pre">meanfield_vi</span></code></a></li>
@@ -685,22 +688,25 @@
 <tr class="row-even"><td><p><a class="reference internal" href="#blackjax.csgld" title="blackjax.csgld"><code class="xref py py-obj docutils literal notranslate"><span class="pre">csgld</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.svgd" title="blackjax.svgd"><code class="xref py py-obj docutils literal notranslate"><span class="pre">svgd</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.amagold" title="blackjax.amagold"><code class="xref py py-obj docutils literal notranslate"><span class="pre">amagold</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.fullrank_vi" title="blackjax.fullrank_vi"><code class="xref py py-obj docutils literal notranslate"><span class="pre">fullrank_vi</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.svgd" title="blackjax.svgd"><code class="xref py py-obj docutils literal notranslate"><span class="pre">svgd</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.meanfield_vi" title="blackjax.meanfield_vi"><code class="xref py py-obj docutils literal notranslate"><span class="pre">meanfield_vi</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.fullrank_vi" title="blackjax.fullrank_vi"><code class="xref py py-obj docutils literal notranslate"><span class="pre">fullrank_vi</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.schrodinger_follmer" title="blackjax.schrodinger_follmer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">schrodinger_follmer</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.meanfield_vi" title="blackjax.meanfield_vi"><code class="xref py py-obj docutils literal notranslate"><span class="pre">meanfield_vi</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.pathfinder" title="blackjax.pathfinder"><code class="xref py py-obj docutils literal notranslate"><span class="pre">pathfinder</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.schrodinger_follmer" title="blackjax.schrodinger_follmer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">schrodinger_follmer</span></code></a></p></td>
 <td><p></p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.multipathfinder" title="blackjax.multipathfinder"><code class="xref py py-obj docutils literal notranslate"><span class="pre">multipathfinder</span></code></a></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#blackjax.pathfinder" title="blackjax.pathfinder"><code class="xref py py-obj docutils literal notranslate"><span class="pre">pathfinder</span></code></a></p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#blackjax.multipathfinder" title="blackjax.multipathfinder"><code class="xref py py-obj docutils literal notranslate"><span class="pre">multipathfinder</span></code></a></p></td>
 <td><p></p></td>
 </tr>
 </tbody>
@@ -920,6 +926,11 @@
 <dd></dd></dl>
 
 <dl class="py data">
+<dt class="sig sig-object py" id="blackjax.amagold">
+<span class="sig-name descname"><span class="pre">amagold</span></span><a class="reference internal" href="../../_modules/blackjax.html#amagold"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.amagold" title="Link to this definition">#</a></dt>
+<dd></dd></dl>
+
+<dl class="py data">
 <dt class="sig sig-object py" id="blackjax.svgd">
 <span class="sig-name descname"><span class="pre">svgd</span></span><a class="reference internal" href="../../_modules/blackjax.html#svgd"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.svgd" title="Link to this definition">#</a></dt>
 <dd></dd></dl>
@@ -1044,6 +1055,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sghmc"><code class="docutils literal notranslate"><span class="pre">sghmc</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.sgnht"><code class="docutils literal notranslate"><span class="pre">sgnht</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.csgld"><code class="docutils literal notranslate"><span class="pre">csgld</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.amagold"><code class="docutils literal notranslate"><span class="pre">amagold</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.svgd"><code class="docutils literal notranslate"><span class="pre">svgd</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.fullrank_vi"><code class="docutils literal notranslate"><span class="pre">fullrank_vi</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#blackjax.meanfield_vi"><code class="docutils literal notranslate"><span class="pre">meanfield_vi</span></code></a></li>
