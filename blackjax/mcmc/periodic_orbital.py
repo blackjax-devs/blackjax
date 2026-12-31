@@ -106,13 +106,13 @@ def init(
         lambda position: jnp.array([position for _ in range(period)]), position
     )
 
-    weights = jnp.array([1 / period for _ in range(period)])
-
     directions = jnp.arange(period)
 
     logdensities, logdensities_grad = jax.vmap(jax.value_and_grad(logdensity_fn))(
         positions
     )
+    # The weights of the next orbits are computed from its log densities.
+    weights = jnp.full(period, 1 / period, dtype=logdensities.dtype)
 
     return PeriodicOrbitalState(
         positions, weights, directions, logdensities, logdensities_grad

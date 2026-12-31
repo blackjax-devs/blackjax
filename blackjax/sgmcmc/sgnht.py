@@ -98,7 +98,7 @@ def as_top_level_api(
     .. code::
 
         sgnht = blackjax.sgnht(grad_estimator)
-        state = sgnht.init(rng_key, position)
+        state = sgnht.init(position, rng_key)
 
     Assuming we have an iterator `batches` that yields batches of data we can
     perform one step:
@@ -135,7 +135,7 @@ def as_top_level_api(
         rng_key: PRNGKey,
         init_xi: None | float = None,
     ):
-        return init(position, rng_key, init_xi or alpha)
+        return init(position, rng_key, alpha if init_xi is None else init_xi)
 
     def step_fn(
         rng_key: PRNGKey,

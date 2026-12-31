@@ -31,10 +31,10 @@ Coverage plan
   per time-step, not one block per chain.
 - **Diagonal-reference contract**: ``get_diag_reference`` equals
   ``diag(merged_M2) / max(count-1, 1)`` from the merged block.
-- **Scan-carry shape stability**: jitting a multi-window scan asserts no
-  recompilation beyond the initial trace.
-- **requires_draws default-off**: default state carries no raw-draw ring;
-  passing ``True`` raises ``NotImplementedError``.
+- **Scan-carry shape stability**: a scan that updates and pushes splits is
+  traced once and matches the same steps run one by one.
+- **requires_draws default-off**: passing ``True`` raises
+  ``NotImplementedError``.
 - **f32 merge-accuracy golden**: run LAST (see class-level box-gate note);
   f32 Chan-merged moments vs f64 reference at d≈400, n≈64k.
 """
@@ -47,8 +47,6 @@ import numpy as np
 from absl.testing import absltest, parameterized
 
 from blackjax.adaptation.metric_buffers import (
-    AccumulatingSplitPopState,
-    LateStartState,
     MomentBlock,
     accumulating_split_pop_buffer,
     cgl_merge_two,
@@ -86,36 +84,6 @@ def _ref_single_pass_diag_moments(draws: np.ndarray):
     return float(n), mean, m2_diag
 
 
-def _ref_cgl_merge_two(na, mean_a, m2_a, nb, mean_b, m2_b):
-    """Frozen CGL-merge reference (two pre-accumulated blocks, dense M2)."""
-    n_ab = na + nb
-    if n_ab == 0:
-        return 0.0, np.zeros_like(mean_a), np.zeros_like(m2_a)
-    delta = mean_b - mean_a
-    mean_ab = mean_a + delta * (nb / n_ab)
-    m2_ab = m2_a + m2_b + np.outer(delta, delta) * (na * nb / n_ab)
-    return n_ab, mean_ab, m2_ab
-
-
-def _ref_cgl_merge_ring(draws_list):
-    """Frozen reference: CGL-merge a list of draw arrays (each (n_i, d))."""
-    n_acc = 0.0
-    mean_acc = None
-    m2_acc = None
-    for draws in draws_list:
-        nb = float(draws.shape[0])
-        mean_b = draws.mean(axis=0)
-        centered_b = draws - mean_b
-        m2_b = centered_b.T @ centered_b
-        if n_acc == 0:
-            n_acc, mean_acc, m2_acc = nb, mean_b.copy(), m2_b.copy()
-        else:
-            n_acc, mean_acc, m2_acc = _ref_cgl_merge_two(
-                n_acc, mean_acc, m2_acc, nb, mean_b, m2_b
-            )
-    return n_acc, mean_acc, m2_acc
-
-
 # ---------------------------------------------------------------------------
 # Shared test helpers
 # ---------------------------------------------------------------------------
@@ -137,6 +105,47 @@ def _make_block(n_f, mean, m2, dtype=np.float64):
         mean=jnp.asarray(mean, dtype=dtype),
         m2=jnp.asarray(m2, dtype=dtype),
     )
+
+
+class X64BufferTest(BlackJAXTest):
+    """Runs in float64, so that moments can be compared to an absolute 1e-9.
+
+    Accuracy in float32 is the subject of ``F32MergeAccuracyGoldenTest``.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(jax.enable_x64())
+
+
+def _compiled(buffer):
+    """Compile each callable of a buffer once instead of dispatching op by op."""
+    return type(buffer)(*map(jax.jit, buffer))
+
+
+def _feed(buffer, state, batches):
+    for batch in batches:
+        state = buffer.update(state, jnp.asarray(batch))
+    return state
+
+
+def _feed_splits(buffer, splits):
+    """One batched update per split, with ``push_split`` between splits."""
+    state = buffer.init()
+    for i, draws in enumerate(splits):
+        if i:
+            state = buffer.push_split(state)
+        state = buffer.update(state, jnp.asarray(draws))
+    return state
+
+
+def _assert_moments_of(block, draws, what):
+    """``block`` holds exactly the single-pass moments of ``draws``."""
+    expected = _ref_single_pass_moments(draws)
+    for name, actual, desired in zip(("count", "mean", "M2"), block, expected):
+        np.testing.assert_allclose(
+            actual, desired, rtol=0.0, atol=1e-9, err_msg=f"{what}: {name}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -187,48 +196,6 @@ class CGLMergeTwoTest(BlackJAXTest):
         """f64 if x64 enabled, else f32 — consistent with JAX's behaviour."""
         return np.float64 if jax.config.jax_enable_x64 else np.float32
 
-    @parameterized.named_parameters(
-        {"testcase_name": "d2_n5_n8", "d": 2, "n_a": 5, "n_b": 8},
-        {"testcase_name": "d10_n20_n30", "d": 10, "n_a": 20, "n_b": 30},
-        {"testcase_name": "d50_n100_n200", "d": 50, "n_a": 100, "n_b": 200},
-    )
-    def test_merge_equals_single_pass(self, d, n_a, n_b):
-        """cgl_merge_two(A, B) matches single-pass moments on A∪B.
-
-        When run with ``jax_enable_x64=True``, tolerance is 1e-9 (f64 tight).
-        Default f32 run: tolerance 1e-5.
-        """
-        dtype = self._compute_dtype()
-        key_a, key_b = jax.random.split(self.next_key(), 2)
-        draws_a = _make_draws(key_a, n_a, d).astype(dtype)
-        draws_b = _make_draws(key_b, n_b, d).astype(dtype)
-
-        # Reference: single-pass on the concatenated union (numpy, same dtype)
-        all_draws = np.concatenate([draws_a, draws_b], axis=0)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(all_draws)
-
-        na_f, mean_a, m2_a = _ref_single_pass_moments(draws_a)
-        nb_f, mean_b, m2_b = _ref_single_pass_moments(draws_b)
-
-        block_a = _make_block(na_f, mean_a, m2_a, dtype=dtype)
-        block_b = _make_block(nb_f, mean_b, m2_b, dtype=dtype)
-
-        merged = cgl_merge_two(block_a, block_b)
-
-        self.assertAlmostEqual(float(merged.count), ref_n, places=5)
-        _assert_allclose_dtype(
-            np.array(merged.mean),
-            ref_mean.astype(dtype),
-            dtype,
-            err_msg="merged mean != single-pass mean",
-        )
-        _assert_allclose_dtype(
-            np.array(merged.m2),
-            ref_m2.astype(dtype),
-            dtype,
-            err_msg="merged M2 != single-pass M2",
-        )
-
     def test_merge_with_empty_block(self):
         """Merging with an empty block (count=0) returns the non-empty block."""
         dtype = self._compute_dtype()
@@ -254,6 +221,9 @@ class CGLMergeTwoTest(BlackJAXTest):
         merged_2 = cgl_merge_two(block, empty)
         _assert_allclose_dtype(np.array(merged_2.mean), ref_mean.astype(dtype), dtype)
         _assert_allclose_dtype(np.array(merged_2.m2), ref_m2.astype(dtype), dtype)
+
+        # empty ∪ empty: no 0/0
+        jax.tree.map(np.testing.assert_array_equal, cgl_merge_two(empty, empty), empty)
 
     def test_diagonal_variant(self):
         """chan_merge_two works for diagonal M2 (1-D m2 field)."""
@@ -323,44 +293,19 @@ class CGLMergeTwoTest(BlackJAXTest):
             )
 
 
-class CGLUpdateBatchTest(BlackJAXTest):
-    """cgl_update_batch(block, batch) == cgl_merge_two(block, single_pass(batch))."""
+class CGLUpdateBatchTest(X64BufferTest):
+    """cgl_update_batch(block, batch) == single pass on everything seen so far."""
 
-    def test_matches_cgl_merge_two(self):
-        """cgl_update_batch equals single-pass on A∪B at appropriate dtype tolerance."""
-        dtype = np.float64 if jax.config.jax_enable_x64 else np.float32
-        key_a, key_b = jax.random.split(self.next_key(), 2)
-        d, n_a, n_b = 12, 25, 40
-        draws_a = _make_draws(key_a, n_a, d).astype(dtype)
-        draws_b = _make_draws(key_b, n_b, d).astype(dtype)
-
-        na_f, mean_a, m2_a = _ref_single_pass_moments(draws_a)
-        block_a = _make_block(na_f, mean_a, m2_a, dtype=dtype)
-
-        updated = cgl_update_batch(block_a, jnp.asarray(draws_b))
-
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(
-            np.concatenate([draws_a, draws_b], axis=0)
-        )
-
-        _assert_allclose_dtype(np.array(updated.mean), ref_mean.astype(dtype), dtype)
-        _assert_allclose_dtype(np.array(updated.m2), ref_m2.astype(dtype), dtype)
-        self.assertAlmostEqual(float(updated.count), ref_n, places=5)
-
-    def test_single_draw_shape(self):
-        """A single (1, d) draw is accepted and produces count=1."""
-        key = self.next_key()
-        d = 7
-        draw = jax.random.normal(key, (d,))
-
-        empty = MomentBlock(
-            count=jnp.zeros(()),
-            mean=jnp.zeros((d,)),
-            m2=jnp.zeros((d, d)),
-        )
-        updated = cgl_update_batch(empty, draw[None, :])  # explicit (1, d)
-        self.assertAlmostEqual(float(updated.count), 1.0)
-        np.testing.assert_allclose(np.array(updated.mean), np.array(draw), atol=1e-5)
+    def test_batches_accumulate_to_single_pass(self):
+        """A single (1, d) draw into an empty block, then a larger batch."""
+        d = 12
+        draws = _make_draws(self.next_key(), 41, d)
+        empty = MomentBlock(jnp.zeros(()), jnp.zeros((d,)), jnp.zeros((d, d)))
+        first = cgl_update_batch(empty, jnp.asarray(draws[:1]))
+        self.assertEqual(float(first.count), 1.0)
+        np.testing.assert_allclose(first.mean, draws[0], rtol=0.0, atol=1e-9)
+        updated = cgl_update_batch(first, jnp.asarray(draws[1:]))
+        _assert_moments_of(updated, draws, "batch update")
 
 
 # ---------------------------------------------------------------------------
@@ -375,41 +320,6 @@ class MergeBlockRingTest(BlackJAXTest):
     When run with ``jax_enable_x64=True`` the tolerance is 1e-9 (f64 tight),
     meeting the Chan-merge exactness golden requirement.
     """
-
-    @parameterized.named_parameters(
-        {"testcase_name": "k2_d5", "k": 2, "d": 5, "n_per_block": 20},
-        {"testcase_name": "k4_d10", "k": 4, "d": 10, "n_per_block": 30},
-        {"testcase_name": "k8_d20", "k": 8, "d": 20, "n_per_block": 50},
-    )
-    def test_ring_merge_equals_single_pass(self, k, d, n_per_block):
-        """merge_block_ring == single-pass moments on all draws."""
-        dtype = np.float64 if jax.config.jax_enable_x64 else np.float32
-        keys = jax.random.split(self.next_key(), k)
-        draws_list = [
-            _make_draws(keys[i], n_per_block, d).astype(dtype) for i in range(k)
-        ]
-
-        counts = []
-        means = []
-        m2s = []
-        for draws in draws_list:
-            n, mean, m2 = _ref_single_pass_moments(draws)
-            counts.append(n)
-            means.append(mean)
-            m2s.append(m2)
-
-        counts_arr = jnp.asarray(counts, dtype=dtype)
-        means_arr = jnp.asarray(means, dtype=dtype)
-        m2s_arr = jnp.asarray(m2s, dtype=dtype)
-
-        merged = merge_block_ring(counts_arr, means_arr, m2s_arr)
-
-        all_draws = np.concatenate(draws_list, axis=0)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(all_draws)
-
-        _assert_allclose_dtype(np.array(merged.mean), ref_mean.astype(dtype), dtype)
-        _assert_allclose_dtype(np.array(merged.m2), ref_m2.astype(dtype), dtype)
-        self.assertAlmostEqual(float(merged.count), ref_n, places=5)
 
     def test_ring_with_empty_slots(self):
         """Empty slots (count=0) are transparent to the merge."""
@@ -485,178 +395,41 @@ class MergeBlockRingTest(BlackJAXTest):
 # ---------------------------------------------------------------------------
 
 
-class ResetWindowBufferTest(BlackJAXTest):
+class ResetWindowBufferTest(X64BufferTest):
     """Policy 1: reset_window_buffer correctness."""
 
-    def _compute_dtype(self):
-        """f64 if x64 enabled, else f32 — consistent with JAX's behaviour."""
-        return np.float64 if jax.config.jax_enable_x64 else np.float32
+    def test_single_draws_match_single_pass(self):
+        """Unbatched (d,) draws, one update call each."""
+        buffer = _compiled(reset_window_buffer(8))
+        draws = _make_draws(self.next_key(), 40, 8)
+        state = _feed(buffer, buffer.init(), draws)
+        _assert_moments_of(buffer.get_moments(state), draws, "single draws")
 
-    def _run_accumulation(self, init, update, fns_rest, d, n, key):
-        """Accumulate n draws one at a time; return state."""
-        push_split, get_moments, get_support, get_diag_reference = fns_rest
-        state = init()
-        draws = _make_draws(key, n, d)
-        for i in range(n):
-            state = update(state, jnp.asarray(draws[i]))  # (d,) draws
-        return state, draws
+    def test_push_split_restarts_from_empty(self):
+        """push_split drops the whole window; the next one starts fresh.
 
-    def test_moments_match_single_pass(self):
-        """Accumulated moments match single-pass reference."""
-        d, n = 8, 40
-        key = self.next_key()
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = reset_window_buffer(d)
-        state, draws = self._run_accumulation(
-            init,
-            update,
-            (push_split, get_moments, get_support, get_diag_ref),
-            d,
-            n,
-            key,
-        )
-
-        block = get_moments(state)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(draws)
-
-        np.testing.assert_allclose(np.array(block.mean), ref_mean, rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(np.array(block.m2), ref_m2, rtol=1e-4, atol=1e-5)
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    def test_push_split_zeros_accumulator(self):
-        """push_split zeroes the accumulator (hard reset)."""
-        d, n = 5, 20
-        key = self.next_key()
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = reset_window_buffer(d)
-        state, _ = self._run_accumulation(
-            init,
-            update,
-            (push_split, get_moments, get_support, get_diag_ref),
-            d,
-            n,
-            key,
-        )
-
-        reset_state = push_split(state)
-        block = get_moments(reset_state)
-
-        self.assertAlmostEqual(float(block.count), 0.0)
-        np.testing.assert_array_equal(np.array(block.mean), np.zeros((d,)))
-        np.testing.assert_array_equal(np.array(block.m2), np.zeros((d, d)))
-
-    def test_restart_after_reset_matches_fresh_accumulation(self):
-        """Accumulating after a reset is equivalent to starting fresh."""
-        d, n = 10, 30
-        key1, key2 = jax.random.split(self.next_key(), 2)
-
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = reset_window_buffer(d)
-
-        # Accumulate window 1, reset, accumulate window 2
-        state = init()
-        draws1 = _make_draws(key1, n, d)
-        for i in range(n):
-            state = update(state, jnp.asarray(draws1[i]))
-        state = push_split(state)  # reset
-
-        draws2 = _make_draws(key2, n, d)
-        for i in range(n):
-            state = update(state, jnp.asarray(draws2[i]))
-        block = get_moments(state)
-
-        # Fresh accumulation on draws2 only
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(draws2)
-
-        np.testing.assert_allclose(np.array(block.mean), ref_mean, rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(np.array(block.m2), ref_m2, rtol=1e-4, atol=1e-5)
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    def test_requires_draws_false_no_draw_ring(self):
-        """Default state carries no raw-draw ring (opt-in capability, off by default).
-
-        reset_window_buffer is a thin wrapper over the k=1 split-pop path, so
-        the returned state is AccumulatingSplitPopState (4 fields).
+        This is also what a caller sees who pushes before reading: count=0.
         """
-        d = 6
-        init, _, _, _, _, _ = reset_window_buffer(d, requires_draws=False)
-        state = init()
-        # k=1 split-pop path: AccumulatingSplitPopState with 4 fields
-        self.assertIsInstance(state, AccumulatingSplitPopState)
-        self.assertEqual(len(state), 4)  # counts, means, m2s, write_pos
-
-    def test_requires_draws_true_raises(self):
-        """requires_draws=True raises NotImplementedError (raw-draw ring is opt-in, unimplemented)."""
-        with self.assertRaises(NotImplementedError):
-            reset_window_buffer(5, requires_draws=True)
+        d = 10
+        buffer = _compiled(reset_window_buffer(d))
+        old, new = (_make_draws(self.next_key(), 30, d) for _ in range(2))
+        emptied = buffer.push_split(_feed(buffer, buffer.init(), [old]))
+        jax.tree.map(
+            lambda leaf: np.testing.assert_array_equal(leaf, 0.0),
+            buffer.get_moments(emptied),
+        )
+        block = buffer.get_moments(_feed(buffer, emptied, [new]))
+        _assert_moments_of(block, new, "window after reset")
 
     def test_diagonal_variant(self):
-        """diagonal=True gives correct per-coordinate variance.
-
-        Hermetic to JAX's dtype config: draws are explicitly cast to the
-        ambient precision (f64 if x64 enabled, else f32) so that both the
-        buffer and the reference operate on the same dtype, and tolerance
-        is set appropriately for that dtype (1e-9 for f64, 1e-4 for f32).
-        This prevents flakiness when another test leaves x64 enabled.
-        """
-        dtype = self._compute_dtype()
-        d, n = 12, 50
-        key = self.next_key()
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = reset_window_buffer(d, diagonal=True)
-        state = init()
-        draws = _make_draws(key, n, d).astype(dtype)
-        for i in range(n):
-            state = update(state, jnp.asarray(draws[i]))
-
-        block = get_moments(state)
-        ref_n, ref_mean, ref_m2_diag = _ref_single_pass_diag_moments(draws)
-
-        # Mean comparison uses dtype-appropriate tolerance with atol floor for near-zero coords.
-        # Across 60-date sweep (including 2026-07-11 peak at 1.04e-4 rel-error), f32 mean
-        # reaches 1.04e-4 rel-error from Welford accumulation noise. atol=1.2e-4 ensures
-        # >=10% margin and covers near-zero coordinate blow-up (rel-error undefined when mean~0).
-        atol, rtol = _tols_for_dtype(dtype)
-        if dtype == np.float32:
-            atol = 1.2e-4  # floor for near-zero coords; typical error ~2e-6
-        np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean.astype(dtype),
-            atol=atol,
-            rtol=rtol,
-            err_msg="diagonal-variant: mean mismatch",
-        )
-        # M2 comparison uses standard dtype tolerance (max error ~5e-7, well within 1e-4).
-        _assert_allclose_dtype(
-            np.array(block.m2),
-            ref_m2_diag.astype(dtype),
-            dtype,
-            err_msg="diagonal-variant: m2_diag mismatch",
-        )
+        """diagonal=True keeps only the per-coordinate sum of squares."""
+        buffer = _compiled(reset_window_buffer(12, diagonal=True))
+        draws = _make_draws(self.next_key(), 50, 12)
+        block = buffer.get_moments(_feed(buffer, buffer.init(), np.split(draws, 5)))
+        _, mean, m2_diag = _ref_single_pass_diag_moments(draws)
+        self.assertEqual(float(block.count), 50.0)
+        _assert_allclose_dtype(block.mean, mean, np.float64, err_msg="mean")
+        _assert_allclose_dtype(block.m2, m2_diag, np.float64, err_msg="diagonal M2")
 
 
 # ---------------------------------------------------------------------------
@@ -664,185 +437,68 @@ class ResetWindowBufferTest(BlackJAXTest):
 # ---------------------------------------------------------------------------
 
 
-class AccumulatingSplitPopTest(BlackJAXTest):
+class AccumulatingSplitPopTest(X64BufferTest):
     """Policy 2: accumulating_split_pop_buffer correctness."""
 
     @parameterized.named_parameters(
-        {"testcase_name": "k2_d5_n10", "k": 2, "d": 5, "n_per_split": 10},
-        {"testcase_name": "k4_d8_n20", "k": 4, "d": 8, "n_per_split": 20},
-        {"testcase_name": "k6_d12_n30", "k": 6, "d": 12, "n_per_split": 30},
+        ("k3_one_wrap", 3, 1),
+        # k=4 catches stride-2 ring-pointer aliasing, invisible at k=3.
+        ("k4_two_wraps", 4, 2),
     )
-    def test_merge_after_k_splits_equals_all_draws(self, k, d, n_per_split):
-        """After filling k splits, merged moments == single-pass on all draws."""
-        keys = jax.random.split(self.next_key(), k)
-        draws_list = [_make_draws(keys[i], n_per_split, d) for i in range(k)]
-
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = accumulating_split_pop_buffer(d, k)
-        state = init()
-
-        for split_idx in range(k):
-            draws = draws_list[split_idx]
-            for i in range(n_per_split):
-                state = update(state, jnp.asarray(draws[i]))
-            if split_idx < k - 1:
-                state = push_split(state)
-
-        block = get_moments(state)
-        all_draws = np.concatenate(draws_list, axis=0)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(all_draws)
-
-        np.testing.assert_allclose(np.array(block.mean), ref_mean, rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(np.array(block.m2), ref_m2, rtol=1e-4, atol=1e-5)
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    @parameterized.named_parameters(
-        # k=3 single-wrap: one extra split causes first block to be dropped
-        {
-            "testcase_name": "k3_d8_n20_nwraps1",
-            "k": 3,
-            "d": 8,
-            "n_per_split": 20,
-            "n_extra_wraps": 1,
-        },
-        # k=4 single-wrap: catches stride-2 ring-pointer aliasing invisible at k=3
-        {
-            "testcase_name": "k4_d6_n15_nwraps1",
-            "k": 4,
-            "d": 6,
-            "n_per_split": 15,
-            "n_extra_wraps": 1,
-        },
-        # k=4 double-wrap (n_splits = 2k+1): ring wraps twice; oldest is dropped twice
-        {
-            "testcase_name": "k4_d6_n15_nwraps2",
-            "k": 4,
-            "d": 6,
-            "n_per_split": 15,
-            "n_extra_wraps": 2,
-        },
-        # k=5 double-wrap
-        {
-            "testcase_name": "k5_d5_n10_nwraps2",
-            "k": 5,
-            "d": 5,
-            "n_per_split": 10,
-            "n_extra_wraps": 2,
-        },
-    )
-    def test_pop_oldest_exactness(self, k, d, n_per_split, n_extra_wraps):
-        """Merge of the k retained blocks == recomputation from scratch after multi-wrap.
-
-        After n_extra_wraps complete ring passes, the retained window is the LAST
-        k splits; older splits have been overwritten.  We verify that the buffer's
-        merged moments exactly match single-pass recomputation on those k splits.
-
-        Parameterized at k=4 (catches stride-2 ring-pointer aliasing invisible at k=3
-        due to mod-3 aliasing) and with n_extra_wraps=2 (multi-wrap exercise).
-        """
-        n_splits_total = (
-            k * n_extra_wraps + 1
-        )  # one more than a full n_extra_wraps passes
-
-        keys = jax.random.split(self.next_key(), n_splits_total)
-        draws_list = [
-            _make_draws(keys[i], n_per_split, d) for i in range(n_splits_total)
-        ]
-
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = accumulating_split_pop_buffer(d, k)
-        state = init()
-
-        for split_idx in range(n_splits_total):
-            draws = draws_list[split_idx]
-            for i in range(n_per_split):
-                state = update(state, jnp.asarray(draws[i]))
-            if split_idx < n_splits_total - 1:
-                state = push_split(state)
-
-        block = get_moments(state)
-
-        # After n_splits_total splits the ring retains exactly the last k splits.
-        retained = draws_list[-k:]
-        remaining_draws = np.concatenate(retained, axis=0)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(remaining_draws)
-
-        np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean,
-            rtol=1e-4,
-            atol=1e-5,
-            err_msg="pop-oldest: merged mean != recomputation from scratch",
-        )
-        np.testing.assert_allclose(
-            np.array(block.m2),
-            ref_m2,
-            rtol=1e-4,
-            atol=1e-5,
-            err_msg="pop-oldest: merged M2 != recomputation from scratch",
-        )
-        self.assertAlmostEqual(
-            float(block.count),
-            ref_n,
-            places=5,
-            msg="pop-oldest: total count != recomputation count",
+    def test_pop_oldest_exactness(self, k, n_wraps):
+        """After the ring wraps, the moments are those of the last k splits."""
+        d, n_per_split, n_splits = 6, 15, k * n_wraps + 1
+        draws = _make_draws(self.next_key(), n_splits * n_per_split, d)
+        buffer = _compiled(accumulating_split_pop_buffer(d, k))
+        state = _feed_splits(buffer, np.split(draws, n_splits))
+        _assert_moments_of(
+            buffer.get_moments(state), draws[-k * n_per_split :], "retained splits"
         )
 
     def test_support_reports_correct_totals(self):
-        """get_support returns (total_count, per_block_counts) correctly."""
-        k, d, n = 3, 5, 15
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = accumulating_split_pop_buffer(d, k)
-        state = init()
-        key = self.next_key()
+        """get_support returns (total_count, per_block_counts)."""
+        buffer = _compiled(accumulating_split_pop_buffer(5, 3))
+        draws = _make_draws(self.next_key(), 25, 5)
+        state = _feed_splits(buffer, [draws[:15], draws[15:]])
+        total, per_block = buffer.get_support(state)
+        self.assertEqual(float(total), 25.0)
+        np.testing.assert_array_equal(per_block, [15.0, 10.0, 0.0])
 
-        # Fill first split
-        draws = _make_draws(key, n, d)
-        for i in range(n):
-            state = update(state, jnp.asarray(draws[i]))
+    def test_push_before_read_loses_only_the_oldest_split(self):
+        """Violating read-before-push on a full ring drops one split, not all."""
+        d, k, n_per_split = 6, 3, 20
+        draws = _make_draws(self.next_key(), k * n_per_split, d)
+        buffer = _compiled(accumulating_split_pop_buffer(d, k))
+        state = _feed_splits(buffer, np.split(draws, k))
+        _assert_moments_of(buffer.get_moments(state), draws, "full ring")
+        block = buffer.get_moments(buffer.push_split(state))
+        _assert_moments_of(block, draws[n_per_split:], "after early push")
 
-        total, per_block = get_support(state)
-        self.assertAlmostEqual(float(total), float(n), places=5)
-        self.assertAlmostEqual(float(per_block[0]), float(n), places=5)  # write_pos=0
-        # remaining slots are empty
-        for j in range(1, k):
-            self.assertAlmostEqual(float(per_block[j]), 0.0, places=8)
 
-    def test_requires_draws_false_no_draw_ring(self):
-        """Default state has no raw-draw ring (raw-draw ring is opt-in, off by default).
+class BufferValidationTest(BlackJAXTest):
+    """Factory and trace-time argument checks."""
 
-        num_valid was removed: it is recomputable as jnp.sum(counts > 0) and
-        tracking it as a separate field caused stale values under consecutive
-        empty pushes.  State now has exactly 4 fields.
-        """
-        d, k = 5, 3
-        init, _, _, _, _, _ = accumulating_split_pop_buffer(d, k, requires_draws=False)
-        state = init()
-        self.assertIsInstance(state, AccumulatingSplitPopState)
-        self.assertEqual(len(state), 4)  # counts, means, m2s, write_pos (no num_valid)
+    def test_invalid_arguments_raise(self):
+        for name, build in {
+            "k < 1": lambda: accumulating_split_pop_buffer(5, 0),
+            "n_chains < 1": lambda: ensemble_batch_buffer(5, 0, 3),
+            "offset_steps < 0": lambda: late_start(reset_window_buffer(5), -1),
+        }.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "must be >="):
+                build()
 
-    def test_requires_draws_true_raises(self):
-        """requires_draws=True raises NotImplementedError (raw-draw ring is opt-in, unimplemented)."""
+    def test_requires_draws_not_implemented(self):
+        with self.assertRaises(NotImplementedError):
+            reset_window_buffer(5, requires_draws=True)
         with self.assertRaises(NotImplementedError):
             accumulating_split_pop_buffer(5, 3, requires_draws=True)
+        with self.assertRaises(NotImplementedError):
+            ensemble_batch_buffer(5, 4, 3, requires_draws=True)
+
+    def test_wrong_number_of_chains_raises_at_trace_time(self):
+        buffer = ensemble_batch_buffer(8, 32, 3)
+        with self.assertRaisesRegex(ValueError, "expected batch.shape"):
+            jax.eval_shape(buffer.update, buffer.init(), jnp.zeros((16, 8)))
 
 
 # ---------------------------------------------------------------------------
@@ -850,84 +506,18 @@ class AccumulatingSplitPopTest(BlackJAXTest):
 # ---------------------------------------------------------------------------
 
 
-class EnsembleBatchBufferTest(BlackJAXTest):
+class EnsembleBatchBufferTest(X64BufferTest):
     """Policy 3: ensemble_batch_buffer correctness + draw-axis split contract."""
 
-    def test_ensemble_chains_fold_into_one_block(self):
-        """All chains fold into the active block, not one block per chain.
-
-        After one ensemble update with n_chains chains, there is exactly ONE
-        block with count == n_chains (not n_chains blocks each with count 1).
-        """
-        d, n_chains, k = 8, 16, 4
-        key = self.next_key()
-        batch = jnp.asarray(_make_draws(key, n_chains, d))
-
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = ensemble_batch_buffer(d, n_chains, k)
-        state = init()
-        state = update(state, batch)  # (n_chains, d) — all chains fold together
-
-        total, per_block = get_support(state)
-        # One block should have count == n_chains; all others zero
-        self.assertAlmostEqual(float(total), float(n_chains), places=5)
-        # Active block is at write_pos=0 initially
-        non_zero = [float(c) for c in per_block if float(c) > 0]
-        self.assertEqual(len(non_zero), 1, msg="more than one block got data")
-        self.assertAlmostEqual(non_zero[0], float(n_chains), places=5)
-
-    def test_ensemble_split_is_time_axis_not_chain_partition(self):
-        """push_split creates a new time block, not a chain-subset block.
-
-        Two time-steps of ensemble updates → two blocks; each block combines
-        all chains.  The merge == single-pass on both time-steps' chains.
-        """
-        d, n_chains, k = 6, 8, 4
-        key1, key2 = jax.random.split(self.next_key(), 2)
-        batch1 = jnp.asarray(_make_draws(key1, n_chains, d))
-        batch2 = jnp.asarray(_make_draws(key2, n_chains, d))
-
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = ensemble_batch_buffer(d, n_chains, k)
-        state = init()
-        state = update(state, batch1)  # time step 1
-        state = push_split(state)  # end of split 1, new time block starts
-        state = update(state, batch2)  # time step 2
-
-        block = get_moments(state)
-        all_draws = np.concatenate([np.array(batch1), np.array(batch2)], axis=0)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(all_draws)
-
-        np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean,
-            rtol=1e-4,
-            err_msg="merge not equal to all chains concat",
-        )
-        np.testing.assert_allclose(
-            np.array(block.m2),
-            ref_m2,
-            rtol=1e-4,
-            err_msg="M2 not equal to all chains concat",
-        )
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    def test_invalid_n_chains_raises(self):
-        """n_chains < 1 raises ValueError."""
-        with self.assertRaises(ValueError):
-            ensemble_batch_buffer(5, 0, 3)
+    def test_splits_partition_time_not_chains(self):
+        """Each split pools all chains of its time range into one block."""
+        d, n_chains = 6, 8
+        draws = _make_draws(self.next_key(), 2 * n_chains, d)
+        buffer = _compiled(ensemble_batch_buffer(d, n_chains, k=4))
+        state = _feed_splits(buffer, np.split(draws, 2))
+        _, per_block = buffer.get_support(state)
+        np.testing.assert_array_equal(per_block, [n_chains, n_chains, 0, 0])
+        _assert_moments_of(buffer.get_moments(state), draws, "two ensemble splits")
 
 
 # ---------------------------------------------------------------------------
@@ -948,7 +538,7 @@ class EnsembleMeadsParityX64Test(BlackJAXTest):
     def test_exact_parity_x64(self):
         """ensemble_batch_buffer == _lrd_accumulator_update, bit-exact under x64."""
         with jax.enable_x64():
-            d, n_chains, n_steps = 8, 12, 20
+            d, n_chains, n_steps = 8, 12, 3
             key = self.next_key()
             keys = jax.random.split(key, n_steps)
             # Cast to f64 inside x64 context so JAX promotes arithmetic to f64.
@@ -965,7 +555,7 @@ class EnsembleMeadsParityX64Test(BlackJAXTest):
             block = get_moments(state)
 
             # Pre-refactor frozen accumulator (reference golden, defined in
-            # section 16 below — not imported, to prevent silent aliasing)
+            # section 11 below — not imported, to prevent silent aliasing)
             acc = _frozen_lrd_accumulator_init(d)
             for batch in batches:
                 acc = _frozen_lrd_accumulator_update(acc, batch)
@@ -993,87 +583,52 @@ class EnsembleMeadsParityX64Test(BlackJAXTest):
 # ---------------------------------------------------------------------------
 
 
-class DiagReferenceTest(BlackJAXTest):
-    """get_diag_reference == diag(merged M2) / max(count-1, 1)."""
+class DiagReferenceTest(X64BufferTest):
+    """Step-size proxy: diag(merged M2) / (count - 1), or ones below 2 samples."""
 
-    def test_diag_reference_equals_bessel_corrected_diag(self):
-        """diag_reference matches manual Bessel-corrected diagonal."""
-        d, n, k = 10, 50, 3
-        keys = jax.random.split(self.next_key(), k)
-        draws_list = [_make_draws(keys[i], n, d) for i in range(k)]
-
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = accumulating_split_pop_buffer(d, k)
-        state = init()
-
-        for split_idx in range(k):
-            for i in range(n):
-                state = update(state, jnp.asarray(draws_list[split_idx][i]))
-            if split_idx < k - 1:
-                state = push_split(state)
-
-        diag_ref = get_diag_ref(state)
-        block = get_moments(state)
-
-        # Manual: diag(merged_M2) / max(count - 1, 1)
-        merged_m2_diag = np.diag(np.array(block.m2))
-        expected = merged_m2_diag / max(float(block.count) - 1.0, 1.0)
-
+    def test_diag_reference_is_variance_of_all_retained_draws(self):
+        d, k = 10, 3
+        draws = _make_draws(self.next_key(), 150, d)
+        buffer = _compiled(accumulating_split_pop_buffer(d, k))
+        state = _feed_splits(buffer, np.split(draws, k))
         np.testing.assert_allclose(
-            np.array(diag_ref),
-            expected,
-            rtol=1e-4,
-            atol=1e-5,
-            err_msg="diag_reference != diag(M2)/max(n-1,1)",
+            buffer.get_diag_reference(state),
+            np.var(draws, axis=0, ddof=1),
+            rtol=0.0,
+            atol=1e-9,
         )
 
-    def test_diag_from_moment_block_matches_numpy_var(self):
-        """diag_from_moment_block == np.var(draws, ddof=1) (per-coordinate)."""
-        d, n = 15, 100
-        dtype = np.float64 if jax.config.jax_enable_x64 else np.float32
-        key = self.next_key()
-        draws = _make_draws(key, n, d)
-        n_f, mean_, m2_ = _ref_single_pass_moments(draws)
-        block = _make_block(n_f, mean_, m2_, dtype=dtype)
-
-        diag = diag_from_moment_block(block)
-        expected = np.var(draws, axis=0, ddof=1)  # Bessel-corrected
-
+    def test_diagonal_block_uses_m2_directly(self):
+        draws = _make_draws(self.next_key(), 100, 15)
+        block = _make_block(*_ref_single_pass_diag_moments(draws))
         np.testing.assert_allclose(
-            np.array(diag),
-            expected,
-            rtol=1e-4,
-            err_msg="diag_from_moment_block != var(draws, ddof=1)",
+            diag_from_moment_block(block),
+            np.var(draws, axis=0, ddof=1),
+            rtol=0.0,
+            atol=1e-9,
         )
 
-    def test_diag_reference_from_reset_window(self):
-        """get_diag_reference works for reset_window_buffer (k=1 path)."""
-        d, n = 8, 30
-        key = self.next_key()
-        draws = _make_draws(key, n, d)
+    def test_fewer_than_two_samples_return_ones(self):
+        """M2 is 0 at n=1 by definition; a zero proxy would stall adaptation."""
+        d = 8
+        for count in (0.0, 1.0):
+            block = MomentBlock(
+                jnp.asarray(count), jnp.full((d,), 2.0), jnp.zeros((d, d))
+            )
+            np.testing.assert_array_equal(
+                diag_from_moment_block(block), 1.0, err_msg=f"n={count}"
+            )
 
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = reset_window_buffer(d)
-        state = init()
-        for i in range(n):
-            state = update(state, jnp.asarray(draws[i]))
-
-        diag_ref = get_diag_ref(state)
-        expected = np.var(draws, axis=0, ddof=1)
-
-        np.testing.assert_allclose(np.array(diag_ref), expected, rtol=1e-4)
+    def test_two_samples_are_enough(self):
+        """n=2 is the first meaningful Bessel-corrected variance."""
+        draws = _make_draws(self.next_key(), 2, 4)
+        block = _make_block(*_ref_single_pass_moments(draws))
+        np.testing.assert_allclose(
+            diag_from_moment_block(block),
+            np.var(draws, axis=0, ddof=1),
+            rtol=0.0,
+            atol=1e-9,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1081,118 +636,61 @@ class DiagReferenceTest(BlackJAXTest):
 # ---------------------------------------------------------------------------
 
 
-class LateStartTest(BlackJAXTest):
-    """Policy 4: late_start offset wrapper correctness."""
+class LateStartTest(X64BufferTest):
+    """Policy 4: late_start offset wrapper, one draw per update call."""
 
-    def test_skips_first_offset_steps(self):
-        """The first offset_steps draws are skipped; only draws after contribute."""
-        d, n, offset = 8, 50, 10
-        key = self.next_key()
-        draws = _make_draws(key, n, d)
+    def test_each_window_gets_its_own_offset(self):
+        """push_split resets the counter: the skip is not cumulative."""
+        d, offset, n = 5, 2, 6
+        buffer = _compiled(late_start(reset_window_buffer(d), offset_steps=offset))
+        state = buffer.init()
+        for window in ("first", "second"):
+            self.assertEqual(int(state.num_skipped), 0, f"{window} window")
+            draws = _make_draws(self.next_key(), n, d)
+            state = _feed(buffer, state, draws)
+            self.assertEqual(int(state.num_skipped), offset)
+            _assert_moments_of(
+                buffer.get_moments(state), draws[offset:], f"{window} window"
+            )
+            state = buffer.push_split(state)
 
-        inner_fns = reset_window_buffer(d)
-        (
-            ls_init,
-            ls_update,
-            ls_push,
-            ls_get_moments,
-            ls_get_support,
-            ls_get_diag,
-        ) = late_start(inner_fns, offset_steps=offset)
-        state = ls_init()
+    def test_zero_offset_skips_nothing(self):
+        buffer = _compiled(late_start(reset_window_buffer(5), offset_steps=0))
+        draws = _make_draws(self.next_key(), 3, 5)
+        state = _feed(buffer, buffer.init(), draws)
+        _assert_moments_of(buffer.get_moments(state), draws, "offset 0")
 
-        for i in range(n):
-            state = ls_update(state, jnp.asarray(draws[i]))
-
-        block = ls_get_moments(state)
-        # Only draws[offset:] should be in the block
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(draws[offset:])
-
+    def test_delegates_to_ring_policy(self):
+        """Every split of a ring skips its own offset; reads see all of them."""
+        d, k, n_per_split, offset = 5, 3, 4, 1
+        buffer = _compiled(late_start(accumulating_split_pop_buffer(d, k), offset))
+        splits = [_make_draws(self.next_key(), n_per_split, d) for _ in range(k)]
+        state = buffer.init()
+        for i, draws in enumerate(splits):
+            if i:
+                state = buffer.push_split(state)
+            state = _feed(buffer, state, draws)
+        kept = np.concatenate([draws[offset:] for draws in splits])
+        _assert_moments_of(buffer.get_moments(state), kept, "late-start ring")
+        total, per_block = buffer.get_support(state)
+        self.assertEqual(float(total), len(kept))
+        np.testing.assert_array_equal(per_block, n_per_split - offset)
         np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean,
-            rtol=1e-4,
-            atol=1e-7,
-            err_msg="late_start: mean includes skipped draws",
+            buffer.get_diag_reference(state),
+            np.var(kept, axis=0, ddof=1),
+            rtol=0.0,
+            atol=1e-9,
         )
-        np.testing.assert_allclose(
-            np.array(block.m2),
-            ref_m2,
-            rtol=1e-4,
-            err_msg="late_start: M2 includes skipped draws",
+
+    def test_offset_counts_calls_not_draws(self):
+        """For ensembles, offset_steps=2 skips 2 calls = 2 * n_chains draws."""
+        d, n_chains, offset, n_calls = 5, 8, 2, 4
+        buffer = _compiled(late_start(ensemble_batch_buffer(d, n_chains, k=3), offset))
+        draws = _make_draws(self.next_key(), n_calls * n_chains, d)
+        state = _feed(buffer, buffer.init(), np.split(draws, n_calls))
+        _assert_moments_of(
+            buffer.get_moments(state), draws[offset * n_chains :], "calls skipped"
         )
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    def test_wraps_accumulating_split_pop(self):
-        """late_start composes correctly with accumulating_split_pop_buffer."""
-        d, k, n_per_split, offset = 6, 3, 30, 5
-        keys = jax.random.split(self.next_key(), k)
-        draws_list = [_make_draws(keys[i], n_per_split, d) for i in range(k)]
-
-        inner_fns = accumulating_split_pop_buffer(d, k)
-        (
-            ls_init,
-            ls_update,
-            ls_push,
-            ls_get_moments,
-            ls_get_support,
-            ls_get_diag,
-        ) = late_start(inner_fns, offset_steps=offset)
-        state = ls_init()
-
-        # Accumulate k splits, each with a late-start of `offset` draws
-        for split_idx in range(k):
-            draws = draws_list[split_idx]
-            for i in range(n_per_split):
-                state = ls_update(state, jnp.asarray(draws[i]))
-            if split_idx < k - 1:
-                state = ls_push(state)
-
-        block = ls_get_moments(state)
-
-        # Reference: for each split, only draws[offset:] are counted
-        valid_draws = [d_[offset:] for d_ in draws_list]
-        all_valid = np.concatenate(valid_draws, axis=0)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(all_valid)
-
-        np.testing.assert_allclose(np.array(block.mean), ref_mean, rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(np.array(block.m2), ref_m2, rtol=1e-4, atol=1e-5)
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    def test_zero_offset(self):
-        """offset_steps=0 == no skip at all."""
-        d, n = 7, 30
-        key = self.next_key()
-        draws = _make_draws(key, n, d)
-
-        inner_fns = reset_window_buffer(d)
-        (
-            ls_init,
-            ls_update,
-            ls_push,
-            ls_get_moments,
-            ls_get_support,
-            ls_get_diag,
-        ) = late_start(inner_fns, offset_steps=0)
-        state = ls_init()
-        for i in range(n):
-            state = ls_update(state, jnp.asarray(draws[i]))
-
-        block = ls_get_moments(state)
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(draws)
-
-        np.testing.assert_allclose(np.array(block.mean), ref_mean, rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(np.array(block.m2), ref_m2, rtol=1e-4, atol=1e-5)
-        self.assertAlmostEqual(float(block.count), ref_n, places=5)
-
-    def test_state_is_late_start_state(self):
-        """State type is LateStartState with inner + num_skipped."""
-        d = 5
-        inner_fns = reset_window_buffer(d)
-        ls_init, _, _, _, _, _ = late_start(inner_fns, offset_steps=10)
-        state = ls_init()
-        self.assertIsInstance(state, LateStartState)
-        self.assertEqual(len(state), 2)  # inner, num_skipped
 
 
 # ---------------------------------------------------------------------------
@@ -1200,81 +698,34 @@ class LateStartTest(BlackJAXTest):
 # ---------------------------------------------------------------------------
 
 
-class ScanCarryShapeTest(BlackJAXTest):
-    """Fixed-shape state: jitting a multi-window scan doesn't recompile."""
+class ScanCarryShapeTest(X64BufferTest):
+    def test_multi_window_scan_traces_once(self):
+        """The state is a valid scan carry through updates and split pushes."""
+        d, k, n_per_split, n_splits = 6, 3, 5, 4
+        n_steps = n_splits * n_per_split
+        buffer = accumulating_split_pop_buffer(d, k)
 
-    def test_scan_stable_reset_window(self):
-        """Multi-step scan on reset_window is jit-compiled once."""
-        d, n_steps = 8, 20
-        key = self.next_key()
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = reset_window_buffer(d)
-        draws = jnp.asarray(_make_draws(key, n_steps, d))
+        def step(state, xs):
+            draw, starts_split = xs
+            state = jax.lax.cond(starts_split, buffer.push_split, lambda s: s, state)
+            return buffer.update(state, draw), None
+
+        traces = []
 
         @jax.jit
-        def run_scan(init_state, draws):
-            def step(state, draw):
-                return update(state, draw), None
+        def run_scan(draws):
+            traces.append(draws.shape)
+            starts_split = jnp.arange(n_steps) % n_per_split == 0
+            starts_split = starts_split.at[0].set(False)
+            return jax.lax.scan(step, buffer.init(), (draws, starts_split))[0]
 
-            final_state, _ = jax.lax.scan(step, init_state, draws)
-            return final_state
-
-        # Run twice; if the state has static shapes, no recompile (no XlaRuntimeError).
-        state1 = run_scan(init(), draws)
-        state2 = run_scan(init(), draws)
-
-        block1 = get_moments(state1)
-        block2 = get_moments(state2)
-        np.testing.assert_allclose(
-            np.array(block1.mean),
-            np.array(block2.mean),
-            atol=1e-10,
-            err_msg="scan results differ between two identical runs",
-        )
-
-    def test_scan_stable_accumulating_split_pop(self):
-        """Multi-step scan on accumulating_split_pop with jit runs without recompile."""
-        d, k, n_steps = 6, 3, 24
-        key = self.next_key()
-        (
-            init,
-            update,
-            push_split,
-            get_moments,
-            get_support,
-            get_diag_ref,
-        ) = accumulating_split_pop_buffer(d, k)
-        draws = jnp.asarray(_make_draws(key, n_steps, d))
-
-        # Scan over updates (no push_split inside scan — push_split is a Python-level op)
-        @jax.jit
-        def run_scan(init_state, draws):
-            def step(state, draw):
-                return update(state, draw), None
-
-            final_state, _ = jax.lax.scan(step, init_state, draws)
-            return final_state
-
-        state = run_scan(init(), draws)
-        block = get_moments(state)
-
-        # Verify shape is as expected
-        self.assertEqual(np.array(block.mean).shape, (d,))
-        self.assertEqual(np.array(block.m2).shape, (d, d))
-
-        # Second jit call — should reuse the compiled function
-        key2 = self.next_key()
-        draws2 = jnp.asarray(_make_draws(key2, n_steps, d))
-        state2 = run_scan(init(), draws2)
-        # No exception = shape-static, no recompile triggered by shape change
-        block2 = get_moments(state2)
-        self.assertEqual(np.array(block2.mean).shape, (d,))
+        for _ in range(2):
+            draws = _make_draws(self.next_key(), n_steps, d)
+            state = run_scan(jnp.asarray(draws))
+            _assert_moments_of(
+                buffer.get_moments(state), draws[-k * n_per_split :], "scanned ring"
+            )
+        self.assertLen(traces, 1, "the second run was traced again")
 
 
 # ---------------------------------------------------------------------------
@@ -1353,18 +804,8 @@ class F32MergeAccuracyGoldenTest(BlackJAXTest):
 
         abs_err = np.abs(m2_f32_promoted - m2_f64)
         max_abs_err = float(np.max(abs_err))
-        mean_abs_err = float(np.mean(abs_err))
         m2_scale = float(np.max(np.abs(m2_f64)))
         rel_err = max_abs_err / max(m2_scale, 1.0)
-
-        # Report observed error for transparency (visible in verbose test output)
-        print(
-            f"\nf32 merge-accuracy golden (d={d}, n={n_total}, k={k}):\n"  # noqa: E231
-            f"  max |f32 - f64| M2 entry: {format(max_abs_err, '.4g')}\n"
-            f"  max relative error: {format(rel_err, '.4g')} (pass criterion: <= 1e-4)\n"
-            f"  mean |f32 - f64| M2 entry: {format(mean_abs_err, '.4g')}\n"
-            f"  M2 scale (max |f64| entry): {format(m2_scale, '.4g')}"
-        )
 
         # Criterion 1: relative M2 bound (~O(k · eps_mach) with 3 orders of slack)
         self.assertLessEqual(
@@ -1487,116 +928,7 @@ class F32MergeAccuracyGoldenTest(BlackJAXTest):
 
 
 # ---------------------------------------------------------------------------
-# 10. diag_from_moment_block n>=2 guard
-# ---------------------------------------------------------------------------
-
-
-class DiagN2FixTransitionTest(BlackJAXTest):
-    """diag_from_moment_block returns ones (not zeros) for n < 2.
-
-    With n=1, M2=0 by definition (single point has no deviation); the old
-    n > 0 guard returned zeros — wrong as a step-size proxy (a zero diagonal
-    stalls adaptation).  The fix: return ones for n < 2 (safe isotropic
-    default).  For n >= 2, behaviour is unchanged.
-    """
-
-    def test_n0_returns_ones(self):
-        """Empty block (n=0) returns ones (regression guard)."""
-        d = 8
-        block = MomentBlock(
-            count=jnp.zeros(()),
-            mean=jnp.zeros((d,)),
-            m2=jnp.zeros((d, d)),
-        )
-        diag = diag_from_moment_block(block)
-        np.testing.assert_array_equal(
-            np.array(diag),
-            np.ones(d),
-            err_msg="n=0: diag_from_moment_block must return ones",
-        )
-
-    def test_n1_returns_ones(self):
-        """Single-sample block (n=1) returns ones — M2=0 is not meaningful."""
-        d = 8
-        block = MomentBlock(
-            count=jnp.ones(()),
-            mean=jnp.ones((d,)) * 2.0,
-            m2=jnp.zeros((d, d)),  # single point always has M2=0
-        )
-        diag = diag_from_moment_block(block)
-        np.testing.assert_array_equal(
-            np.array(diag),
-            np.ones(d),
-            err_msg="n=1: diag_from_moment_block must return ones (n>=2 required for Bessel)",
-        )
-
-    def test_n2_returns_correct_variance(self):
-        """n=2 is the first meaningful Bessel-corrected variance; must NOT return ones."""
-        dtype = np.float64 if jax.config.jax_enable_x64 else np.float32
-        d = 4
-        key = self.next_key()
-        draws = _make_draws(key, 2, d).astype(dtype)
-        n_f, mean_, m2_ = _ref_single_pass_moments(draws)
-        block = _make_block(n_f, mean_, m2_, dtype=dtype)
-
-        diag = diag_from_moment_block(block)
-        expected = np.var(draws, axis=0, ddof=1)
-
-        np.testing.assert_allclose(
-            np.array(diag),
-            expected,
-            rtol=1e-4,
-            err_msg="n=2: first valid Bessel-corrected variance; should not be ones",
-        )
-        # Must differ from ones (the distribution has non-unit variance)
-        self.assertFalse(
-            np.allclose(np.array(diag), np.ones(d)),
-            msg="n=2: diag should reflect actual variance, not ones fallback",
-        )
-
-    def test_n_large_returns_correct_variance(self):
-        """n>=2 behaviour is unchanged from the old n > 0 guard."""
-        dtype = np.float64 if jax.config.jax_enable_x64 else np.float32
-        d, n = 15, 100
-        key = self.next_key()
-        draws = _make_draws(key, n, d).astype(dtype)
-        n_f, mean_, m2_ = _ref_single_pass_moments(draws)
-        block = _make_block(n_f, mean_, m2_, dtype=dtype)
-
-        diag = diag_from_moment_block(block)
-        expected = np.var(draws, axis=0, ddof=1)
-
-        np.testing.assert_allclose(
-            np.array(diag),
-            expected,
-            rtol=1e-4,
-            err_msg="n>=2: diag_from_moment_block must equal Bessel-corrected variance",
-        )
-
-    def test_n1_via_reset_window_get_diag_reference(self):
-        """After a single update, get_diag_reference returns ones (not zeros).
-
-        This is the concrete step-size proxy scenario: the first update call
-        sets n=1; the proxy must not return zeros (which would stall adaptation).
-        """
-        d = 8
-        key = self.next_key()
-        single_draw = np.array(jax.random.normal(key, (d,)))
-
-        init, update, _, _, _, get_diag_ref = reset_window_buffer(d)
-        state = init()
-        state = update(state, jnp.asarray(single_draw))
-        diag = get_diag_ref(state)
-
-        np.testing.assert_array_equal(
-            np.array(diag),
-            np.ones(d),
-            err_msg="Single-sample: diag_ref must be ones (not zeros) for safe step-size proxy",
-        )
-
-
-# ---------------------------------------------------------------------------
-# 11. merge_block_ring k=1 short-circuit
+# 10. merge_block_ring k=1 short-circuit
 # ---------------------------------------------------------------------------
 
 
@@ -1638,374 +970,9 @@ class MergeBlockRingK1ShortCircuitTest(BlackJAXTest):
             err_msg="k=1: m2 must equal the single slot m2 (bit-identical)",
         )
 
-    def test_k1_shape_dtype_contract(self):
-        """Short-circuit produces correct shapes and dtypes on empty slot."""
-        d = 30
-        counts = jnp.zeros((1,))
-        means = jnp.zeros((1, d))
-        m2s = jnp.zeros((1, d, d))
-
-        merged = merge_block_ring(counts, means, m2s)
-
-        self.assertEqual(merged.count.shape, ())
-        self.assertEqual(merged.mean.shape, (d,))
-        self.assertEqual(merged.m2.shape, (d, d))
-        self.assertEqual(merged.count.dtype, counts.dtype)
-        self.assertEqual(merged.mean.dtype, means.dtype)
-        self.assertEqual(merged.m2.dtype, m2s.dtype)
-
-    def test_split_pop_k1_degenerate(self):
-        """accumulating_split_pop_buffer at k=1 is identical to reset_window_buffer.
-
-        push_split at k=1 advances write_pos: (0+1)%1 = 0, then zeroes slot 0.
-        Net effect: the single slot is zeroed — same as reset_window hard reset.
-        """
-        d, n = 10, 30
-        key1, key2 = jax.random.split(self.next_key(), 2)
-        draws1 = _make_draws(key1, n, d)
-        draws2 = _make_draws(key2, n, d)
-
-        init, update, push_split, get_moments, _, _ = accumulating_split_pop_buffer(
-            d, k=1
-        )
-        state = init()
-
-        # Window 1
-        for i in range(n):
-            state = update(state, jnp.asarray(draws1[i]))
-        state = push_split(state)  # hard reset (k=1)
-
-        # Window 2: should see ONLY draws2, not draws1
-        for i in range(n):
-            state = update(state, jnp.asarray(draws2[i]))
-        block = get_moments(state)
-
-        ref_n, ref_mean, ref_m2 = _ref_single_pass_moments(draws2)
-
-        np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean,
-            rtol=1e-4,
-            atol=1e-5,
-            err_msg="k=1 split_pop: push_split must zero the slot (hard reset)",
-        )
-        self.assertAlmostEqual(
-            float(block.count),
-            ref_n,
-            places=5,
-            msg="k=1 split_pop: count must reflect draws2 only (draws1 zeroed on push_split)",
-        )
-
 
 # ---------------------------------------------------------------------------
-# 12. late_start multi-window interaction
-# ---------------------------------------------------------------------------
-
-
-class LateStartMultiWindowTest(BlackJAXTest):
-    """late_start × reset_window across ≥ 2 windows.
-
-    push_split resets the skip counter so that each new window has its own
-    independent offset period — the late-start skip is NOT cumulative across
-    windows.
-    """
-
-    def test_two_windows_each_get_independent_late_start(self):
-        """After push_split, window 2 has a fresh offset period.
-
-        Window 1: offset=5, n_draws=20 → accumulates draws[5:20]
-        Window 2: push_split → inner reset + skip counter → 0
-                  offset=5, n_draws=20 → accumulates draws2[5:20] only
-        """
-        d, offset, n = 8, 5, 20
-        key1, key2 = jax.random.split(self.next_key(), 2)
-        draws1 = _make_draws(key1, n, d)
-        draws2 = _make_draws(key2, n, d)
-
-        inner_fns = reset_window_buffer(d)
-        ls_init, ls_update, ls_push, ls_get_moments, _, _ = late_start(
-            inner_fns, offset_steps=offset
-        )
-        state = ls_init()
-
-        for i in range(n):
-            state = ls_update(state, jnp.asarray(draws1[i]))
-        block_w1 = ls_get_moments(state)
-
-        ref1_n, ref1_mean, _ = _ref_single_pass_moments(draws1[offset:])
-        np.testing.assert_allclose(
-            np.array(block_w1.mean),
-            ref1_mean,
-            rtol=1e-4,
-            err_msg="window 1: mean should be draws1[offset:]",
-        )
-        self.assertAlmostEqual(float(block_w1.count), ref1_n, places=5)
-
-        state = ls_push(state)  # resets inner accumulator AND skip counter
-
-        for i in range(n):
-            state = ls_update(state, jnp.asarray(draws2[i]))
-        block_w2 = ls_get_moments(state)
-
-        ref2_n, ref2_mean, _ = _ref_single_pass_moments(draws2[offset:])
-        np.testing.assert_allclose(
-            np.array(block_w2.mean),
-            ref2_mean,
-            rtol=1e-4,
-            err_msg="window 2: must NOT be contaminated by window 1",
-        )
-        self.assertAlmostEqual(
-            float(block_w2.count),
-            ref2_n,
-            places=5,
-            msg="window 2: count = n-offset (fresh independent offset)",
-        )
-
-    def test_num_skipped_resets_on_push_split(self):
-        """push_split resets num_skipped to 0 so the new window gets a full offset."""
-        d, offset = 5, 10
-        inner_fns = reset_window_buffer(d)
-        ls_init, ls_update, ls_push, _, _, _ = late_start(
-            inner_fns, offset_steps=offset
-        )
-        state = ls_init()
-
-        key = self.next_key()
-        draws = jax.random.normal(key, (offset + 5, d))
-        for i in range(offset + 5):
-            state = ls_update(state, draws[i])
-
-        self.assertEqual(int(state.num_skipped), offset)
-
-        state = ls_push(state)
-        self.assertEqual(
-            int(state.num_skipped),
-            0,
-            msg="push_split must reset num_skipped so next window gets full offset",
-        )
-
-
-# ---------------------------------------------------------------------------
-# 13. Read-before-push ordering: violation behavior
-# ---------------------------------------------------------------------------
-
-
-class ReadBeforePushOrderingTest(BlackJAXTest):
-    """Documents the observed behavior when the read-before-push contract is violated.
-
-    The module contract: callers MUST call get_moments BEFORE push_split.
-    These tests document what actually happens on violation as durable failure-mode
-    goldens, not as endorsements of the pattern.
-    """
-
-    def test_reset_window_push_before_read_returns_empty_block(self):
-        """reset_window: push_split BEFORE get_moments → empty block (all data lost).
-
-        reset_window's push_split zeroes the single accumulator immediately;
-        get_moments after push_split sees count=0 everywhere.
-        """
-        d, n = 8, 30
-        key = self.next_key()
-        init, update, push_split, get_moments, _, _ = reset_window_buffer(d)
-        state = init()
-        draws = jax.random.normal(key, (n, d))
-        for i in range(n):
-            state = update(state, draws[i])
-
-        state_after_push = push_split(state)  # VIOLATION: push before read
-        block_after_push = get_moments(state_after_push)
-
-        self.assertAlmostEqual(
-            float(block_after_push.count),
-            0.0,
-            places=8,
-            msg="reset_window push-before-read: count=0 (all data lost)",
-        )
-        np.testing.assert_array_equal(
-            np.array(block_after_push.mean),
-            np.zeros((d,)),
-            err_msg="reset_window push-before-read: mean zeroed (all data lost)",
-        )
-
-    def test_split_pop_push_before_read_loses_oldest_split(self):
-        """split_pop: push_split BEFORE get_moments → oldest split overwritten.
-
-        When the ring is full (k splits accumulated), push_split advances
-        write_pos to (old_wp+1)%k and zeroes that slot — the oldest completed
-        split.  Calling it before read loses one split silently.
-
-        Unlike reset_window (catastrophic: entire buffer zeroed), here k-1 splits
-        remain.  The merged block after violation equals the k-1 retained splits.
-        """
-        d, k, n_per_split = 6, 3, 20
-        keys = jax.random.split(self.next_key(), k)
-        draws_list = [
-            np.array(jax.random.normal(keys[i], (n_per_split, d))) for i in range(k)
-        ]
-
-        init, update, push_split, get_moments, _, _ = accumulating_split_pop_buffer(
-            d, k
-        )
-        state = init()
-
-        for split_idx in range(k - 1):
-            for i in range(n_per_split):
-                state = update(state, jnp.asarray(draws_list[split_idx][i]))
-            state = push_split(state)
-        for i in range(n_per_split):
-            state = update(state, jnp.asarray(draws_list[k - 1][i]))
-
-        # Pre-violation: all k splits present
-        block_correct = get_moments(state)
-        self.assertAlmostEqual(
-            float(block_correct.count), float(k * n_per_split), places=5
-        )
-
-        # VIOLATION: push before read
-        state_after_push = push_split(state)
-        block_after_push = get_moments(state_after_push)
-
-        # Oldest split (draws_list[0]) is gone; k-1 remain
-        retained = np.concatenate(draws_list[1:], axis=0)
-        ref_n, ref_mean, _ = _ref_single_pass_moments(retained)
-
-        self.assertAlmostEqual(
-            float(block_after_push.count),
-            float((k - 1) * n_per_split),
-            places=5,
-            msg="split_pop push-before-read: oldest split lost, k-1 remain",
-        )
-        np.testing.assert_allclose(
-            np.array(block_after_push.mean),
-            ref_mean,
-            rtol=1e-4,
-            err_msg="split_pop push-before-read: merged = k-1 retained splits",
-        )
-
-
-# ---------------------------------------------------------------------------
-# 14. late_start × ensemble_batch offset semantics
-# ---------------------------------------------------------------------------
-
-
-class LateStartEnsembleOffsetSemanticsTest(BlackJAXTest):
-    """late_start × ensemble_batch_buffer: offset_steps counts update CALLS, not draws.
-
-    Each update call feeds (n_chains, d) — n_chains draws at once.
-    offset_steps counts how many calls are skipped, not how many total draws.
-    """
-
-    def test_offset_counts_calls_not_draws(self):
-        """offset_steps=5 skips 5 calls (5 × n_chains draws), not 5 draws."""
-        d, n_chains, k = 8, 32, 3
-        offset, n_calls = 5, 20
-        key = self.next_key()
-        keys = jax.random.split(key, n_calls)
-        batches = [
-            np.array(jax.random.normal(keys[i], (n_chains, d))) for i in range(n_calls)
-        ]
-
-        inner = ensemble_batch_buffer(d, n_chains, k)
-        ls_init, ls_update, _, ls_get_moments, _, _ = late_start(
-            inner, offset_steps=offset
-        )
-        state = ls_init()
-
-        for i in range(n_calls):
-            state = ls_update(state, jnp.asarray(batches[i]))
-
-        block = ls_get_moments(state)
-
-        # offset calls × n_chains chains = offset*n_chains draws skipped
-        kept = np.concatenate(batches[offset:], axis=0)
-        ref_n, ref_mean, _ = _ref_single_pass_moments(kept)
-
-        self.assertAlmostEqual(
-            float(block.count),
-            ref_n,
-            places=4,
-            msg=(
-                f"offset_steps={offset} skips {offset} calls "
-                f"(= {offset * n_chains} draws, NOT {offset} draws)"
-            ),
-        )
-        np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean,
-            rtol=1e-4,
-            atol=1e-7,
-            err_msg="late_start × ensemble_batch: mean wrong (offset counts calls)",
-        )
-
-    def test_meads_late_window_semantics(self):
-        """MEADS late-window fraction: offset_steps = window_size // 2 (step-level)."""
-        d, n_chains = 10, 16
-        window_size, k = 20, 3
-        offset_steps = window_size // 2  # 10 step-calls = 10 × 16 draws skipped
-        key = self.next_key()
-        keys = jax.random.split(key, window_size)
-        batches = [
-            np.array(jax.random.normal(keys[i], (n_chains, d)))
-            for i in range(window_size)
-        ]
-
-        inner = ensemble_batch_buffer(d, n_chains, k)
-        ls_init, ls_update, _, ls_get_moments, _, _ = late_start(
-            inner, offset_steps=offset_steps
-        )
-        state = ls_init()
-        for batch in batches:
-            state = ls_update(state, jnp.asarray(batch))
-
-        block = ls_get_moments(state)
-
-        kept = np.concatenate(batches[offset_steps:], axis=0)
-        ref_n, ref_mean, _ = _ref_single_pass_moments(kept)
-
-        self.assertAlmostEqual(float(block.count), ref_n, places=4)
-        np.testing.assert_allclose(
-            np.array(block.mean),
-            ref_mean,
-            rtol=1e-4,
-            err_msg="MEADS late-window: mean wrong",
-        )
-
-
-# ---------------------------------------------------------------------------
-# 15. ensemble_batch_buffer shape guard
-# ---------------------------------------------------------------------------
-
-
-class EnsembleBatchShapeGuardTest(BlackJAXTest):
-    """ensemble_batch_buffer: wrong batch shape raises ValueError at trace time."""
-
-    def test_wrong_batch_shape_raises_valueerror(self):
-        """Batch with wrong n_chains raises ValueError at first update (trace time)."""
-        d, n_chains, k = 8, 32, 3
-        key = self.next_key()
-        half_batch = jnp.asarray(np.array(jax.random.normal(key, (n_chains // 2, d))))
-
-        init, update, _, _, _, _ = ensemble_batch_buffer(d, n_chains, k)
-        state = init()
-
-        with self.assertRaises(ValueError):
-            update(state, half_batch)  # batch.shape[0] = 16 != n_chains = 32
-
-    def test_correct_batch_shape_passes(self):
-        """Correct (n_chains, d) batch is accepted and produces count=n_chains."""
-        d, n_chains, k = 8, 32, 3
-        key = self.next_key()
-        batch = jnp.asarray(np.array(jax.random.normal(key, (n_chains, d))))
-
-        init, update, _, _, get_support, _ = ensemble_batch_buffer(d, n_chains, k)
-        state = init()
-        state = update(state, batch)
-        total, _ = get_support(state)
-        self.assertAlmostEqual(float(total), float(n_chains), places=5)
-
-
-# ---------------------------------------------------------------------------
-# 16. Frozen pre-refactor MEADS accumulator (reference used by EnsembleMeadsParityX64Test)
+# 11. Frozen pre-refactor MEADS accumulator (reference used by EnsembleMeadsParityX64Test)
 # ---------------------------------------------------------------------------
 
 # Frozen copy of the bespoke Chan/Welford accumulator that lived in

@@ -72,6 +72,7 @@ def init(
 
 def _metric_from_momentum_inverse_scale(
     momentum_inverse_scale: ArrayLikeTree | metrics.MetricTypes,
+    position: ArrayLikeTree | None = None,
 ) -> metrics.Metric:
     """Build the momentum ``Metric`` from ``momentum_inverse_scale``.
 
@@ -80,7 +81,8 @@ def _metric_from_momentum_inverse_scale(
     straight to ``default_metric`` -- like ``inverse_mass_matrix`` in hmc/nuts.
     The legacy scalar / 1-D / position-shaped-pytree form is a per-dimension
     inverse *scale* (used by MEADS): squared elementwise into an inverse
-    variance first, preserved bit-for-bit.
+    variance first, preserved bit-for-bit. An array with the shape of an array
+    ``position`` is such a scale, also when the position is a matrix.
     """
     x = momentum_inverse_scale
     if (
@@ -91,7 +93,11 @@ def _metric_from_momentum_inverse_scale(
         # is what actually rules out non-array pytrees here, not the type
         # system; the cast documents that once ndim is present, x is a rich
         # MetricTypes value (a dense array), not an arbitrary pytree.
-        or (hasattr(x, "ndim") and cast(Any, x).ndim >= 2)
+        or (
+            hasattr(x, "ndim")
+            and cast(Any, x).ndim >= 2
+            and cast(Any, x).shape != getattr(position, "shape", None)
+        )
     ):
         return metrics.default_metric(cast(metrics.MetricTypes, x))
     return metrics.default_metric(ravel_pytree(x)[0] ** 2)
@@ -114,9 +120,8 @@ def build_kernel(
     Parameters
     ----------
     noise_fn
-        A function that takes as input the slice variable and outputs a random
-        variable used as a noise correction of the persistent slice update.
-        The parameter defaults to a random variable with a single atom at 0.
+        A function that takes a PRNG key and returns a random value, added to
+        the persistent slice variable at each step. By default it is always 0.
     divergence_threshold
         Value of the difference in energy above which we consider that the
         transition is divergent.
@@ -161,7 +166,8 @@ def build_kernel(
             :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix`, a
             :class:`~blackjax.mcmc.metrics.Metric`, or a callable; these are
             forwarded to :func:`~blackjax.mcmc.metrics.default_metric`
-            unchanged.
+            unchanged. An array with the same shape as the position is always a
+            scale.
         alpha
             Variable specifying the degree of persistent momentum, complementary
             to independent new momentum.
@@ -171,7 +177,9 @@ def build_kernel(
 
         """
 
-        metric = _metric_from_momentum_inverse_scale(momentum_inverse_scale)
+        metric = _metric_from_momentum_inverse_scale(
+            momentum_inverse_scale, state.position
+        )
 
         symplectic_integrator = integrators.velocity_verlet(
             logdensity_fn, metric.kinetic_energy
@@ -269,8 +277,10 @@ def as_top_level_api(
 
     .. code::
 
-        ghmc_kernel = blackjax.ghmc(logdensity_fn, step_size, alpha, delta)
-        state = ghmc_kernel.init(rng_key, position)
+        ghmc_kernel = blackjax.ghmc(
+            logdensity_fn, step_size, momentum_inverse_scale, alpha, delta
+        )
+        state = ghmc_kernel.init(position, rng_key)
         new_state, info = ghmc_kernel.step(rng_key, state)
 
     We can JIT-compile the step function for better performance
@@ -285,9 +295,7 @@ def as_top_level_api(
     logdensity_fn
         The log-density function we wish to draw samples from.
     step_size
-        A PyTree of the same structure as the target PyTree (position) with the
-        values used for as a step size for each dimension of the target space in
-        the velocity verlet integrator.
+        The value to use for the step size in the velocity verlet integrator.
     momentum_inverse_scale
         Legacy usage: a Pytree with the same structure as the targeted
         position variable (or a scalar/1-D array) specifying the per
@@ -299,7 +307,8 @@ def as_top_level_api(
         :class:`~blackjax.mcmc.metrics.LowRankInverseMassMatrix`, a
         :class:`~blackjax.mcmc.metrics.Metric`, or a callable; these are
         forwarded to :func:`~blackjax.mcmc.metrics.default_metric`
-        unchanged.
+        unchanged. An array with the same shape as the position is always a
+        scale.
     alpha
         The value defining the persistence of the momentum variable.
     delta
@@ -309,9 +318,8 @@ def as_top_level_api(
         which we say that the transition is divergent. The default value is
         commonly found in other libraries, and yet is arbitrary.
     noise_fn
-        A function that takes as input the slice variable and outputs a random
-        variable used as a noise correction of the persistent slice update.
-        The parameter defaults to a random variable with a single atom at 0.
+        A function that takes a PRNG key and returns a random value, added to
+        the persistent slice variable at each step. By default it is always 0.
 
     Returns
     -------
@@ -319,11 +327,25 @@ def as_top_level_api(
     """
 
     kernel = build_kernel(noise_fn, divergence_threshold)
-    metric = _metric_from_momentum_inverse_scale(momentum_inverse_scale)
+    # Build the metric once, not at every step. Only the position tells whether an
+    # array with two or more dimensions is a scale, so `step` keeps the array too.
+    shape: tuple[int, ...] = getattr(momentum_inverse_scale, "shape", ())
+    metric = momentum_inverse_scale
+    if len(shape) < 2 or (len(shape) == 2 and shape[0] == shape[1]):
+        metric = _metric_from_momentum_inverse_scale(momentum_inverse_scale)
+
+    def step_fn(rng_key: PRNGKey, state: GHMCState, logdensity_fn: Callable):
+        is_scale = len(shape) >= 2 and shape == getattr(state.position, "shape", None)
+        return kernel(
+            rng_key,
+            state,
+            logdensity_fn,
+            step_size,
+            momentum_inverse_scale if is_scale else metric,
+            alpha,
+            delta,
+        )
+
     return build_sampling_algorithm(
-        kernel,
-        init,
-        logdensity_fn,
-        kernel_args=(step_size, metric, alpha, delta),
-        pass_rng_key_to_init=True,
+        step_fn, init, logdensity_fn, pass_rng_key_to_init=True
     )

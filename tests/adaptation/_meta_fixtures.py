@@ -21,11 +21,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from blackjax.adaptation.meta._state import (
-    MetaAdaptationCoreState,
-    MultiChainMetaAdaptationCoreState,
-)
-
 _RNG_SEED = 424242
 
 
@@ -143,80 +138,6 @@ def _make_high_sgap_curvature_buffer(
     draws = z_orth + jnp.sqrt(lam_spike) * (z @ U) @ U.T
     grads = jax.random.normal(k2, (n, n_dims))  # independent of draws → R²≈0
     return draws, grads
-
-
-def _fill_state_from_buffer(
-    state: MetaAdaptationCoreState,
-    draws: jax.Array,
-    grads: jax.Array,
-) -> MetaAdaptationCoreState:
-    """Copy draws/grads into the state buffer (bypasses update() for direct testing)."""
-    B, d = state.draws_buffer.shape
-    n = draws.shape[0]
-    n_fill = min(n, B)
-    return state._replace(
-        draws_buffer=jnp.concatenate(
-            [draws[:n_fill], jnp.zeros((B - n_fill, d), dtype=draws.dtype)], axis=0
-        ),
-        grads_buffer=jnp.concatenate(
-            [grads[:n_fill], jnp.zeros((B - n_fill, d), dtype=grads.dtype)], axis=0
-        ),
-        buffer_idx=jnp.array(n_fill, dtype=jnp.int32),
-    )
-
-
-def _fill_mc_state_from_buffers(
-    state: MultiChainMetaAdaptationCoreState,
-    draws_mc: jax.Array,
-    grads_mc: jax.Array,
-) -> MultiChainMetaAdaptationCoreState:
-    """Copy (n_chains, n, d) draws/grads into a MultiChainMetaAdaptationCoreState.
-
-    Analogous to :func:`_fill_state_from_buffer` for single-chain tests.
-    """
-    M, B, d = state.draws_buffer.shape
-    n_fill = min(draws_mc.shape[1], B)
-    new_draws = jnp.concatenate(
-        [
-            draws_mc[:, :n_fill, :],
-            jnp.zeros((M, B - n_fill, d), dtype=draws_mc.dtype),
-        ],
-        axis=1,
-    )
-    new_grads = jnp.concatenate(
-        [
-            grads_mc[:, :n_fill, :],
-            jnp.zeros((M, B - n_fill, d), dtype=grads_mc.dtype),
-        ],
-        axis=1,
-    )
-    return state._replace(
-        draws_buffer=new_draws,
-        grads_buffer=new_grads,
-        buffer_idx=jnp.array(n_fill, dtype=jnp.int32),
-    )
-
-
-def _make_mc_correlated_buffers(
-    n_dims: int,
-    n: int,
-    n_chains: int,
-    rank: int = 2,
-    lam_spike: float = 25.0,
-    seed: int = _RNG_SEED,
-) -> tuple[jax.Array, jax.Array]:
-    """Correlated (spike) data replicated across all M chains.
-
-    All chains receive draws from the SAME distribution, so their leading
-    subspaces are aligned.  Used in projector-agreement-accepts tests.
-    Returns ``(draws_mc, grads_mc)`` with shapes ``(n_chains, n, n_dims)``.
-    """
-    draws_1, grads_1 = _make_correlated_buffer(
-        n_dims, n, rank=rank, lam_spike=lam_spike, seed=seed
-    )
-    draws_mc = jnp.stack([jnp.array(draws_1, dtype=jnp.float32)] * n_chains)
-    grads_mc = jnp.stack([jnp.array(grads_1, dtype=jnp.float32)] * n_chains)
-    return draws_mc, grads_mc
 
 
 def _make_mc_misaligned_buffers(
@@ -382,7 +303,7 @@ def _make_underdispersed_chains(
 
 
 # ---------------------------------------------------------------------------
-# W-branch and detection test helpers (used by test_meta_detection.py)
+# W-branch and detection test helpers
 # ---------------------------------------------------------------------------
 
 
@@ -516,7 +437,9 @@ def _make_mc_multi_spread(M, n, d, n_dirs=5, lam_within=10.0, seed=_RNG_SEED):
     return jnp.stack(draws_list), jnp.stack(grads_list)
 
 
-def _make_mc_coexistence(M, n, d, lam_within=20.0, split_scale=5.0, seed=_RNG_SEED):
+def _make_mc_coexistence(
+    M, n, d, lam_within=20.0, split_scale=5.0, drift=0.5, seed=_RNG_SEED
+):
     """W fires (within-chain anisotropy) AND any_mode_flag fires (modal split grads).
 
     Used for the scoped-latch coexistence test: a combined fixture where both the
@@ -527,6 +450,9 @@ def _make_mc_coexistence(M, n, d, lam_within=20.0, split_scale=5.0, seed=_RNG_SE
     - Split means: first M//2 chains at +split_scale*e_0, rest at -split_scale*e_0.
     - Mode-specific gradients: g = -Sigma^{-1}@(x - center_m), which gives
       GAIN = R²_local - R²_global ≈ 1 >> 0.3 so any_mode_flag fires.
+    - Each chain moves away from the other mode by ``drift`` over the window.
+      Without it the contraction statistic is null, and its 2.5% false-positive
+      rate lets the T branch escalate for some seeds.
 
     Why modal grads matter: g=-x (global N(0,I) gradient) gives R²_local≈R²_global≈1
     → GAIN≈0 → any_mode_flag=False.  Mode-specific g=-prec@(x-center_m) decouples
@@ -548,7 +474,8 @@ def _make_mc_coexistence(M, n, d, lam_within=20.0, split_scale=5.0, seed=_RNG_SE
         # Scale along u_within → within-chain lam_within spike (W fires)
         proj_u = (z @ u)[:, None] * u[None, :]
         z_aniso = z - proj_u + jnp.sqrt(jnp.float32(lam_within)) * proj_u
-        x = z_aniso + center
+        outward = jnp.linspace(-0.5, 0.5, n) * drift * sign
+        x = (z_aniso + center).at[:, 0].add(outward)
         # Mode-specific gradient: score of N(center_m, Sigma) where Sigma = I + (lam-1)u uT
         # score = -(x - center) + (1 - 1/lam) * ((x-center) @ u) * u = -prec @ (x - center)
         z_m = x - center
@@ -557,33 +484,6 @@ def _make_mc_coexistence(M, n, d, lam_within=20.0, split_scale=5.0, seed=_RNG_SE
         draws_list.append(x)
         grads_list.append(g)
     return jnp.stack(draws_list), jnp.stack(grads_list)
-
-
-def _fill_mc_state(
-    state: MultiChainMetaAdaptationCoreState,
-    draws_mc: jax.Array,
-    grads_mc: jax.Array,
-) -> MultiChainMetaAdaptationCoreState:
-    """Copy (M, n, d) draws/grads into the MultiChain state buffer.
-
-    Alias for :func:`_fill_mc_state_from_buffers` used in W-branch tests.
-    """
-    M, B, d = state.draws_buffer.shape
-    n = draws_mc.shape[1]
-    n_fill = min(n, B)
-    draws_buf = jnp.concatenate(
-        [draws_mc[:, :n_fill, :], jnp.zeros((M, B - n_fill, d), dtype=draws_mc.dtype)],
-        axis=1,
-    )
-    grads_buf = jnp.concatenate(
-        [grads_mc[:, :n_fill, :], jnp.zeros((M, B - n_fill, d), dtype=grads_mc.dtype)],
-        axis=1,
-    )
-    return state._replace(
-        draws_buffer=draws_buf,
-        grads_buffer=grads_buf,
-        buffer_idx=jnp.array(n_fill, dtype=jnp.int32),
-    )
 
 
 def _make_mc_both_branches(M, n, d, mean_scale=1.0, seed=_RNG_SEED):

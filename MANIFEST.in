@@ -1,2 +1,1 @@
-include versioneer.py
 include blackjax/_version.py

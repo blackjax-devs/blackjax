@@ -62,25 +62,23 @@ class ResamplingTest(chex.TestCase):
         self.assertTrue(np.all(counts >= np.floor(expected_counts)))
         self.assertTrue(np.all(counts <= np.ceil(expected_counts)))
 
-    @chex.variants(with_jit=True, without_jit=True)
-    @parameterized.parameters(
-        itertools.product([100, 1000, 2000], resampling_methods.keys())
-    )
-    def test_resampling_methods(self, num_samples, method_name):
-        N = 10_000
-
-        np.random.seed(42)
+    @parameterized.parameters(*resampling_methods)
+    def test_resampling_methods(self, method_name):
+        # More draws than particles, so that ``residual`` uses its integer part.
+        N, num_samples = 100, 1000
         batch_size = 100
-        w = jnp.array(np.random.rand(N), dtype="float32")
-        x = jnp.array(np.random.randn(N), dtype="float32")
+
+        rng = np.random.default_rng(42)
+        w = jnp.array(rng.random(N), dtype="float32")
+        # Sorted, so that a resampler that favors some positions is biased.
+        x = jnp.array(np.sort(rng.normal(size=N)), dtype="float32")
         w = w / w.sum()
 
         resampling_keys = jax.random.split(jax.random.key(42), batch_size)
-
-        resampling_idx = jax.vmap(
-            self.variant(resampling_methods[method_name], static_argnums=(2,)),
-            in_axes=[0, None, None],
-        )(resampling_keys, w, num_samples)
+        method = resampling_methods[method_name]
+        resampling_idx = jax.jit(jax.vmap(lambda key: method(key, w, num_samples)))(
+            resampling_keys
+        )
 
         self.assertEqual(resampling_idx.shape[-1], num_samples)
 
@@ -99,35 +97,23 @@ class ResamplingTest(chex.TestCase):
         np.testing.assert_allclose(std_res, expected_std, atol=1e-2, rtol=1e-2)
 
     @chex.variants(with_jit=True, without_jit=True)
-    @parameterized.parameters(["first", "middle", "last"])
-    def test_sorted_uniforms_finite_with_zero_draw(self, pos):
+    def test_sorted_uniforms_finite_with_zero_draw(self):
         """Verify _sorted_uniforms_from handles 0.0 in input gracefully."""
-        # Create a short uniform vector with an exact 0.0 at specified position
-        us = jnp.array([0.5, 0.3, 0.1, 0.2], dtype=jnp.float32)
-        if pos == "first":
-            us = us.at[0].set(0.0)
-        elif pos == "middle":
-            us = us.at[1].set(0.0)
-        elif pos == "last":
-            us = us.at[-1].set(0.0)
+        sorted_uniforms_from = self.variant(resampling._sorted_uniforms_from)
+        for position in (0, 1, -1):
+            us = np.array([0.5, 0.3, 0.1, 0.2], dtype=np.float32)
+            us[position] = 0.0
+            result = np.asarray(sorted_uniforms_from(jnp.asarray(us)))
 
-        result = self.variant(resampling._sorted_uniforms_from)(us)
-
-        # All outputs should be finite
-        self.assertTrue(jnp.all(jnp.isfinite(result)))
-        # Should be non-decreasing
-        diffs = jnp.diff(result)
-        self.assertTrue(jnp.all(diffs >= 0.0))
-        # Should be in [0, 1]
-        self.assertTrue(jnp.all(result >= 0.0))
-        self.assertTrue(jnp.all(result <= 1.0))
-        # Verify against float64 NumPy reference to catch pathological cases
-        # (e.g., broken log where output collapses to [0,0,0])
-        ref = np.cumsum(-np.log1p(-np.asarray(us, np.float64)))
-        ref = ref[:-1] / ref[-1]
-        np.testing.assert_allclose(
-            np.asarray(result), ref, rtol=1e-6, err_msg=f"Mismatch at position {pos}"
-        )
+            message = f"zero draw at position {position}: {result}"
+            self.assertTrue(np.all(np.isfinite(result)), message)
+            self.assertTrue(np.all(np.diff(result) >= 0.0), message)
+            self.assertTrue(np.all((result >= 0.0) & (result <= 1.0)), message)
+            # Verify against float64 NumPy reference to catch pathological cases
+            # (e.g., broken log where output collapses to [0,0,0])
+            ref = np.cumsum(-np.log1p(-us.astype(np.float64)))
+            ref = ref[:-1] / ref[-1]
+            np.testing.assert_allclose(result, ref, rtol=1e-6, err_msg=message)
 
     @chex.variants(with_jit=True, without_jit=True)
     def test_inverse_cdf_explicit_zeros(self):

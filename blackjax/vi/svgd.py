@@ -152,6 +152,20 @@ def median_heuristic(kernel_parameters, particles):
     ``median(pairwise_distances)^2 / log(n_particles)``.
     """
     particle_array = jax.vmap(lambda p: ravel_pytree(p)[0])(particles)
+    n_particles = particle_array.shape[0]
+    dtype = particle_array.dtype
+    updated_kernel_parameters = copy.copy(kernel_parameters)
+
+    fallback = jnp.asarray(kernel_parameters.get("length_scale", 1.0), dtype=dtype)
+    fallback = jnp.where(
+        jnp.isfinite(fallback) & (fallback > 0),
+        fallback,
+        jnp.asarray(1.0, dtype=dtype),
+    )
+
+    if n_particles < 2:
+        updated_kernel_parameters["length_scale"] = fallback
+        return updated_kernel_parameters
 
     def distance(x, y):
         return jnp.linalg.norm(jnp.atleast_1d(x - y))
@@ -159,12 +173,12 @@ def median_heuristic(kernel_parameters, particles):
     vmapped_distance = jax.vmap(jax.vmap(distance, (None, 0)), (0, None))
     A = vmapped_distance(particle_array, particle_array)  # Calculate distance matrix
     pairwise_distances = A[
-        jnp.tril_indices(A.shape[0], k=-1)
+        jnp.tril_indices(n_particles, k=-1)
     ]  # Take values below the main diagonal into a vector
     median = jnp.median(pairwise_distances)
-    updated_kernel_parameters = copy.copy(kernel_parameters)
-    updated_kernel_parameters["length_scale"] = (median**2) / jnp.log(
-        particle_array.shape[0]
+    length_scale = (median**2) / jnp.log(n_particles)
+    updated_kernel_parameters["length_scale"] = jnp.where(
+        jnp.isfinite(length_scale) & (length_scale > 0), length_scale, fallback
     )
     return updated_kernel_parameters
 

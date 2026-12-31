@@ -184,8 +184,11 @@ def _loo_detection_passes(
 
     Returns
     -------
-    bool scalar (JAX) — True if all M leave-one-out checks pass.
+    bool scalar (JAX) — True if all M leave-one-out checks pass.  Always False
+    for ``M = 2``: a single chain is left, which has no between-chain spread.
     """
+    if M < 3:
+        return jnp.zeros((), dtype=jnp.bool_)
     n_f = n.astype(chain_means.dtype)
     c_loo = n_f / jnp.float32(M - 2)
     W_safe = jnp.maximum(W_diag, jnp.float32(1e-20))

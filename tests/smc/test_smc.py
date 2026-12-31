@@ -14,7 +14,7 @@ import blackjax.smc.resampling as resampling
 from blackjax.smc.base import extend_params, init, map_fn, map_kernel, step
 from blackjax.smc.tempered import update_and_take_last
 from blackjax.smc.waste_free import update_waste_free
-from tests.fixtures import BlackJAXTest
+from tests.fixtures import BlackJAXTest, random_walk_step
 
 
 def logdensity_fn(position):
@@ -50,11 +50,12 @@ class SMCTest(BlackJAXTest):
             jax.random.key(1),
             state,
             identity_update,
-            lambda x: -1e6 - x,
+            # A NaN likelihood counts as zero.
+            lambda x: jnp.where(x == 3, jnp.nan, -1e6 - x),
             resampling.systematic,
         )
         np.testing.assert_array_equal(info.ancestors, np.arange(4))
-        expected = np.exp(-np.arange(4))
+        expected = np.array([1.0, np.exp(-1), np.exp(-2), 0.0])
         np.testing.assert_allclose(state.weights, expected / expected.sum(), rtol=1e-6)
 
     @chex.variants(with_jit=True)
@@ -146,29 +147,24 @@ class BatchedSMCTest(BlackJAXTest):
         num_mcmc_steps = 5
         num_particles = 20
 
-        same_for_all_params = dict(
-            step_size=1e-2, inverse_mass_matrix=jnp.eye(1), num_integration_steps=5
-        )
-        hmc_kernel = functools.partial(
-            blackjax.hmc.build_kernel(), **same_for_all_params
-        )
-        hmc_init = blackjax.hmc.init
+        rw_kernel = functools.partial(random_walk_step, scale=0.5)
+        rw_init = blackjax.additive_step_random_walk.init
 
         init_key, sample_key = jax.random.split(self.next_key())
         init_particles = jax.random.normal(init_key, shape=(num_particles,))
 
         update_fn_full, _ = update_and_take_last(
-            hmc_init,
+            rw_init,
             logdensity_fn,
-            hmc_kernel,
+            rw_kernel,
             num_mcmc_steps,
             num_particles,
             batch_size=0,
         )
         update_fn_batched, _ = update_and_take_last(
-            hmc_init,
+            rw_init,
             logdensity_fn,
-            hmc_kernel,
+            rw_kernel,
             num_mcmc_steps,
             num_particles,
             batch_size=5,
@@ -189,27 +185,22 @@ class BatchedSMCTest(BlackJAXTest):
         init_key, sample_key = jax.random.split(self.next_key())
 
         init_particles = jax.random.normal(init_key, shape=(num_particles,))
-        same_for_all_params = dict(
-            step_size=1e-2, inverse_mass_matrix=jnp.eye(1), num_integration_steps=5
-        )
-        hmc_kernel = functools.partial(
-            blackjax.hmc.build_kernel(), **same_for_all_params
-        )
-        hmc_init = blackjax.hmc.init
+        rw_kernel = functools.partial(random_walk_step, scale=0.5)
+        rw_init = blackjax.additive_step_random_walk.init
 
         waste_free_fn_full, _ = update_waste_free(
-            hmc_init,
+            rw_init,
             logdensity_fn,
-            hmc_kernel,
+            rw_kernel,
             num_particles,
             p=p,
             num_resampled=num_resampled,
             batch_size=0,
         )
         waste_free_fn_batched, _ = update_waste_free(
-            hmc_init,
+            rw_init,
             logdensity_fn,
-            hmc_kernel,
+            rw_kernel,
             num_particles,
             p=p,
             num_resampled=num_resampled,

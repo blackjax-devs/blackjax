@@ -15,10 +15,12 @@ from .adaptation.staged_adaptation import staged_adaptation
 from .adaptation.window_adaptation import window_adaptation
 from .base import SamplingAlgorithm, VIAlgorithm
 from .diagnostics import effective_sample_size as ess
-from .diagnostics import ess_bulk, ess_tail, pareto_khat, rhat
+from .diagnostics import ess_bulk, ess_tail, nested_rhat, pareto_khat, rhat
 from .mcmc import adjusted_mclmc as _adjusted_mclmc
 from .mcmc import adjusted_mclmc_dynamic as _adjusted_mclmc_dynamic
 from .mcmc import barker as _barker
+from .mcmc import categorical_dmala as _categorical_dmala
+from .mcmc import dmala as _dmala
 from .mcmc import dynamic_hmc as _dynamic_hmc
 from .mcmc import elliptical_slice as _elliptical_slice
 from .mcmc import ghmc as _ghmc
@@ -120,6 +122,8 @@ dhmc = generate_top_level_api_from(_dynamic_hmc)
 dynamic_hmc = dhmc  # backward-compatible alias
 rmhmc = generate_top_level_api_from(_rmhmc)
 mala = generate_top_level_api_from(_mala)
+dmala = generate_top_level_api_from(_dmala)
+categorical_dmala = generate_top_level_api_from(_categorical_dmala)
 mgrad_gaussian = generate_top_level_api_from(marginal_latent_gaussian)
 laplace_hmc = generate_top_level_api_from(_laplace_hmc)
 orbital_hmc = generate_top_level_api_from(periodic_orbital)
@@ -264,6 +268,8 @@ __all__ = [
     "dhmc",
     "dmhmc",
     "mala",
+    "dmala",
+    "categorical_dmala",
     "rmhmc",
     "ghmc",
     "barker",
@@ -320,6 +326,7 @@ __all__ = [
     "ess",  # diagnostics
     "ess_bulk",
     "ess_tail",
+    "nested_rhat",
     "pareto_khat",
     "rhat",
     "SamplingAlgorithm",  # base

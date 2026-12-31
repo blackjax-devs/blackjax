@@ -60,7 +60,8 @@ class FRVIInfo(NamedTuple):
     """Extra information of the full-rank VI algorithm.
 
     elbo:
-        ELBO of approximation wrt target distribution.
+        Estimate of the ELBO of the approximation wrt the target distribution, or of
+        the Renyi bound with that objective. It is the value being maximized.
 
     """
 
@@ -79,8 +80,9 @@ def init(
     covariance as the starting approximation.
     """
     mu = jax.tree.map(jnp.zeros_like, position)
-    dim = jax.flatten_util.ravel_pytree(mu)[0].shape[0]
-    chol_params = jnp.zeros(dim * (dim + 1) // 2)
+    mu_flatten, _ = jax.flatten_util.ravel_pytree(mu)
+    dim = mu_flatten.shape[0]
+    chol_params = jnp.zeros(dim * (dim + 1) // 2, mu_flatten.dtype)
     opt_state = optimizer.init((mu, chol_params))
     return FRVIState(mu, chol_params, opt_state)
 
@@ -135,7 +137,7 @@ def step(
     def logq_fn(parameters):
         return generate_fullrank_logdensity(parameters[0], parameters[1])
 
-    new_parameters, new_opt_state, elbo = _elbo_step(
+    new_parameters, new_opt_state, loss = _elbo_step(
         rng_key,
         parameters,
         state.opt_state,
@@ -148,7 +150,7 @@ def step(
         stl_estimator=stl_estimator,
     )
     new_state = FRVIState(new_parameters[0], new_parameters[1], new_opt_state)
-    return new_state, FRVIInfo(elbo)
+    return new_state, FRVIInfo(-loss)
 
 
 def sample(rng_key: PRNGKey, state: FRVIState, num_samples: int = 1):
@@ -253,7 +255,7 @@ def _unflatten_cholesky(chol_params, dim):
 
     """
 
-    tril = jnp.zeros((dim, dim))
+    tril = jnp.zeros((dim, dim), chol_params.dtype)
     tril = tril.at[jnp.tril_indices(dim, k=-1)].set(chol_params[dim:])
     # exp ensures positivity of diagonal during unconstrained optimization;
     # its gradient is well-behaved near zero unlike softplus.
@@ -285,7 +287,7 @@ def _sample(rng_key, mu, chol_params, num_samples):
     mu_flatten, unravel_fn = jax.flatten_util.ravel_pytree(mu)
     dim = mu_flatten.size
     chol_factor = _unflatten_cholesky(chol_params, dim)
-    eps = jax.random.normal(rng_key, (num_samples,) + (dim,))
+    eps = jax.random.normal(rng_key, (num_samples, dim), mu_flatten.dtype)
     flatten_sample = eps @ chol_factor.T + mu_flatten
     return jax.vmap(unravel_fn)(flatten_sample)
 

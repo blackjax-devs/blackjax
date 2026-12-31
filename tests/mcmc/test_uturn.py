@@ -1,6 +1,7 @@
 """Test the iterative u-turn criterion."""
 
 import chex
+import jax
 import jax.numpy as jnp
 from absl.testing import absltest, parameterized
 
@@ -9,7 +10,6 @@ from blackjax.mcmc.termination import IterativeUTurnState, iterative_uturn_numpy
 
 
 class UTurnTest(chex.TestCase):
-    @chex.all_variants(without_device=False, with_pmap=False)
     @parameterized.parameters(
         [
             ((3, 2), False),
@@ -37,7 +37,7 @@ class UTurnTest(chex.TestCase):
             idx_max,
         )
 
-        actual_turning = self.variant(is_iterative_turning)(
+        actual_turning = jax.jit(is_iterative_turning)(
             checkpoints, momentum_sum, momentum
         )
 

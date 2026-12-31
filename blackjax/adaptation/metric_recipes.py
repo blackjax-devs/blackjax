@@ -25,24 +25,26 @@ Pass any of the following string names as the ``metric=`` argument to
   (situational; requires position *and* gradient samples; see registry
   provenance note for operational guidance).
 - ``"fisher_low_rank"`` — Fisher-divergence-minimising LOW-RANK estimator;
-  requires position *and* gradient samples; needs a ``buffer_size``
-  argument in ``build_core()``.  Algorithm 1 of
+  requires position *and* gradient samples.  Algorithm 1 of
   :cite:p:`seyboldt2026preconditioning` / nutpie's mass-matrix estimator.
 - ``"sample_cov_low_rank"`` — Sample-covariance low-rank estimator (MEADS
-  / Scheme-B form); draws only, no gradients, no regularisation.  Needs a
-  ``buffer_size`` argument in ``build_core()``.
+  / Scheme-B form); draws only, no gradients, no regularisation.
+
+The two low-rank recipes keep raw draws in a buffer.  As a ``metric=`` argument
+its size follows from the length of the warmup (:func:`window_buffer_size`);
+``build_core()`` needs it as ``buffer_size``.
 
 Usage::
 
     # String sugar (registry lookup):
     wu = staged_adaptation(nuts, logdensity_fn, metric="welford_diag")
 
-    # Low-rank: pre-build the core with buffer_size, then pass to engine:
+    # Low-rank with other settings: pre-build the core, then pass to engine:
     from blackjax.adaptation.metric_recipes import REGISTRY, _build_fisher_low_rank_core
     core = _build_fisher_low_rank_core(buffer_size=256, max_rank=10, gamma=1e-5, cutoff=2.0)
     wu = staged_adaptation(nuts, logdensity_fn, metric=core, schedule_fn=my_schedule_fn)
 
-    # Via the recipe (also needs buffer_size):
+    # Via the recipe (build_core also needs buffer_size):
     recipe = REGISTRY["fisher_low_rank"]
     core = recipe.build_core(buffer_size=256)
     wu = staged_adaptation(nuts, logdensity_fn, metric=core)
@@ -111,6 +113,7 @@ __all__ = [
     "REGISTRY",
     "lookup_recipe",
     "seed_low_rank_sigma_from_grad",
+    "window_buffer_size",
 ]
 
 
@@ -212,15 +215,19 @@ class LowRankMetricCoreState(NamedTuple):
     recompute_counter
         Steps since the last metric recompute (for accumulating periodic
         recompute only).  Always 0 under the default ``"reset"`` policy.
+    has_estimate
+        Whether ``inverse_mass_matrix`` and ``mu_star`` have been estimated from
+        draws.  Their values cannot tell: an estimate may equal the initial value.
     """
 
     inverse_mass_matrix: LowRankInverseMassMatrix
     mu_star: Array
     draws_buffer: Array
     grads_buffer: Array
-    buffer_idx: int
-    background_split: int
+    buffer_idx: int | Array
+    background_split: int | Array
     recompute_counter: int
+    has_estimate: bool | Array = False
 
 
 # ---------------------------------------------------------------------------
@@ -287,14 +294,21 @@ def seed_low_rank_sigma_from_grad(
 # ---------------------------------------------------------------------------
 
 
+def window_buffer_size(num_steps: int) -> int:
+    """Number of draws to keep for a warmup that empties its buffer every window.
+
+    This is the size of a typical large window rather than ``num_steps``, which
+    would allocate ``O(num_steps * d)`` memory. The cores keep the most recent
+    draws of a longer window.
+    """
+    return min(2 * max(num_steps // 5, 128), max(num_steps, 1))
+
+
 def _shift_buffer_left(buf: Array, shift: Numeric) -> Array:
     """Drop the first ``shift`` rows of ``buf``, shifting the remainder forward.
 
     Implements nutpie's partial-forget buffer pop under JAX's static-shape
-    constraint.  Canonical source: ``blackjax.adaptation.low_rank_adaptation``
-    ``._shift_buffer_left`` (same logic, defined here to avoid a circular
-    import since ``low_rank_adaptation`` is downstream of ``metric_recipes``
-    in the import chain).
+    constraint.
 
     Used by the accumulating buffer policy's ``final()`` (``slow_switch``
     logic).  Not used by the default ``"reset"`` policy.
@@ -411,19 +425,16 @@ class MetricRecipe:
             persistence).  Forwarded to
             :func:`~blackjax.adaptation.mass_matrix.mass_matrix_adaptation`.
             Not supported for ``"fisher_diag"`` or the low-rank recipes
-            (``ValueError`` there per ``mass_matrix_adaptation``'s validation).
+            (``ValueError``).
         initial_inverse_mass_matrix
             Optional seed array for the initial inverse mass matrix.  ``None``
             (default) uses the standard identity initialisation (``ones(d)``
-            for diagonal, ``identity(d)`` for dense).  Ignored for the
-            low-rank estimators (``"fisher_low_rank"``, ``"sample_cov_low_rank"``).
+            for diagonal, ``identity(d)`` for dense).  Not supported for the
+            low-rank recipes (``ValueError``).
         buffer_size
             Required for low-rank recipes (``"fisher_low_rank"`` and
             ``"sample_cov_low_rank"``).  Size of the circular draw/gradient
-            buffer (number of rows).  Use the schedule-derived heuristic in
-            :func:`~blackjax.adaptation.low_rank_adaptation.window_adaptation_low_rank`
-            or compute it yourself:
-            ``min(2 * max(num_steps // 5, 128), max(num_steps, 1))`` for the
+            buffer (number of rows).  Use :func:`window_buffer_size` for the
             reset policy; :func:`~blackjax.adaptation.low_rank_adaptation
             ._accumulating_buffer_capacity` for the accumulating policy.
             Ignored for diag/dense recipes.
@@ -436,9 +447,18 @@ class MetricRecipe:
         Raises
         ------
         ValueError
-            If the estimator tag is not supported, or if ``buffer_size`` is
-            ``None`` for a low-rank estimator.
+            If the estimator tag is not supported, if ``buffer_size`` is
+            ``None`` for a low-rank estimator, or if an argument is not
+            supported by the estimator.
         """
+        if self.representation == "low_rank" and (
+            imm_shrinkage_to_previous != 0.0 or initial_inverse_mass_matrix is not None
+        ):
+            raise ValueError(
+                "MetricRecipe.build_core: imm_shrinkage_to_previous and "
+                "initial_inverse_mass_matrix are not supported for the "
+                f"{self.estimator!r} estimator."
+            )
         if self.estimator == "welford":
             is_diagonal = self.representation == "diag"
             return _build_welford_core(
@@ -448,6 +468,7 @@ class MetricRecipe:
             )
         elif self.estimator == "fisher_diag":
             return _build_fisher_diag_core(
+                imm_shrinkage_to_previous=imm_shrinkage_to_previous,
                 initial_inverse_mass_matrix=initial_inverse_mass_matrix,
             )
         elif self.estimator == "fisher_low_rank":
@@ -549,6 +570,7 @@ def _build_welford_core(
 
 def _build_fisher_diag_core(
     *,
+    imm_shrinkage_to_previous: float,
     initial_inverse_mass_matrix: Array | None,
 ) -> MetricCore:
     """Build a MetricCore wrapping the Fisher-diagonal estimator path.
@@ -562,12 +584,14 @@ def _build_fisher_diag_core(
 
     Parameters
     ----------
+    imm_shrinkage_to_previous
+        Must be 0; ``mass_matrix_adaptation`` rejects another value.
     initial_inverse_mass_matrix
         Optional seed IMM; closed over in ``init``.
     """
     mm_init, mm_update, mm_final = mass_matrix_adaptation(
         is_diagonal_matrix=True,
-        imm_shrinkage_to_previous=0.0,
+        imm_shrinkage_to_previous=imm_shrinkage_to_previous,
         diagonal_estimator="fisher",
     )
 
@@ -589,7 +613,12 @@ def _build_fisher_diag_core(
         denom = jnp.maximum(block.count - 1.0, 1.0)
         var_x = block.m2_x / denom  # (d,) Bessel-corrected position variance
         var_g = block.m2_g / denom  # (d,) Bessel-corrected gradient variance
-        new_inverse_mass_matrix = fisher_score_diagonal_from_moments(var_x, var_g)
+        # One draw has no variance: keep the metric in force.
+        new_inverse_mass_matrix = jnp.where(
+            block.count > 1,
+            fisher_score_diagonal_from_moments(var_x, var_g),
+            state.inverse_mass_matrix,
+        )
         # mm_final resets the block for the next window.
         reset_state = mm_final(state)
         return FisherMassMatrixAdaptationState(
@@ -619,6 +648,8 @@ def _build_fisher_low_rank_core(
     3. ``final(state)`` — calls :func:`~blackjax.adaptation.metric_estimators
        ._compute_low_rank_metric` on the buffer, stores new sigma/mu_star/U/lam
        in ``inverse_mass_matrix`` and ``mu_star``, resets the buffer to zeros.
+       With fewer than 3 draws the metric in force is kept, as in the
+       accumulating core.
 
     **Step-size/metric decoupling**: the dual-averaging step-size proxy reads
     only the scalar Metropolis acceptance rate, NOT an eigenvalue quantity of
@@ -680,14 +711,22 @@ def _build_fisher_low_rank_core(
 
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
         # Recompute metric from buffer, then hard-reset for the next window.
-        sigma, mu_star, U, lam = _compute_low_rank_metric(
-            state.draws_buffer,
-            state.grads_buffer,
-            state.buffer_idx,
-            max_rank,
-            gamma,
-            cutoff,
-        )
+        def _recompute():
+            return _compute_low_rank_metric(
+                state.draws_buffer,
+                state.grads_buffer,
+                state.buffer_idx,
+                max_rank,
+                gamma,
+                cutoff,
+            )
+
+        def _keep():
+            imm = state.inverse_mass_matrix
+            return imm.sigma, state.mu_star, imm.U, imm.lam
+
+        has_support = state.buffer_idx >= 3
+        sigma, mu_star, U, lam = jax.lax.cond(has_support, _recompute, _keep)
         B, d = state.draws_buffer.shape
         return LowRankMetricCoreState(
             inverse_mass_matrix=LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam),
@@ -697,6 +736,7 @@ def _build_fisher_low_rank_core(
             buffer_idx=0,
             background_split=0,
             recompute_counter=0,
+            has_estimate=state.has_estimate | has_support,
         )
 
     return MetricCore(init=init, update=update, final=final)
@@ -836,15 +876,22 @@ def _build_fisher_low_rank_accumulating_core(
             buffer_idx=new_buffer_idx,
             background_split=state.background_split,
             recompute_counter=next_counter,
+            has_estimate=state.has_estimate | due,
         )
 
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
         # Nutpie's switch(): pop background_split oldest rows, keep the rest
         # as the new background for the next window.
-        shift = state.background_split
-        new_draws = _shift_buffer_left(state.draws_buffer, shift)
-        new_grads = _shift_buffer_left(state.grads_buffer, shift)
-        new_n_valid = state.buffer_idx - shift
+        B = state.draws_buffer.shape[0]
+        n_valid = jnp.minimum(state.buffer_idx, B)
+        # A wrapped buffer has its oldest row at buffer_idx % B, and the rows it
+        # already overwrote were the oldest part of the background.
+        oldest = jnp.where(state.buffer_idx > B, state.buffer_idx % B, 0)
+        n_overwritten = state.buffer_idx - n_valid
+        shift = jnp.maximum(state.background_split - n_overwritten, 0)
+        new_draws = _shift_buffer_left(jnp.roll(state.draws_buffer, -oldest, 0), shift)
+        new_grads = _shift_buffer_left(jnp.roll(state.grads_buffer, -oldest, 0), shift)
+        new_n_valid = n_valid - shift
 
         # Force-recompute from shifted buffer.  Overwrites sigma/mu_star/U/lam
         # unconditionally (including any values written by update()'s spurious
@@ -858,7 +905,8 @@ def _build_fisher_low_rank_accumulating_core(
             imm = state.inverse_mass_matrix
             return imm.sigma, state.mu_star, imm.U, imm.lam
 
-        sigma, mu_star, U, lam = jax.lax.cond(new_n_valid >= 3, _recompute, _keep)
+        has_support = new_n_valid >= 3
+        sigma, mu_star, U, lam = jax.lax.cond(has_support, _recompute, _keep)
         return LowRankMetricCoreState(
             inverse_mass_matrix=LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam),
             mu_star=mu_star,
@@ -867,6 +915,7 @@ def _build_fisher_low_rank_accumulating_core(
             buffer_idx=new_n_valid,
             background_split=new_n_valid,
             recompute_counter=0,
+            has_estimate=state.has_estimate | has_support,
         )
 
     return MetricCore(init=init, update=update, final=final)
@@ -934,7 +983,7 @@ def _build_sample_cov_low_rank_core(
 
     def final(state: LowRankMetricCoreState) -> LowRankMetricCoreState:
         B, d = state.draws_buffer.shape
-        n = state.buffer_idx
+        n = jnp.minimum(state.buffer_idx, B)
         # Compute masked mean and accumulated sum of squared deviations from
         # the buffer (same masking pattern as _compute_low_rank_metric).
         mask = (jnp.arange(B) < n).astype(state.draws_buffer.dtype)
@@ -942,7 +991,12 @@ def _build_sample_cov_low_rank_core(
         mean = (mask[:, None] * state.draws_buffer).sum(0) / n_safe  # (d,)
         diff = mask[:, None] * (state.draws_buffer - mean[None, :])  # (B, d)
         m2 = diff.T @ diff  # (d, d) accumulated sum of squared deviations
-        new_imm = sample_covariance_eigh_low_rank(m2, n, max_rank)
+        # One draw has no covariance: keep the metric in force.
+        new_imm = jax.tree.map(
+            lambda new, old: jnp.where(n > 1, new, old),
+            sample_covariance_eigh_low_rank(m2, n, max_rank),
+            state.inverse_mass_matrix,
+        )
         return LowRankMetricCoreState(
             inverse_mass_matrix=new_imm,
             mu_star=jnp.zeros(d),  # no optimal translation for this estimator
@@ -951,6 +1005,7 @@ def _build_sample_cov_low_rank_core(
             buffer_idx=0,
             background_split=0,
             recompute_counter=0,
+            has_estimate=state.has_estimate | (n > 1),
         )
 
     return MetricCore(init=init, update=update, final=final)
@@ -1075,8 +1130,8 @@ def lookup_recipe(name: str) -> MetricRecipe:
         - ``"welford_diag"`` (default; reproduces ``window_adaptation`` exactly)
         - ``"welford_dense"``
         - ``"fisher_diag"``
-        - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026; needs ``buffer_size``)
-        - ``"sample_cov_low_rank"`` (MEADS/Scheme-B; needs ``buffer_size``)
+        - ``"fisher_low_rank"`` (Algorithm 1, seyboldt2026)
+        - ``"sample_cov_low_rank"`` (MEADS/Scheme-B)
 
     Returns
     -------

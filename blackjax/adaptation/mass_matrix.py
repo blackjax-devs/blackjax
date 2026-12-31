@@ -320,7 +320,8 @@ def mass_matrix_adaptation(
         and a small identity matrix (weight: ``5 / denom``), where
         ``denom = count + 5 + imm_shrinkage_to_previous``.  When
         ``imm_shrinkage_to_previous=0.0`` (default) this reduces to the
-        standard Stan formula.
+        standard Stan formula.  A window of one draw has no covariance and
+        leaves the previous IMM in place.
 
         """
         if isinstance(mm_state, FisherMassMatrixAdaptationState):
@@ -354,6 +355,8 @@ def mass_matrix_adaptation(
                 + beta_prev * previous_imm
                 + beta_ident * 1e-3 * jnp.identity(d)
             )
+
+        inverse_mass_matrix = jnp.where(count > 1, inverse_mass_matrix, previous_imm)
 
         ndims = jnp.shape(inverse_mass_matrix)[-1]
         new_mm_state = MassMatrixAdaptationState(inverse_mass_matrix, wc_init(ndims))

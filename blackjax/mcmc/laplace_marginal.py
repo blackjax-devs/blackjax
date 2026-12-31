@@ -441,7 +441,7 @@ def laplace_marginal_factory(
         # Cholesky: H = L L^T.  Sample x = theta_star + L^{-T} z, z ~ N(0, I).
         # This is equivalent to x ~ N(theta_star, H^{-1}).
         L = jnp.linalg.cholesky(neg_hess)
-        z = jax.random.normal(rng_key, (d,))
+        z = jax.random.normal(rng_key, (d,), theta_flat_star.dtype)
         # Solve L^T x_flat = z  =>  x_flat = (L^T)^{-1} z
         x_flat = jax.lax.linalg.triangular_solve(
             L, z, left_side=True, lower=True, transpose_a=True

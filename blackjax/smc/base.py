@@ -168,6 +168,8 @@ def step(
     particles, update_info = update_fn(keys, particles, state.update_parameters)
 
     log_weights = weight_fn(particles)
+    # A NaN likelihood counts as zero. It would make the weights of all particles NaN.
+    log_weights = jnp.where(jnp.isnan(log_weights), -jnp.inf, log_weights)
     # ``softmax``, not ``exp(log_weights - logsumexp(log_weights))``: a large
     # log likelihood rounds the log-sum correction away in that difference.
     weights = jax.nn.softmax(log_weights)
@@ -176,6 +178,15 @@ def step(
     return SMCState(particles, weights, state.update_parameters), SMCInfo(
         resampling_idx, normalizing_constant, update_info
     )
+
+
+def temper(tempering_param: float | Array, loglikelihood: Array) -> Array:
+    """Multiply a log-likelihood by a tempering parameter or an increment of it.
+
+    A likelihood to the power 0 is 1, also where the likelihood is zero:
+    ``0 * -inf`` would be NaN there.
+    """
+    return jnp.where(tempering_param == 0, 0.0, tempering_param * loglikelihood)
 
 
 def extend_params(params: ArrayLikeTree) -> ArrayTree:

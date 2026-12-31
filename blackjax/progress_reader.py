@@ -46,6 +46,7 @@ def main(argv=None):
     from tqdm.auto import tqdm
 
     bar = None
+    bar_total = None
     last = -1
     missing_after_start = 0
     while True:
@@ -54,6 +55,11 @@ def main(argv=None):
             step, total = result
             if bar is None:
                 bar = tqdm(total=total, desc="BlackJAX", unit="step")
+            elif total != bar_total or step < last:
+                # The next phase of a run with several loops, such as a warmup.
+                bar.reset(total=total)
+                last = -1
+            bar_total = total
             if step != last:
                 bar.n = step + 1
                 bar.refresh()

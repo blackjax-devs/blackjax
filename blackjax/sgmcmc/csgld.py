@@ -133,12 +133,25 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
 
         position, energy_pdf, idx = state
 
-        # Update the position using the overdamped Langevin diffusion
+        # Update the position using the overdamped Langevin diffusion.
+        # The bins are numbered from 1, so `energy_pdf[0]` belongs to no bin, never
+        # increases and must not be read. Deng et al. (2020) set theta(0) = theta(1).
+        previous_idx = jnp.maximum(idx - 1, 1)
+        # Rarely visited bins decay towards zero, where the log is infinite. The floor
+        # is far below 1 so that log-ratios across high energy barriers survive, and
+        # above `tiny` so that the update of a bin at the floor does not underflow.
+        # It is the same in float64: a lower one allows gradient multipliers so large
+        # that the Euler step diverges.
+        finfo = jnp.finfo(jnp.float32)
+        min_pdf = finfo.tiny / finfo.eps
         gradient_multiplier = (
             1.0
             + zeta
             * temperature
-            * (jnp.log(energy_pdf[idx]) - jnp.log(energy_pdf[idx - 1]))
+            * (
+                jnp.log(jnp.maximum(energy_pdf[idx], min_pdf))
+                - jnp.log(jnp.maximum(energy_pdf[previous_idx], min_pdf))
+            )
             / energy_gap
         )
 
@@ -146,7 +159,11 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         position = integrator(
             rng_key,
             position,
-            jax.tree.map(lambda g: gradient_multiplier * g, logprob_grad),
+            # The histogram has JAX's default float dtype, which may be wider than
+            # the position's.
+            jax.tree.map(
+                lambda g: gradient_multiplier.astype(g.dtype) * g, logprob_grad
+            ),
             step_size_diff,
             temperature,
         )
@@ -164,7 +181,9 @@ def build_kernel(num_partitions=512, energy_gap=10, min_energy=0) -> Callable:
         energy_pdf_update = -energy_pdf
         energy_pdf_update = energy_pdf_update.at[idx].set(energy_pdf_update[idx] + 1)
         energy_pdf = jax.tree.map(
-            lambda e: e + step_size_stoch * energy_pdf[idx] * energy_pdf_update,
+            lambda e: jnp.maximum(
+                e + step_size_stoch * energy_pdf[idx] * energy_pdf_update, min_pdf
+            ),
             energy_pdf,
         )
 

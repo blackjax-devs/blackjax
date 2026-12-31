@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""MCMC diagnostics."""
+"""MCMC and variational inference diagnostics."""
 
 from collections.abc import Callable
 from typing import NamedTuple, TypeAlias
@@ -22,7 +22,7 @@ import numpy as np
 from jax.flatten_util import ravel_pytree
 from scipy.fftpack import next_fast_len
 
-from blackjax.types import Array, ArrayLike, ArrayLikeTree
+from blackjax.types import Array, ArrayLike, ArrayLikeTree, ArrayTree, PRNGKey
 
 #: A real multi-dimensional array -- unlike ArrayLike, excludes the bare
 #: Python/numpy scalar branches, since every diagnostic in this module calls
@@ -32,12 +32,15 @@ ChainArray: TypeAlias = Array | np.ndarray
 
 __all__ = [
     "potential_scale_reduction",
+    "nested_rhat",
     "effective_sample_size",
     "rhat",
     "ess_bulk",
     "ess_tail",
     "pareto_khat",
     "psis_weights",
+    "VSBCResult",
+    "vsbc",
     "DivergenceConcentrationReport",
     "divergence_concentration",
     "divergence_concentration_from_counts",
@@ -45,6 +48,17 @@ __all__ = [
     "imq_kernel",
     "kernelized_stein_discrepancy",
 ]
+
+
+def _remove_common_offset(x: ChainArray, axes: tuple[int, ...]) -> ChainArray:
+    """Preserve differences between chain means before reducing large draws."""
+    if not jnp.issubdtype(x.dtype, jnp.floating) or 0 in x.shape:
+        return x
+    # Use the point of the pooled range closest to zero for each parameter.
+    # This keeps the same origin across chains and leaves mixed signs alone.
+    lower = x.min(axis=axes, keepdims=True)
+    upper = x.max(axis=axes, keepdims=True)
+    return x - (lower.clip(0, None) + upper.clip(None, 0))
 
 
 def potential_scale_reduction(
@@ -83,6 +97,7 @@ def potential_scale_reduction(
     )
 
     num_samples = input_array.shape[sample_axis]
+    input_array = _remove_common_offset(input_array, (chain_axis, sample_axis))
     # Compute stats for each chain
     per_chain_mean = input_array.mean(axis=sample_axis, keepdims=True)
     per_chain_var = input_array.var(axis=sample_axis, ddof=1, keepdims=True)
@@ -98,6 +113,139 @@ def potential_scale_reduction(
         / (num_samples)
     )
     return rhat_value.squeeze()
+
+
+def nested_rhat(
+    input_array: ChainArray,
+    superchain_axis: int = 0,
+    chain_axis: int = 1,
+    sample_axis: int = 2,
+) -> Array:
+    r"""Nested :math:`\hat{R}` for assessing MCMC convergence with many short chains.
+
+    Nested :math:`\hat{R}` generalises the potential scale reduction factor to
+    a *nested* design where chains are grouped into *superchains*.  It monitors
+    the nonstationary variance (related to warmup bias) while the persistent
+    variance shrinks with the number of chains, making it well-suited for the
+    many-short-chains regime common on GPUs.
+
+    Parameters
+    ----------
+    input_array
+        An array whose axes include a superchain dimension, a chain dimension,
+        and a sample dimension.  Any remaining axes are treated as parameter
+        dimensions and the diagnostic is computed element-wise over them.
+    superchain_axis
+        The axis indexing superchains (K).  Default 0.
+    chain_axis
+        The axis indexing chains within a superchain (M).  Default 1.
+    sample_axis
+        The axis indexing samples within a chain (N).  Default 2.
+
+    Returns
+    -------
+    Array
+        Nested :math:`\hat{R}_\nu` with the superchain, chain, and sample
+        dimensions squeezed out.
+
+    Notes
+    -----
+    Following Definition 2.2 in :cite:p:`margossian2025nested`, we compute
+
+    .. math::
+
+        \hat{B}_\nu = \frac{1}{K-1}\sum_{k=1}^{K}
+            \bigl(\bar{f}^{(\cdot\cdot k)} - \bar{f}^{(\cdots)}\bigr)^2,
+
+    .. math::
+
+        \hat{W}_\nu = \frac{1}{K}\sum_{k=1}^{K}
+            \bigl(\hat{B}_k + \hat{W}_k\bigr),
+
+    where :math:`\hat{B}_k` is the between-chain variance within superchain
+    *k* (0 when *M* = 1) and :math:`\hat{W}_k` is the within-chain variance
+    (0 when *N* = 1).  Then
+
+    .. math::
+
+        \hat{R}_\nu = \sqrt{1 + \frac{\hat{B}_\nu}{\hat{W}_\nu}}.
+
+    When *M* = 1 this is close to, but not the same as,
+    :func:`potential_scale_reduction`: the latter has :math:`(N-1)/N` in place of
+    the 1 under the square root.
+
+    The chains of a superchain should start from the same point, and different
+    superchains from different points. Otherwise the diagnostic cannot detect that
+    the chains still depend on where they started.
+    """
+    K = input_array.shape[superchain_axis]
+    M = input_array.shape[chain_axis]
+    N = input_array.shape[sample_axis]
+
+    assert K > 1, (
+        "nested_rhat requires at least 2 superchains "
+        f"(got {K} along superchain_axis={superchain_axis})."
+    )
+    assert M > 1 or N > 1, (
+        "nested_rhat requires either M > 1 (chains per superchain) or "
+        "N > 1 (samples per chain)."
+    )
+
+    input_array = _remove_common_offset(
+        input_array, (superchain_axis, chain_axis, sample_axis)
+    )
+    # --- means at each level ---
+    # chain mean: average over samples for each chain
+    # f_bar^(.mk) — shape keeps superchain and chain dims
+    chain_mean = jnp.mean(input_array, axis=sample_axis, keepdims=True)
+
+    # superchain mean: average chain means within each superchain
+    # f_bar^(..k) — shape keeps superchain dim
+    superchain_mean = jnp.mean(chain_mean, axis=chain_axis, keepdims=True)
+
+    # grand mean: average over superchains
+    # f_bar^(...)
+    grand_mean = jnp.mean(superchain_mean, axis=superchain_axis, keepdims=True)
+
+    # --- between-superchain variance B_hat_nu  (eq. 6) ---
+    # 1/(K-1) * sum_k (f_bar^(..k) - f_bar^(...))^2
+    B_nu = jnp.sum(
+        jnp.square(superchain_mean - grand_mean),
+        axis=superchain_axis,
+        keepdims=True,
+    ) / (K - 1)
+
+    # --- within-superchain components (per superchain k) ---
+    # B_hat_k: between-chain variance within superchain k
+    if M > 1:
+        # 1/(M-1) * sum_m (f_bar^(.mk) - f_bar^(..k))^2
+        B_k = jnp.sum(
+            jnp.square(chain_mean - superchain_mean),
+            axis=chain_axis,
+            keepdims=True,
+        ) / (M - 1)
+    else:
+        B_k = jnp.zeros_like(superchain_mean)
+
+    # W_hat_k: within-chain variance
+    if N > 1:
+        # 1/M * sum_m [ 1/(N-1) * sum_n (f^(nmk) - f_bar^(.mk))^2 ]
+        per_chain_var = jnp.sum(
+            jnp.square(input_array - chain_mean),
+            axis=sample_axis,
+            keepdims=True,
+        ) / (N - 1)
+        W_k = jnp.mean(per_chain_var, axis=chain_axis, keepdims=True)
+    else:
+        W_k = jnp.zeros_like(superchain_mean)
+
+    # W_hat_nu = 1/K * sum_k (B_hat_k + W_hat_k)   (eq. 7)
+    W_nu = jnp.mean(B_k + W_k, axis=superchain_axis, keepdims=True)
+
+    # R_hat_nu = sqrt(1 + B_hat_nu / W_hat_nu)      (eq. 8)
+    nested_rhat_value = jnp.sqrt(1.0 + B_nu / W_nu)
+
+    return nested_rhat_value.squeeze()
 
 
 def rhat(input_array: ChainArray, chain_axis: int = 0, sample_axis: int = 1) -> Array:
@@ -233,6 +381,7 @@ def effective_sample_size(
         keepdims=True,
     )
 
+    input_array = _remove_common_offset(input_array, (chain_axis, sample_axis))
     mean_across_chain = input_array.mean(axis=sample_axis, keepdims=True)
     # Compute autocovariance estimates for every lag for the input array using FFT.
     centered_array = input_array - mean_across_chain
@@ -330,24 +479,28 @@ def effective_sample_size(
 
 
 def splitR(position, num_chains, superchain_size, func_for_splitR=jnp.square):
-    # combine the chains in super-chains to compute expectation values
-    func_mk = jax.vmap(func_for_splitR)(position)  # shape = (# chains, # func)
-    func_mk = func_mk.reshape(
-        num_chains // superchain_size, superchain_size, func_mk.shape[-1]
-    )  # shape = (# superchains, # chains in superchain, # func)
-    func_k = jnp.average(func_mk, axis=1)  # shape = (# superchains, # func)
-    func_sq_k = jnp.average(
-        jnp.square(func_mk), axis=1
-    )  # shape = (# superchains, # func)
-    W_k = (
-        (func_sq_k - jnp.square(func_k)) * superchain_size / (superchain_size - 1)
-    )  # variance withing k-th superchain
-    W = jnp.average(W_k, axis=0)  # average within superchain variance
-    B = jnp.var(func_k, axis=0, ddof=1)  # between superchain variance
+    """:func:`nested_rhat` of ``func_for_splitR`` at the current position of each chain.
 
-    R = jnp.sqrt(1.0 + (B / W))  # splitR, shape = (# func)
+    Parameters
+    ----------
+    position
+        Positions of the chains, with a leading axis of length ``num_chains``.
+        Consecutive chains belong to the same superchain.
+    num_chains
+        Total number of chains.
+    superchain_size
+        Number of chains per superchain, at least 2.
+    func_for_splitR
+        Function of one position, returning a one-dimensional array.
 
-    return R
+    Returns
+    -------
+    One value per output of ``func_for_splitR``.
+    """
+    values = jax.vmap(func_for_splitR)(position)  # shape = (# chains, # func)
+    num_superchains = num_chains // superchain_size
+    draws = values.reshape(num_superchains, superchain_size, 1, values.shape[-1])
+    return nested_rhat(draws).reshape(values.shape[-1])
 
 
 def _to_standard_axes(x: Array, chain_axis: int, sample_axis: int) -> Array:
@@ -718,9 +871,14 @@ def pareto_khat(x: ArrayLike, tail: str = "both", tail_frac: float = 0.10) -> Ar
     in the internal :func:`_gpdfit`.  The upper tail is modelled directly;
     the lower tail is reflected and modelled as an upper tail.
     """
+    if tail not in ("upper", "lower", "both"):
+        raise ValueError(f"tail must be 'upper', 'lower', or 'both', got {tail!r}.")
+
     x_flat = jnp.asarray(x).ravel()
     n = x_flat.shape[0]
     tail_size = max(int(tail_frac * n), 5)
+    if n <= tail_size:
+        return jnp.asarray(jnp.inf)
 
     x_sorted = jnp.sort(x_flat)  # ascending
 
@@ -764,8 +922,14 @@ def _gpdfit(exceedances: Array) -> tuple[Array, Array]:
     safe_exc = jnp.where(is_degenerate, jnp.ones_like(exceedances), exceedances)
 
     # Grid of candidate rate parameters b.
+    # If >= 25% of tail exceedances are zero (e.g. ties at the threshold or
+    # underflowed tail ratios), fall back to the smallest positive exceedance
+    # so the prior scale does not divide by zero.
+    q25 = safe_exc[int(n / 4 + 0.5) - 1]
+    min_pos = jnp.min(jnp.where(safe_exc >= tiny, safe_exc, safe_exc[-1]))
+    scale_exc = jnp.where(q25 >= tiny, q25, min_pos)
     b = 1.0 - jnp.sqrt(m_est / (jnp.arange(1, m_est + 1) - 0.5))
-    b = b / (prior_bs * safe_exc[int(n / 4 + 0.5) - 1])
+    b = b / (prior_bs * scale_exc)
     b = b + 1.0 / safe_exc[-1]
 
     # k estimate for each b (mean log1p).
@@ -834,7 +998,8 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
     Tail size: ``M = min(floor(3*sqrt(n/r_eff)), n//5)``, matching the paper.
     The GPD is only applied when ``k >= 1/3``; lighter tails are left
     unsmoothed (only normalised).  Fitting uses empirical Bayes in
-    importance-ratio space, the same approach as ArviZ.
+    importance-ratio space, the same approach as ArviZ.  A draw with a log
+    ratio of ``-inf`` gets no weight.  If all draws have one, every weight is NaN.
     """
     n = log_ratios.shape[0]
     M = min(max(int(3.0 * (n / r_eff) ** 0.5), 5), n // 5)
@@ -842,7 +1007,11 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
     if M < 5:
         # Too few tail samples for a reliable GPD fit; return normalised
         # weights and k=inf to signal this to the caller.
-        log_w = log_ratios - jax.nn.logsumexp(log_ratios)
+        # Promote before log_softmax subtracts the maximum to avoid integer overflow.
+        if not jnp.issubdtype(log_ratios.dtype, jnp.inexact):
+            dtype = jnp.float64 if log_ratios.dtype.itemsize == 8 else jnp.float32
+            log_ratios = log_ratios.astype(dtype)
+        log_w = jax.nn.log_softmax(log_ratios)
         return log_w, jnp.asarray(jnp.inf)
 
     # Stabilise numerically.
@@ -875,6 +1044,8 @@ def psis_weights(log_ratios: Array, r_eff: float = 1.0) -> tuple[Array, Array]:
         lw_sorted.at[n - M :].set(jnp.log(smoothed)),
         lw_sorted,
     )
+    # The tail can reach into the draws with a ratio of zero. They keep zero weight.
+    lw_smooth = jnp.where(jnp.isneginf(lw_sorted), -jnp.inf, lw_smooth)
 
     # Restore original ordering and normalise.
     lw_orig = jnp.zeros_like(lw_smooth).at[sorted_idx].set(lw_smooth)
@@ -1233,3 +1404,131 @@ def kernelized_stein_discrepancy(
         return total / n**2
     diagonal = jax.vmap(stein_kernel)(flat, flat, scores, scores).sum()
     return (total - diagonal) / (n * (n - 1))
+
+
+class VSBCResult(NamedTuple):
+    """Marginal calibration probabilities, two-sided KS distance and nominal p-value."""
+
+    probabilities: Array
+    statistic: Array
+    nominal_pvalue: Array
+
+
+def _vsbc_ks(z: Array) -> tuple[Array, Array]:
+    """Compare one marginal with its reflection using R's two-sample KS convention.
+
+    ``z`` holds the z-scores of the truths. Comparing ``z`` with ``-z`` gives the same
+    statistic as comparing ``ndtr(z)`` with ``1 - ndtr(z)``, but ``ndtr`` rounds to 1
+    for z above about 5.5 in float32, which breaks the symmetry of the two tails.
+    """
+    n = z.shape[0]
+    pooled = jnp.concatenate((z, -z))
+    order = jnp.argsort(pooled)
+    values = pooled[order]
+    # Evaluate the empirical CDF difference only after each complete tie group.
+    ends = jnp.append(values[:-1] != values[1:], True)
+    gap = jnp.cumsum(jnp.where(order < n, 1, -1))
+    h = jnp.max(jnp.where(ends, jnp.abs(gap), 0))
+    d = h.astype(z.dtype) / n
+
+    if n * n < 10000:
+        # Exact two-sample permutation tail. At pooled prefix k with i labels
+        # from sample one, the last label is from sample one with probability i/k.
+        # Track the chance of having reached gap h, avoiding 1 - CDF cancellation.
+        i = jnp.arange(n + 1)
+
+        def advance(k, prev):
+            weight = i.astype(z.dtype) / k
+            prob = weight * jnp.roll(prev, 1) + (1 - weight) * prev
+            hit = ends[k - 1] & (jnp.abs(2 * i - k) >= h)
+            return jnp.where(hit, 1, prob)
+
+        p = jax.lax.fori_loop(1, 2 * n + 1, advance, jnp.zeros(n + 1, z.dtype))[n]
+    else:
+        # Kolmogorov survival series at sqrt(n/2) * d. Below 0.16 the
+        # tail rounds to 1 in float64. Else 30 terms give error < 1e-20.
+        x = jnp.sqrt(n / 2.0) * d
+        j = jnp.arange(1, 31, dtype=z.dtype)
+        terms = jnp.exp(-2 * (j * x) ** 2)
+        p = jnp.where(x < 0.16, 1, 2 * jnp.sum(terms[::2] - terms[1::2]))
+
+    valid = jnp.all(jnp.isfinite(z))
+    return jnp.where(valid, d, jnp.nan), jnp.where(valid, jnp.clip(p, 0, 1), jnp.nan)
+
+
+def vsbc(
+    rng_key: PRNGKey,
+    sample_prior: Callable,
+    simulate_data: Callable,
+    fit_and_sample: Callable,
+    num_replications: int,
+) -> ArrayTree:
+    """Variational simulation-based calibration (VSBC) of Gaussian approximations.
+
+    Checks whether the marginal means of a variational approximation are biased on
+    average over datasets simulated from the model :cite:p:`yao2018yes`.
+
+    Parameters
+    ----------
+    rng_key
+        Key split between the replications.
+    sample_prior
+        Function ``key -> truth`` that draws the parameters, a PyTree, from the prior.
+    simulate_data
+        Function ``(key, truth) -> data`` that simulates a dataset.
+    fit_and_sample
+        Function ``(key, data) -> draws`` that fits a Gaussian approximation to
+        ``data`` and samples from it. ``draws`` has the structure of ``truth`` with an
+        extra leading axis of at least two draws, in the same coordinates (e.g. the
+        log for scale parameters).
+    num_replications
+        Number of simulated datasets, at least 2.
+
+    Returns
+    -------
+    The ``truth`` PyTree with each leaf replaced by a ``VSBCResult``.
+    ``probabilities`` has a leading replication axis; ``statistic`` and
+    ``nominal_pvalue`` have the shape of the leaf. They are NaN for a marginal where
+    any fit is not finite or has zero standard deviation.
+
+    Notes
+    -----
+    As in the authors' R code, each probability is the Gaussian CDF at the truth,
+    using the mean and standard deviation of the draws. ``statistic`` is the
+    two-sample Kolmogorov-Smirnov distance between the probabilities and their
+    reflections about 0.5, so it measures asymmetry.
+
+    ``nominal_pvalue`` treats the two samples as independent, which they are not. It
+    is too small: without any bias it falls below 0.05 in about 10% of the cases.
+
+    Symmetry does not establish that the approximation has the right width, or that
+    it is accurate on one given dataset.
+
+    To use with ``jax.jit``, close over the callbacks and ``num_replications``, or
+    mark them static.
+    """
+    if num_replications < 2:
+        raise ValueError("VSBC requires at least two replications.")
+
+    def z_score(truth, draws):
+        draws = jnp.asarray(draws)
+        if draws.shape[1:] != jnp.shape(truth) or not draws.ndim or draws.shape[0] < 2:
+            raise ValueError("Expected at least two draws matching the truth shape.")
+        mean = jnp.mean(draws, axis=0)
+        sd = jnp.std(draws, axis=0, ddof=1)
+        valid = jnp.isfinite(truth) & jnp.isfinite(mean) & jnp.isfinite(sd) & (sd > 0)
+        return jnp.where(valid, (truth - mean) / sd, jnp.nan)
+
+    def replicate(key):
+        prior_key, data_key, fit_key = jax.random.split(key, 3)
+        truth = sample_prior(prior_key)
+        data = simulate_data(data_key, truth)
+        return jax.tree.map(z_score, truth, fit_and_sample(fit_key, data))
+
+    def summarize(z):
+        d, p = jax.vmap(_vsbc_ks, in_axes=1)(z.reshape(num_replications, -1))
+        probabilities = jax.scipy.special.ndtr(z)
+        return VSBCResult(probabilities, d.reshape(z.shape[1:]), p.reshape(z.shape[1:]))
+
+    z_scores = jax.lax.map(replicate, jax.random.split(rng_key, num_replications))
+    return jax.tree.map(summarize, z_scores)

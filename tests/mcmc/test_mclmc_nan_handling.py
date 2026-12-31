@@ -36,7 +36,7 @@ from blackjax.mcmc.integrators import (
     isokinetic_mclachlan,
     isokinetic_velocity_verlet,
 )
-from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel
+from blackjax.mcmc.mclmc import MCLMCInfo, build_kernel, handle_high_energy
 from blackjax.mcmc.mclmc import handle_nans as kernel_handle_nans
 from blackjax.mcmc.mclmc import init as mclmc_init
 
@@ -136,9 +136,14 @@ def test_kernel_reverts_and_flags_nonfinite_step():
     info.nonans=False and the returned state is reverted to finite.
     """
     kernel = build_kernel(integrator=isokinetic_mclachlan)
-    init_key, step_key = jax.random.split(jax.random.key(0))
-    state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
-    new_state, info = kernel(step_key, state, _bounded_target, 1.0, 1.0, 100.0)
+
+    @jax.jit
+    def one_step(key):
+        init_key, step_key = jax.random.split(key)
+        state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
+        return kernel(step_key, state, _bounded_target, 1.0, 1.0, 100.0)
+
+    new_state, info = one_step(jax.random.key(0))
 
     assert not bool(info.nonans), f"expected nonans=False, got {info.nonans}"
     assert jnp.isfinite(new_state.logdensity), "reverted logdensity must be finite"
@@ -151,13 +156,17 @@ def test_kernel_flags_finite_state_with_nonfinite_logdensity():
     reverted to a finite logdensity.
     """
     kernel = build_kernel(integrator=isokinetic_velocity_verlet)
-    n_flagged = n_ld_finite = 0
-    for seed in range(8):
+
+    @jax.jit
+    @jax.vmap
+    def one_step(seed):
         init_key, step_key = jax.random.split(jax.random.key(seed))
         state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
-        new_state, info = kernel(step_key, state, _bounded_target, 1.0, 1.0, 8.0)
-        n_flagged += not bool(info.nonans)
-        n_ld_finite += bool(jnp.isfinite(new_state.logdensity))
+        return kernel(step_key, state, _bounded_target, 1.0, 1.0, 8.0)
+
+    new_state, info = one_step(jnp.arange(8))
+    n_flagged = int(jnp.sum(~info.nonans))
+    n_ld_finite = int(jnp.sum(jnp.isfinite(new_state.logdensity)))
 
     assert n_flagged == 8, (
         f"expected all 8 seeds to flag nonans=False at vv ss=8, got {n_flagged}/8"
@@ -189,6 +198,21 @@ def test_kernel_handle_nans_catches_nan_kinetic_change_with_finite_state():
     assert jnp.isfinite(new_info.kinetic_change)
 
 
+@pytest.mark.parametrize("cutoff", [1.0, jnp.inf])
+def test_infinite_energy_change_is_a_divergence_for_any_cutoff(cutoff):
+    """A finite cutoff reverts the state first; the flag must survive that."""
+    state, key = _finite_state(), jax.random.key(0)
+    for energy_change, nonans in ((100.0, True), (jnp.inf, False)):
+        info = MCLMCInfo(-1.0, energy_change, energy_change, nonans=True)
+        new_state, new_info = handle_high_energy(
+            state, state._replace(position=jnp.ones(_DIM)), info, key, cutoff
+        )
+        new_state, new_info = kernel_handle_nans(state, new_state, new_info, key)
+        assert bool(new_info.nonans) == nonans, energy_change
+        is_reverted = bool(jnp.all(new_state.position == state.position))
+        assert is_reverted == (energy_change > cutoff or not nonans)
+
+
 # ---------------------------------------------------------------------------
 # MCLMC adaptation tests
 # ---------------------------------------------------------------------------
@@ -202,7 +226,9 @@ def test_adaptation_divergent_step_shrinks_step_size():
     init_key, step_key, nan_key = jax.random.split(jax.random.key(0), 3)
     state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
 
-    next_state, info = kernel(step_key, state, _bounded_target, 1.0, 1.0, 100.0)
+    next_state, info = jax.jit(
+        lambda key, state: kernel(key, state, _bounded_target, 1.0, 1.0, 100.0)
+    )(step_key, state)
     assert not bool(info.nonans), "kernel must flag the divergent step"
 
     success, _, new_step_size_max, _ = handle_nans(
@@ -231,10 +257,10 @@ def test_adaptation_divergent_step_shrinks_step_size():
 @pytest.mark.parametrize("integrator,name", _INTEGRATORS)
 def test_behavioral_convergence_from_large_step_size(integrator, name):
     """6 seeds × both integrators from ss=100: all final step_sizes in (0.1, 10)."""
-    final_steps = [
-        float(_run_tuning(integrator, seed=sd + 100, ss_init=100.0).step_size)
-        for sd in range(6)
-    ]
+    tune = jax.jit(
+        lambda seed: _run_tuning(integrator, seed=seed, ss_init=100.0).step_size
+    )
+    final_steps = [float(tune(seed)) for seed in range(100, 106)]
     runaways = [s for s in final_steps if not (0.1 <= s <= 10.0)]
     assert not runaways, f"{name}: {len(runaways)}/6 outside (0.1, 10): {runaways}"
 
@@ -313,42 +339,26 @@ def test_structural_noop_gaussian(integrator, name):
 
 
 def test_laps_eps_halving_fires_on_divergence():
-    """LAPS eps-halving safety fires on a divergent step."""
-    ndims = 2
-    laps_kernel = laps_build_kernel(_bounded_target, ndims=ndims)
-    adaptation = Adaptation(ndims=ndims, microcanonical=True)
-    adap_state = AdaptationState(
-        L=jnp.inf,
-        inverse_mass_matrix=jnp.ones(ndims),
-        step_size=100.0,
-        step_count=0,
-        EEVPD=1e-3,
-        EEVPD_wanted=1e-3,
-        history=adaptation.initial_state.history,
-    )
+    """A divergent LAPS step keeps the position, refreshes the momentum and
+    halves the step size."""
+    adap_state, adaptation = _adaptation_state(step_size=100.0)
+    laps_kernel = laps_build_kernel(_bounded_target, ndims=_DIM)
 
     init_key, kernel_key = jax.random.split(jax.random.key(42))
-    init_state = mclmc_init(jnp.zeros(ndims), _bounded_target, init_key)
-    _, stats = laps_kernel(kernel_key, init_state, adap_state)
+    init_state = mclmc_init(jnp.zeros(_DIM), _bounded_target, init_key)
+    new_state, stats = laps_kernel(kernel_key, init_state, adap_state)
     assert float(stats["nans"]) > 0.0, (
         f"LAPS nans must be >0 at ss=100 (got {stats['nans']})"
     )
 
-    Etheta = {
-        "equipartition_diagonal": jax.tree.map(
-            lambda x: jnp.zeros_like(x), init_state.position
-        ),
-        "equipartition_fullrank": jnp.zeros((100, ndims)),
-        "x": jnp.zeros(ndims),
-        "xsq": jnp.ones(ndims),
-        "E": jnp.zeros(()),
-        "Esq": jnp.zeros(()),
-        "rejection_rate_nans": 1.0,
-        "observables_for_bias": jnp.zeros(ndims),
-        "observables": jnp.zeros(()),
-        "entropy": jnp.zeros(()),
-    }
-    new_adap_state, _ = adaptation.update(adap_state, Etheta)
+    assert jnp.all(new_state.position == init_state.position)
+    # With the old momentum, and no noise in the first step, the next step from
+    # this position would diverge in the same way.
+    assert jnp.all(new_state.momentum != init_state.momentum)
+
+    new_adap_state, _ = adaptation.update(
+        adap_state, _etheta(rejection_rate_nans=stats["nans"])
+    )
     assert jnp.isclose(new_adap_state.step_size, 50.0, rtol=1e-5), (
         f"LAPS eps-halving: expected step_size=50.0, got {float(new_adap_state.step_size)}"
     )
@@ -365,14 +375,3 @@ def test_step_size_survives_undetected_nan_route():
 
     assert jnp.isfinite(new_state.step_size)
     assert new_state.step_size == jnp.float32(0.05)
-
-
-def test_step_size_still_halves_on_reported_nan():
-    """Control: the pre-existing eps_factor=0.5 safety (rejection_rate_nans
-    > 0) is untouched by the fallback above."""
-    adap_state, adaptation = _adaptation_state(step_size=100.0)
-    etheta = _etheta(rejection_rate_nans=1.0)
-
-    new_state, _ = adaptation.update(adap_state, etheta)
-
-    assert jnp.isclose(new_state.step_size, 50.0, rtol=1e-5)

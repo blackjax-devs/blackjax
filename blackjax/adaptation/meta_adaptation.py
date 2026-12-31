@@ -35,7 +35,7 @@ _warnings.warn(
     "blackjax.adaptation.meta_adaptation is deprecated; "
     "import from blackjax.adaptation.meta instead.",
     DeprecationWarning,
-    stacklevel=1,
+    stacklevel=2,
 )
 
 # Re-export the full public surface so that existing code continues to work.

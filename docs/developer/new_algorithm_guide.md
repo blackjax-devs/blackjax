@@ -290,92 +290,70 @@ my_vi = GenerateVariationalAPI(
 
 ## 7. Testing
 
-### 7.1 File location
+Tests mirror the modules: `blackjax/mcmc/my_sampler.py` is tested in
+`tests/mcmc/test_my_sampler.py`. Compiling takes most of the test time, so check several
+things in one compiled run.
 
-Tests mirror the module structure:
+First, register the sampler: add its name to `MCMC_ALGORITHMS` and a constructor to
+`make_mcmc_algorithm`, both in `tests/fixtures.py`. The shared tests then check its
+signatures, its dtypes under x64, that no step computes a NaN, and that adding a constant to
+the log density changes nothing.
 
-| Module | Test file |
-|--------|-----------|
-| `blackjax/mcmc/my_sampler.py` | `tests/mcmc/test_my_sampler.py` |
-| `blackjax/vi/my_vi.py` | `tests/vi/test_my_vi.py` |
-
-### 7.2 Base class and fixtures
+Then test what is special about it. Two tests are the minimum:
 
 ```python
-from absl.testing import absltest
 import chex
 import jax
 import jax.numpy as jnp
+import numpy as np
+
 import blackjax
-from tests.fixtures import BlackJAXTest, std_normal_logdensity
-```
+from tests.fixtures import BlackJAXTest, run_from_draws, std_normal_logdensity
 
-- Inherit `BlackJAXTest` (not bare `chex.TestCase`) — it provides `self.next_key()`
-  seeded from today's date so tests are deterministic and don't clash.
-- Use `std_normal_logdensity` as the canonical 1-D and N-D test target.
 
-### 7.3 Required test cases
+class MySamplerTest(BlackJAXTest):
+    def test_step_on_a_pytree_compiles_once(self):
+        num_traces = 0
 
-Every new algorithm needs **at minimum**:
+        def logdensity_fn(position):
+            nonlocal num_traces
+            num_traces += 1
+            return std_normal_logdensity(position)
 
-```python
-class TestMySampler(BlackJAXTest):
-
-    @chex.assert_max_traces(n=2)
-    def test_jit_and_no_recompile(self):
-        """The kernel must not retrace on the second call."""
-        sampler = blackjax.my_sampler(std_normal_logdensity, step_size=0.1)
-        state = sampler.init(jnp.zeros(2))
+        sampler = blackjax.my_sampler(logdensity_fn, step_size=0.5)
+        state = sampler.init({"a": jnp.array(1.0), "b": jnp.ones(3)})
         step = jax.jit(sampler.step)
         state, _ = step(self.next_key(), state)
+        traces_of_first_step = num_traces
         state, _ = step(self.next_key(), state)
 
-    def test_convergence_1d_gaussian(self):
-        """Samples must have mean ≈ 0 and std ≈ 1 for a 1-D standard normal."""
-        sampler = blackjax.my_sampler(std_normal_logdensity, step_size=0.1)
-        state = sampler.init(jnp.array([1.0]))
+        self.assertEqual(num_traces, traces_of_first_step)
+        chex.assert_trees_all_close(
+            state.logdensity, std_normal_logdensity(state.position), rtol=1e-5
+        )
 
-        def one_step(state, key):
-            state, _ = sampler.step(key, state)
-            return state, state.position
+    def test_exact_draws_stay_exact(self):
+        """A sampler that leaves the target invariant turns exact draws into exact draws."""
+        # Large enough that about a third of the proposals is rejected.
+        sampler = blackjax.my_sampler(std_normal_logdensity, step_size=1.0)
+        draws = jax.random.normal(self.next_key(), (4000, 2))
+        final, acceptance_rate = run_from_draws(sampler, draws, self.next_key(), 20)
 
-        keys = jax.random.split(self.next_key(), 5_000)
-        _, samples = jax.lax.scan(one_step, state, keys)
-        samples = samples[1_000:]  # discard burn-in
-
-        self.assertAllClose(jnp.mean(samples), 0.0, atol=0.1)
-        self.assertAllClose(jnp.std(samples), 1.0, atol=0.1)
-
-    def test_pytree_position(self):
-        """The kernel must work with dict / nested PyTree positions."""
-        def logdensity(x):
-            return -0.5 * (x["a"] ** 2 + jnp.sum(x["b"] ** 2))
-
-        sampler = blackjax.my_sampler(logdensity, step_size=0.1)
-        state = sampler.init({"a": 0.0, "b": jnp.zeros(3)})
-        new_state, info = sampler.step(self.next_key(), state)
-        chex.assert_trees_all_equal_shapes(state, new_state)
+        # Standard errors: 0.016 on a mean, 0.022 on a variance.
+        np.testing.assert_allclose(jnp.mean(final, axis=0), 0.0, atol=0.1)
+        np.testing.assert_allclose(jnp.cov(final.T), jnp.eye(2), atol=0.12)
+        self.assertBetween(float(jnp.mean(acceptance_rate)), 0.5, 0.95)
 ```
 
-Additionally, **add a row to `tests/mcmc/test_sampling.py`** in the
-`regression_test_cases` list so your algorithm participates in the shared
-accuracy regression suite:
+The second test needs no burn-in and does not depend on how fast the chain mixes. Pick the
+parameters so that proposals are really rejected: otherwise a wrong acceptance step passes.
+If the proposal has a direction, use an asymmetric target such as `smooth_skewed_logdensity`.
 
-```python
-{
-    "algorithm": blackjax.my_sampler,
-    "initial_position": {"log_scale": 0.0, "coefs": 4.0},
-    "parameters": {"step_size": 0.1},
-    "num_warmup_steps": 1_000,
-    "num_sampling_steps": 3_000,
-},
-```
-
-### 7.4 Run tests
+Break the sampler on purpose, for example by dropping a term of the acceptance ratio, and
+see the test fail. A test that nothing can break is worth nothing.
 
 ```bash
-mamba run -n blackjax python -m pytest tests/mcmc/test_my_sampler.py -x
-mamba run -n blackjax python -m pytest tests/mcmc/test_sampling.py -x
+JAX_PLATFORM_NAME=cpu uv run pytest tests/mcmc/test_my_sampler.py tests/test_api_protocols.py tests/test_numerical_invariants.py -q
 ```
 
 ---
@@ -405,10 +383,10 @@ Before opening a PR, verify each item:
 - [ ] Magic constants explained inline
 
 **Tests**
-- [ ] `test_jit_and_no_recompile` with `@chex.assert_max_traces(n=2)`
-- [ ] `test_convergence_1d_gaussian` or equivalent accuracy test
-- [ ] `test_pytree_position`
-- [ ] Row added to `tests/mcmc/test_sampling.py` regression suite
+- [ ] Sampler added to `MCMC_ALGORITHMS` and `make_mcmc_algorithm` in `tests/fixtures.py`
+- [ ] One step on a pytree, compiled once
+- [ ] Exact draws stay exact, or an equivalent check of the target
+- [ ] Each test seen failing with the sampler broken on purpose
 
 **Registration**
 - [ ] Module imported and registered in `blackjax/__init__.py`

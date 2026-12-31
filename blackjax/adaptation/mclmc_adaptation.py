@@ -183,7 +183,8 @@ def mclmc_find_L_and_step_size(
         round(num_steps * frac_tune1),
         round(num_steps * frac_tune2),
     )
-    num_steps2 += diagonal_preconditioning * (num_steps2 // 3)
+    # The step size is adjusted again after the preconditioner has been set.
+    num_steps2 += diagonal_preconditioning * round(num_steps2 / 3)
     num_steps3 = round(num_steps * frac_tune3)
 
     state, params = make_L_step_size_adaptation(

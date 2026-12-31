@@ -296,11 +296,11 @@ def bisection_monotonic_fn(acc_prob_wanted, reduce_shift=jnp.log(2.0), tolerance
 
         x_new = jax.lax.cond(bracketing, bisect, reduce, bounds_new)
 
-        stepsize = terminated * exp_x + (1 - terminated) * jnp.exp(x_new)
-
         terminated_new = (
             jnp.abs(acc_rate_new - acc_prob_wanted) < tolerance
         ) | terminated
+        # Keep the step size that reached the target, not the next guess.
+        stepsize = terminated_new * exp_x + (1 - terminated_new) * jnp.exp(x_new)
 
         return (bounds_new, terminated_new), stepsize
 

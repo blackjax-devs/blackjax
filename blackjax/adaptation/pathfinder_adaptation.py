@@ -105,7 +105,6 @@ def _psis_weighted_mixture_covariance(
     )
     w = jnp.exp(log_path_weights_norm)  # (n_paths,)
 
-    # Per-path means: mu_i = path_states.position[i], shape (n_paths, d).
     # PathfinderState.position is stored in the user's *pytree* shape (e.g.
     # ``{'x': (n_paths, d_x), 'y': (n_paths, d_y)}`` for a dict-position
     # model).  Ravel each path's pytree into a flat ``(d,)`` array via
@@ -117,13 +116,19 @@ def _psis_weighted_mixture_covariance(
         flat, _ = ravel_pytree(pos_pytree)
         return flat
 
-    mu_per_path = jax.vmap(_ravel_one_path)(path_states.position)  # (n_paths, d)
+    positions = jax.vmap(_ravel_one_path)(path_states.position)  # (n_paths, d)
+    grads = jax.vmap(_ravel_one_path)(path_states.grad_position)  # (n_paths, d)
 
     # Per-path covariance Sigma_i = lbfgs_inverse_hessian_formula_1(alpha_i, beta_i, gamma_i)
     # Returns (d, d) per path; vmap over paths gives (n_paths, d, d)
     sigmas = jax.vmap(lbfgs_inverse_hessian_formula_1)(
         path_states.alpha, path_states.beta, path_states.gamma
     )  # (n_paths, d, d)
+
+    # Path i draws from N(mu_i, Sigma_i), centered one Newton step away from the
+    # iterate (see `bfgs_sample`): the two agree only at the mode. The gradient is
+    # that of the negative log density.
+    mu_per_path = positions - jnp.einsum("ijk,ik->ij", sigmas, grads)
 
     # Mixture mean: mu_mix = sum_i w_i mu_i
     mu_mix = jnp.einsum("i,id->d", w, mu_per_path)  # (d,)
@@ -394,8 +399,9 @@ def pathfinder_adaptation(
     **PSIS-weighted mixture covariance math** (``imm_estimator="lbfgs_psis_mixture"``):
 
     Multipathfinder produces a mixture of Laplace approximations
-    ``p(theta) approx sum_i w_i * N(mu_i, Sigma_i)`` where ``mu_i`` is path ``i``'s
-    L-BFGS optimum position and ``Sigma_i`` is its L-BFGS inverse-Hessian estimate.
+    ``p(theta) approx sum_i w_i * N(mu_i, Sigma_i)`` where ``Sigma_i`` is path ``i``'s
+    L-BFGS inverse-Hessian estimate and ``mu_i`` is one Newton step with it from the
+    selected iterate.
     Weights ``w_i`` are aggregate (per-path sum) PSIS weights.
 
     By the law of total variance:
@@ -412,6 +418,11 @@ def pathfinder_adaptation(
         raise ValueError(f"num_chains must be >= 1, got {num_chains}")
     if n_paths is not None and n_paths < 1:
         raise ValueError(f"n_paths must be >= 1 or None, got {n_paths}")
+    if imm_estimator not in ("lbfgs_psis_mixture", "psis_empirical"):
+        raise ValueError(
+            "imm_estimator must be 'lbfgs_psis_mixture' or 'psis_empirical', "
+            f"got {imm_estimator!r}"
+        )
 
     effective_n_paths = n_paths if n_paths is not None else num_chains
 
@@ -434,6 +445,19 @@ def pathfinder_adaptation(
     adapt_init, adapt_init_from_imm, adapt_update, adapt_final = base(
         target_acceptance_rate,
     )
+
+    def draw_init_position(rng_key, pathfinder_state):
+        """Draw from the fit, or take its iterate if the log density is not finite.
+
+        A chain that starts at a NaN log density rejects every proposal. If no ELBO
+        on the path is finite, the iterate is the initial position given by the user,
+        and the inverse mass matrix of the fit is the identity.
+        """
+        draw, _ = vi.pathfinder.sample(rng_key, pathfinder_state)
+        keep = jnp.isfinite(logdensity_fn(draw))
+        return jax.tree.map(
+            lambda x, y: jnp.where(keep, x, y), draw, pathfinder_state.position
+        )
 
     def one_step(carry, rng_key):
         state, adaptation_state = carry
@@ -501,7 +525,7 @@ def pathfinder_adaptation(
             initial_step_size,
         )
 
-        init_position, _ = vi.pathfinder.sample(sample_key, pathfinder_state)
+        init_position = draw_init_position(sample_key, pathfinder_state)
         init_state = algorithm.init(init_position, logdensity_fn)
 
         keys = jax.random.split(rng_key, num_steps)
@@ -536,12 +560,9 @@ def pathfinder_adaptation(
         # Sample num_chains init positions from the single Pathfinder fit.
         sample_keys = jax.random.split(sample_key, num_chains)
 
-        @jax.vmap
-        def sample_one(key):
-            pos, _ = vi.pathfinder.sample(key, pathfinder_state)
-            return pos
-
-        init_positions = sample_one(sample_keys)
+        init_positions = jax.vmap(draw_init_position, (0, None))(
+            sample_keys, pathfinder_state
+        )
 
         # Initialize chains.
         @jax.vmap
@@ -636,8 +657,9 @@ def pathfinder_adaptation(
             flat_imm_samples = jax.vmap(lambda x: ravel_pytree(x)[0])(
                 imm_samples_pytree
             )
-            # (psis_imm_n_samples, d) -> dense (d, d) covariance
-            shared_imm = jnp.cov(flat_imm_samples.T)  # (d, d)
+            # (psis_imm_n_samples, d) -> dense (d, d) covariance; `jnp.cov` returns
+            # a scalar when d = 1.
+            shared_imm = jnp.atleast_2d(jnp.cov(flat_imm_samples.T))
 
         # ----- Resample init positions via PSIS -----
         samples_flat_for_init = jax.tree.map(

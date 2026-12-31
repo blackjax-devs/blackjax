@@ -257,9 +257,7 @@ def live_covariance(
     # rng_key, info and params are unused here but required by the
     # adaptive-kernel callback protocol (update_inner_kernel_params_fn).
     del rng_key, info, params
-    return {
-        "cov": jnp.atleast_2d(particles_covariance_matrix(state.particles.position))
-    }
+    return {"cov": particles_covariance_matrix(state.particles.position)}
 
 
 def live_covariance_factor(
@@ -286,7 +284,7 @@ def live_covariance_factor(
     A parameter dictionary containing the lower-triangular Cholesky factor.
     """
     del rng_key, info, params
-    covariance = jnp.atleast_2d(particles_covariance_matrix(state.particles.position))
+    covariance = particles_covariance_matrix(state.particles.position)
     return {"covariance_factor": jnp.linalg.cholesky(covariance)}
 
 

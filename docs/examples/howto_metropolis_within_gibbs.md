@@ -151,9 +151,12 @@ def mwg_kernel(rng_key, state, parameters):
 ### Sampler Parameters
 
 ```{code-cell} ipython3
+# `normal` generates a move, whereas the RMH kernel expects the proposed position.
+random_step = blackjax.mcmc.random_walk.normal(.2 * jnp.eye(2))
+
 parameters = {
     "x": {
-        "transition_generator": blackjax.mcmc.random_walk.normal(.2 * jnp.eye(2))
+        "transition_generator": lambda rng_key, x: x + random_step(rng_key, x)
     },
     "y": {
         "inverse_mass_matrix": jnp.array([1., 1.]),

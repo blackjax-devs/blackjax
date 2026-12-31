@@ -279,18 +279,10 @@ Utilities belong in dedicated modules by function:
 
 ## 7. Testing Conventions
 
-Tests live in `tests/`, mirroring the `blackjax/` module structure.
-
-- All test classes inherit `BlackJAXTest` (from `tests/fixtures.py`) for date-based PRNG
-  keys and JAX-aware assertions.
-- Use `self.next_key()` for each independent random operation.
-- Use `std_normal_logdensity` as the canonical test target.
-- Decorate kernel tests with `@chex.assert_max_traces(n=2)` to verify kernels do not trigger
-  excess recompilation.
-- Every MCMC algorithm must have a **protocol conformance test** that verifies:
-  - `init(position, logdensity_fn)` returns the declared `State` type
-  - `step(rng_key, state) -> (State, Info)` matches the `SamplingAlgorithm` contract
-  - Parameter names match the declared API
+Tests live in `tests/`, mirroring the `blackjax/` module structure. The rules for writing
+them are in [CONTRIBUTING.md](https://github.com/blackjax-devs/blackjax/blob/main/CONTRIBUTING.md#tests),
+and the tests that a new algorithm needs are in the
+[algorithm guide](new_algorithm_guide.md).
 
 ---
 

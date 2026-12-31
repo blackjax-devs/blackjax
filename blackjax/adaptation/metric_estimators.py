@@ -565,8 +565,8 @@ def sample_covariance_eigh_low_rank(
     ``R = D^{-1/2} C D^{-1/2}`` where ``D = diag(C)``, and ``eigh`` of ``R``
     gives the eigenbasis.
 
-    **Tail handling:** raw (no cutoff masking, no zero-padding) — matching the
-    MEADS implementation.  The G-layer (``meads_adaptation``'s
+    **Tail handling:** raw (no cutoff masking) — matching the MEADS
+    implementation.  The G-layer (``meads_adaptation``'s
     ``low_rank_window_fraction`` / 2·d gate) ensures the estimate is only used
     when the accumulated support suffices.
 
@@ -586,8 +586,8 @@ def sample_covariance_eigh_low_rank(
         Total number of samples accumulated into ``m2``.  May be a traced
         JAX integer (safe inside ``jax.lax.scan``).
     max_rank
-        Number of eigenpairs to return.  Must be a static Python integer and
-        satisfy ``max_rank ≤ d``.
+        Number of eigenpairs to return.  Must be a static Python integer.
+        Above ``d`` the extra pairs have no effect (``U = 0``, ``lam = 1``).
 
     Returns
     -------
@@ -611,6 +611,10 @@ def sample_covariance_eigh_low_rank(
     U, lam = select_top_eigenvalues_by_informativeness(
         lam_all, V, max_rank, tail_handling="raw"
     )
+    # There are only d pairs: fill up to the promised shape.
+    pad = max(max_rank - lam.shape[0], 0)
+    U = jnp.pad(U, ((0, 0), (0, pad)))
+    lam = jnp.pad(lam, (0, pad), constant_values=1.0)
 
     return LowRankInverseMassMatrix(sigma=sigma, U=U, lam=lam)
 
@@ -618,7 +622,7 @@ def sample_covariance_eigh_low_rank(
 def _compute_low_rank_metric(
     draws_buffer: Array,
     grads_buffer: Array,
-    n: int,
+    n: int | Array,
     max_rank: int,
     gamma: float,
     cutoff: float,
@@ -636,7 +640,8 @@ def _compute_low_rank_metric(
     grads_buffer
         Shape ``(B, d)``.  Log-density gradients corresponding to each draw.
     n
-        Number of valid samples in the buffer (may be a traced integer).
+        Number of samples written to the buffer (may be a traced integer).  A
+        count above ``B`` means the buffer wrapped: all ``B`` rows are valid.
     max_rank
         Maximum number of eigenvectors to retain.
     gamma
@@ -706,6 +711,7 @@ def _compute_low_rank_metric(
     B, d = draws_buffer.shape
 
     # Mask valid rows
+    n = jnp.minimum(n, B)
     mask = (jnp.arange(B) < n).astype(draws_buffer.dtype)  # (B,)
     n_safe = jnp.maximum(n, 2).astype(draws_buffer.dtype)  # avoid div-by-zero
 

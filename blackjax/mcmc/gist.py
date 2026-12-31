@@ -34,7 +34,7 @@ import warnings as _warnings
 _warnings.warn(
     "blackjax.mcmc.gist is deprecated; import from blackjax.mcmc.composed instead.",
     DeprecationWarning,
-    stacklevel=1,
+    stacklevel=2,
 )
 
 # Re-export the full public surface so that existing code continues to work.

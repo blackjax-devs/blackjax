@@ -27,7 +27,7 @@ import blackjax.mcmc.proposal as proposal
 import blackjax.mcmc.termination as termination
 import blackjax.mcmc.trajectory as trajectory
 from blackjax.base import SamplingAlgorithm, build_sampling_algorithm
-from blackjax.types import ArrayTree, Numeric, PRNGKey
+from blackjax.types import ArrayTree, PRNGKey
 
 __all__ = ["NUTSInfo", "init", "build_kernel", "as_top_level_api"]
 
@@ -271,15 +271,13 @@ def iterative_nuts_proposal(
         max_num_expansions,
     )
 
-    def _compute_energy(state: integrators.IntegratorState) -> Numeric:
-        energy = -state.logdensity + kinetic_energy(state.momentum)
-        return energy
+    compute_energy = trajectory.hmc_energy(kinetic_energy)
 
     def propose(rng_key, initial_state: integrators.IntegratorState, step_size):
         initial_termination_state = new_termination_state(
             initial_state, max_num_expansions
         )
-        initial_energy = _compute_energy(initial_state)  # H0 of the HMC step
+        initial_energy = compute_energy(initial_state)  # H0 of the HMC step
         # The weight takes the energy's dtype: a Python ``0.0`` is float64 under
         # x64 and breaks the ``cond`` in ``expand_once`` for a float32 chain.
         initial_proposal = proposal.Proposal(

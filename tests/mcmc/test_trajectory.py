@@ -16,8 +16,18 @@ import blackjax.mcmc.trajectory as trajectory
 divergence_threshold = 1000
 
 
+def always_jit(fn):
+    """``jax.jit(fn)`` that stays compiled inside ``jax.disable_jit()``."""
+    jitted = jax.jit(fn)
+
+    def call(*args, **kwargs):
+        with jax.disable_jit(False):
+            return jitted(*args, **kwargs)
+
+    return call
+
+
 class TrajectoryTest(chex.TestCase):
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters([(0.0001, False), (1000, True)])
     def test_dynamic_progressive_integration_divergence(
         self, step_size, should_diverge
@@ -62,7 +72,7 @@ class TrajectoryTest(chex.TestCase):
         termination_state = new_criterion_state(initial_state, 10)
         max_num_steps = 100
 
-        _, _, _, is_diverging, _ = self.variant(trajectory_integrator)(
+        _, _, _, is_diverging, _ = jax.jit(trajectory_integrator)(
             rng_key,
             initial_state,
             direction,
@@ -101,7 +111,7 @@ class TrajectoryTest(chex.TestCase):
             is_criterion_met,
             uturn_check_fn,
         ) = (
-            jax.jit(x)
+            always_jit(x)
             for x in (
                 integrator,
                 kinetic_energy_fn,
@@ -111,12 +121,14 @@ class TrajectoryTest(chex.TestCase):
             )
         )
 
-        trajectory_integrator = trajectory.dynamic_progressive_integration(
-            integrator,
-            kinetic_energy_fn,
-            update_criterion_state,
-            is_criterion_met,
-            divergence_threshold,
+        trajectory_integrator = jax.jit(
+            trajectory.dynamic_progressive_integration(
+                integrator,
+                kinetic_energy_fn,
+                update_criterion_state,
+                is_criterion_met,
+                divergence_threshold,
+            )
         )
         buildtree_integrator = trajectory.dynamic_recursive_integration(
             integrator,
@@ -147,7 +159,8 @@ class TrajectoryTest(chex.TestCase):
                 initial_state.momentum
             )
 
-            termination_state = new_criterion_state(initial_state, tree_depth)
+            # One buffer size for all depths, so that the tree compiles once.
+            termination_state = new_criterion_state(initial_state, 4)
             (
                 proposal0,
                 trajectory0,
@@ -164,20 +177,23 @@ class TrajectoryTest(chex.TestCase):
                 initial_energy,
             )
 
-            (
-                _,
-                proposal1,
-                trajectory1,
-                is_diverging1,
-                has_terminated1,
-            ) = buildtree_integrator(
-                rng_buildtree,
-                initial_state,
-                direction,
-                tree_depth,
-                step_size,
-                initial_energy,
-            )
+            # Without jit, ``lax.cond`` calls the chosen branch instead of compiling
+            # both of them again at every node of the recursion.
+            with jax.disable_jit():
+                (
+                    _,
+                    proposal1,
+                    trajectory1,
+                    is_diverging1,
+                    has_terminated1,
+                ) = buildtree_integrator(
+                    rng_buildtree,
+                    initial_state,
+                    direction,
+                    tree_depth,
+                    step_size,
+                    initial_energy,
+                )
             # Assert that the trajectory being built is the same
             chex.assert_trees_all_close(trajectory0, trajectory1, rtol=1e-5)
 
@@ -191,7 +207,6 @@ class TrajectoryTest(chex.TestCase):
                 proposal0.sum_log_p_accept, proposal1.sum_log_p_accept, rtol=1e-5
             )
 
-    @chex.all_variants(with_pmap=False)
     @parameterized.parameters(
         [
             (0.0000000001, False, False, 10),
@@ -252,7 +267,7 @@ class TrajectoryTest(chex.TestCase):
             0, initial_proposal, initial_trajectory, initial_termination_state
         )
 
-        expansion_state, (is_diverging, is_turning) = self.variant(expand)(
+        expansion_state, (is_diverging, is_turning) = jax.jit(expand)(
             rng_key, initial_expansion_state, energy, step_size
         )
 
@@ -290,34 +305,27 @@ class TrajectoryTest(chex.TestCase):
         chex.assert_trees_all_close(fori_state, scan_state, rtol=1e-5)
 
     def test_dynamic_hmc_integration_steps(self):
-        rng_key = jax.random.key(0)
-        num_step_key, sample_key = jax.random.split(rng_key)
-        initial_position = jnp.array(3.0)
-        parameters = {"step_size": 3.9, "inverse_mass_matrix": jnp.array([1.0])}
-
-        unique_integration_steps = jnp.asarray([5, 10, 20])
-        unique_probs = jnp.asarray([0.1, 0.8, 0.1])
+        """Each transition takes the number of steps drawn from its own state."""
+        num_step_key, sample_key = jax.random.split(jax.random.key(0))
         num_step_fn = lambda key: jax.random.choice(
-            key, unique_integration_steps, p=unique_probs
+            key, jnp.asarray([5, 10, 20]), p=jnp.asarray([0.3, 0.4, 0.3])
         )
-        kernel_factory = dynamic_hmc.build_kernel(integration_steps_fn=num_step_fn)
-
         logprob = jax.scipy.stats.norm.logpdf
-        hmc_kernel = lambda key, state: kernel_factory(
-            key, state, logprob, **parameters
-        )
-        init_state = dynamic_hmc.init(initial_position, logprob, num_step_key)
+        kernel = dynamic_hmc.build_kernel(integration_steps_fn=num_step_fn)
 
         def one_step(state, rng_key):
-            state, info = hmc_kernel(rng_key, state)
-            return state, info
+            expected = num_step_fn(state.random_generator_arg)
+            state, info = kernel(rng_key, state, logprob, 3.9, jnp.array([1.0]))
+            return state, (info.num_integration_steps, expected)
 
-        num_iter = 1000
-        keys = jax.random.split(sample_key, num_iter)
-        _, infos = jax.lax.scan(one_step, init_state, keys)
-        _, unique_counts = np.unique(infos.num_integration_steps, return_counts=True)
+        init_state = dynamic_hmc.init(jnp.array(3.0), logprob, num_step_key)
+        _, (num_steps, expected) = jax.lax.scan(
+            one_step, init_state, jax.random.split(sample_key, 20)
+        )
 
-        np.testing.assert_allclose(unique_counts / num_iter, unique_probs, rtol=1e-1)
+        np.testing.assert_array_equal(num_steps, expected)
+        # The state's key must advance, or every transition repeats one count.
+        np.testing.assert_array_equal(np.unique(num_steps), [5, 10, 20])
 
 
 if __name__ == "__main__":

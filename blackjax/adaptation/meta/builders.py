@@ -104,6 +104,21 @@ from blackjax.mcmc.metrics import LowRankInverseMassMatrix
 from blackjax.types import Array, ArrayLikeTree
 
 
+def _publishable_or_in_force(imm, mu_star, state, n: Array):
+    """The window's ``(metric, mu_star)``, or those in force if it has none.
+
+    One draw has no variance: its scale would be the floor of the estimator, about
+    1e-10, for the whole next window. A NaN draw makes the estimate NaN.
+    """
+    finite = [jnp.isfinite(leaf).all() for leaf in jax.tree.leaves((imm, mu_star))]
+    publishable = (n >= 2) & jnp.stack(finite).all()
+    return jax.tree.map(
+        lambda new, old: jnp.where(publishable, new, old),
+        (imm, mu_star),
+        (state.inverse_mass_matrix, state.mu_star),
+    )
+
+
 def build_meta_adaptation_core(
     max_grad_budget: int,
     *,
@@ -326,6 +341,9 @@ def build_meta_adaptation_core(
         chosen_mu = jax.lax.cond(
             new_has_escalated, lambda: mu_star_new, lambda: jnp.zeros_like(mu_star_new)
         )
+        chosen_imm, chosen_mu = _publishable_or_in_force(
+            chosen_imm, chosen_mu, state, n
+        )
 
         # ---- AIRM velocity proxy + advisory convergence step ----
         # Cast prev_lam to lam_lr dtype for the norm so the subtraction is
@@ -537,13 +555,19 @@ def build_multi_chain_meta_core(
     if n_chains < _MC_MIN_CHAINS:
         import warnings
 
+        no_between_branch = (
+            "  With 2 chains only the within-chain signal can select a low-rank "
+            "metric: the between-chain one must survive leaving a chain out."
+            if n_chains == 2
+            else ""
+        )
         warnings.warn(
             f"build_multi_chain_meta_core: n_chains={n_chains} < {_MC_MIN_CHAINS} "
             f"(the recommended minimum).  At M<{_MC_MIN_CHAINS} the collinearity "
             "null-margin is unsafe (iid null f₁ can exceed the 0.70 threshold) and "
             "the unimodality gap-ratio for a perfect 2-cluster split falls below "
             "the detection threshold.  Use n_chains >= 6 (default 8) for reliable "
-            "gate behaviour.",
+            f"gate behaviour.{no_between_branch}",
             stacklevel=2,
         )
     _max_rank: int = _MAX_RANK_CAP if max_rank is None else max_rank
@@ -979,6 +1003,9 @@ def build_multi_chain_meta_core(
         )
         chosen_mu = jax.lax.cond(
             new_has_escalated, lambda: mu_star_new, lambda: jnp.zeros_like(mu_star_new)
+        )
+        chosen_imm, chosen_mu = _publishable_or_in_force(
+            chosen_imm, chosen_mu, state, n
         )
 
         # ---- AIRM velocity proxy (on per-chain-centered pooled lam) ----

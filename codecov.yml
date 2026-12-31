@@ -22,5 +22,3 @@ comment:
 
 ignore:
   - "*/_version.py"
-  - setup.py
-  - versioneer.py

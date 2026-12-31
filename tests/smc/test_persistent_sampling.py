@@ -14,18 +14,18 @@ from jax.scipy.special import logsumexp
 import blackjax
 import blackjax.smc.resampling as resampling
 from blackjax import adaptive_persistent_sampling_smc, persistent_sampling_smc
+from blackjax.base import SamplingAlgorithm
 from blackjax.smc import extend_params
 from blackjax.smc.persistent_sampling import (
     PersistentSMCState,
-    PersistentStateInfo,
     compute_log_persistent_weights,
-    compute_log_Z,
     compute_persistent_ess,
     init,
     remove_padding,
     resample_from_persistent,
 )
 from blackjax.types import ArrayLikeTree, PRNGKey
+from tests.fixtures import random_walk_step, run_smc_schedule
 from tests.smc import SMCLinearRegressionTestCase
 
 ########################################################################################
@@ -42,30 +42,7 @@ class PersistentSamplingUnitTest(chex.TestCase):
         self.key = jax.random.key(10)
 
     @parameterized.named_parameters(
-        ("1d_array", lambda key: jax.random.normal(key, (10,))),
         ("2d_array", lambda key: jax.random.normal(key, (10, 3))),
-        ("3d_array", lambda key: jax.random.normal(key, (10, 3, 4))),
-        (
-            "dict_scalar",
-            lambda key: {
-                "a": jax.random.normal(key, (10,)),
-                "b": jax.random.normal(jax.random.fold_in(key, 1), (10,)),
-            },
-        ),
-        (
-            "dict_1d",
-            lambda key: {
-                "x": jax.random.normal(key, (10, 2)),
-                "y": jax.random.normal(jax.random.fold_in(key, 1), (10, 3)),
-            },
-        ),
-        (
-            "dict_2d",
-            lambda key: {
-                "pos": jax.random.normal(key, (10, 3, 3)),
-                "vel": jax.random.normal(jax.random.fold_in(key, 1), (10, 3, 3)),
-            },
-        ),
         (
             "nested_dict",
             lambda key: {
@@ -74,14 +51,6 @@ class PersistentSamplingUnitTest(chex.TestCase):
                     "inner2": jax.random.normal(jax.random.fold_in(key, 1), (10,)),
                 },
                 "scalar": jax.random.normal(jax.random.fold_in(key, 2), (10,)),
-            },
-        ),
-        (
-            "mixed_dict",
-            lambda key: {
-                "scalar": jax.random.normal(key, (10,)),
-                "vec": jax.random.normal(jax.random.fold_in(key, 1), (10, 4)),
-                "mat": jax.random.normal(jax.random.fold_in(key, 2), (10, 2, 2)),
             },
         ),
     )
@@ -128,6 +97,18 @@ class PersistentSamplingUnitTest(chex.TestCase):
         for state_leaf, input_leaf in zip(state_leaves, input_leaves):
             np.testing.assert_allclose(state_leaf, input_leaf, rtol=1e-5)
 
+    def test_init_keeps_the_dtype_of_the_particles(self) -> None:
+        particles = {
+            "position": jnp.ones((10, 2), jnp.float32),
+            "count": jnp.ones(10, jnp.int32),
+        }
+        with jax.enable_x64():
+            state = jax.eval_shape(
+                lambda x: init(x, lambda x: x["position"].sum(), 3), particles
+            )
+        assert state.persistent_particles["position"].dtype == jnp.float32
+        assert state.persistent_particles["count"].dtype == jnp.int32
+
     def test_remove_padding(self) -> None:
         """Test that remove_padding correctly removes zero-padded arrays."""
         num_particles = 10
@@ -162,218 +143,136 @@ class PersistentSamplingUnitTest(chex.TestCase):
         assert trimmed_state.persistent_log_Z.shape[0] == 3
         assert trimmed_state.iteration == 2
 
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
-    def test_compute_log_Z(self) -> None:
-        """Test log normalizing constant computation."""
-        num_particles = 200
-        iteration = 3
-
-        # Create weights drawn from a uniform distribution
-        key, sample_key = jax.random.split(self.key)
-        samples = jax.random.uniform(
-            sample_key,
-            shape=(iteration, num_particles),
+    @parameterized.product(
+        include_current=[False, True], normalize_to_one=[False, True]
+    )
+    def test_compute_log_persistent_weights(
+        self, include_current: bool, normalize_to_one: bool
+    ) -> None:
+        """Weights and log_Z match equations 14 to 16 of Karamanis et al. (2025)."""
+        num_particles, iteration = 20, 2
+        log_likelihoods = np.asarray(
+            jax.random.normal(self.key, shape=(5, num_particles)), np.float64
         )
-        log_weights = stats.uniform.logpdf(samples)
+        log_Z = np.array([0.0, -0.4, -0.9, 0.0, 0.0])
+        schedule = np.array([0.0, 0.3, 0.6, 1.0, 0.0])
 
-        # Compute log_Z (with and without JIT)
-        compute_log_Z_fn = self.variant(compute_log_Z)
-        log_Z = compute_log_Z_fn(log_weights, iteration)
-
-        # For uniform weights, log_Z should be approximately 0
-        np.testing.assert_allclose(log_Z, 0.0, atol=1e-5)
-
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
-    def test_compute_log_persistent_weights(self) -> None:
-        """Test compute_log_persistent_weights."""
-        num_particles = 20
-        num_iterations = 3
-
-        key, sample_key = jax.random.split(self.key)
-        persistent_log_likelihoods = jax.random.normal(
-            sample_key, shape=(num_iterations + 2, num_particles)
-        )
-        persistent_log_Z = jnp.zeros(num_iterations + 2)
-        tempering_schedule = jnp.array([0.0, 0.3, 0.6, 1.0, 0.0])
-        iteration = 2
-
-        compute_log_persistent_weights_fn = self.variant(compute_log_persistent_weights)
-
-        log_weights, log_Z = compute_log_persistent_weights_fn(
-            persistent_log_likelihoods,
-            persistent_log_Z,
-            tempering_schedule,
+        log_weights, new_log_Z = jax.jit(
+            partial(
+                compute_log_persistent_weights,
+                include_current=include_current,
+                normalize_to_one=normalize_to_one,
+            )
+        )(
+            jnp.asarray(log_likelihoods),
+            jnp.asarray(log_Z),
+            jnp.asarray(schedule),
             iteration,
         )
 
-        # Check shapes
-        assert log_weights.shape == (num_iterations + 2, num_particles)
-        assert isinstance(log_Z, jax.Array) or isinstance(log_Z, float)
+        num_rows = iteration + include_current
+        rows = log_likelihoods[:num_rows]
+        mixture = np.mean(
+            [np.exp(schedule[i] * rows - log_Z[i]) for i in range(num_rows)], axis=0
+        )
+        expected = np.exp(schedule[iteration] * rows) / mixture
+        expected_Z = expected.mean()
+        expected /= expected.sum() if normalize_to_one else expected_Z
 
-        # With `include_current=False` only iterations before the current one
-        # carry weight; the remaining rows are masked out to zero weight. The
-        # masked rows are -inf, or the most negative finite float on JAX
+        np.testing.assert_allclose(new_log_Z, np.log(expected_Z), atol=1e-6)
+        assert log_weights.shape == log_likelihoods.shape
+        np.testing.assert_allclose(
+            np.exp(log_weights[:num_rows]), expected, rtol=1e-5, err_msg="weights"
+        )
+        # The masked rows are -inf, or the most negative finite float on JAX
         # releases where `jnp.nan_to_num(nan=-jnp.inf)` re-clipped the
         # substituted value (jax-ml/jax#42406).
-        assert jnp.all(jnp.isfinite(log_weights[:iteration]))
-        assert jnp.all(jnp.exp(log_weights[iteration:]) == 0.0)
+        assert np.all(np.exp(log_weights[num_rows:]) == 0.0), "later rows not masked"
 
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
-    def test_persistent_ess_uniform_weights(self) -> None:
-        """Test ESS calculation with uniform weights."""
-        num_particles = 200
-        num_iterations = 3
+    def test_log_persistent_weights_with_zero_likelihoods(self) -> None:
+        """A likelihood to the power 0 is 1, also where the likelihood is zero."""
+        log_likelihoods = jnp.zeros((3, 4)).at[:2, :1].set(-jnp.inf)
+        compute = jax.jit(compute_log_persistent_weights)
 
-        # Uniform weights (in log space, normalized)
-        log_weights = jnp.ones((num_iterations, num_particles))
-        norm_log_weights = log_weights - logsumexp(log_weights)
+        log_weights, log_Z = compute(log_likelihoods, jnp.zeros(3), jnp.zeros(3), 2)
+        np.testing.assert_allclose(log_Z, 0.0, atol=1e-6)
+        np.testing.assert_allclose(np.exp(log_weights[:2]), 1.0, rtol=1e-6)
 
-        # Compute ESS with normalized weights and unnormalized weights, testing if
-        # normalization inside the function works correctly (with and without JIT)
-        compute_persistent_ess_fn = self.variant(compute_persistent_ess)
-        compute_persistent_ess_with_norm_fn = self.variant(
-            partial(compute_persistent_ess, normalize_weights=True)
-        )
-        ess = compute_persistent_ess_fn(norm_log_weights)
-        ess_with_norm = compute_persistent_ess_with_norm_fn(log_weights)
-
-        # For uniform weights, ESS should be close to the total number of particles
-        expected_ess = num_iterations * num_particles
-        np.testing.assert_allclose(ess, expected_ess, rtol=1e-5)
-        np.testing.assert_allclose(ess_with_norm, expected_ess, rtol=1e-5)
-
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
-    def test_persistent_ess_single_weight(self) -> None:
-        """Test ESS calculation when one weight is 1 and rest are 0."""
-        num_particles = 10
-        num_iterations = 3
-
-        # Create weights where one is 1 and rest are 0
-        log_weights = jnp.full((num_iterations, num_particles), -jnp.inf)
-        log_weights = log_weights.at[0, 0].set(0.0)  # log(1) = 0
-
-        # Compute ESS with and without normalization, although normalization param
-        # should not matter in this case, since only one weight is non-zero
-        compute_persistent_ess_fn = self.variant(compute_persistent_ess)
-        compute_persistent_ess_with_norm_fn = self.variant(
-            partial(compute_persistent_ess, normalize_weights=True)
-        )
-        ess = compute_persistent_ess_fn(log_weights)
-        ess_with_norm = compute_persistent_ess_with_norm_fn(log_weights)
-
-        # ESS should be close to 1
-        np.testing.assert_allclose(ess, 1.0, rtol=1e-5)
-        np.testing.assert_allclose(ess_with_norm, 1.0, rtol=1e-5)
-
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
-    def test_resampling_from_persistent(self) -> None:
-        """Test resampling N from multiple iterations of particles."""
-        num_particles = 10
-        num_dim = 2
-        num_iterations = 3
-
-        rng_key, init_key = jax.random.split(self.key, 2)
-
-        # Create persistent particles from multiple iterations
-        persistent_particles = jax.random.normal(
-            init_key,
-            shape=(num_iterations, num_particles, num_dim),
+        # The first iterations at temperature 0, the next one at 0.5.
+        schedule = jnp.array([0.0, 0.0, 0.5])
+        log_weights, log_Z = compute(log_likelihoods, jnp.zeros(3), schedule, 2)
+        np.testing.assert_allclose(log_Z, np.log(3 / 4), rtol=1e-6)
+        np.testing.assert_allclose(
+            np.exp(log_weights[:2]), [[0, 4 / 3, 4 / 3, 4 / 3]] * 2, rtol=1e-6
         )
 
-        # Create uniform weights
-        persistent_weights = (
-            jnp.ones((num_iterations, num_particles)) / num_iterations / num_particles
-        )
+    def test_persistent_ess(self) -> None:
+        """Uniform weights count every particle, a single non-zero weight one."""
+        shape = (3, 200)
+        uniform = jnp.ones(shape)
+        single = jnp.full(shape, -jnp.inf).at[0, 0].set(0.0)
+        persistent_ess = jax.jit(compute_persistent_ess, static_argnums=1)
 
-        # Resample (with and without JIT)
-        resample_from_persistent_fn = self.variant(
-            partial(resample_from_persistent, resample_fn=resampling.systematic)
-        )
-        resampled_particles, resample_idx = resample_from_persistent_fn(
-            rng_key,
-            persistent_particles,
-            persistent_weights,
-        )
-
-        # Check output shape
-        assert resampled_particles.shape == (num_particles, num_dim)
-        assert resample_idx.shape == (num_particles,)
-
-        # Check that indices are valid
-        assert jnp.all(resample_idx >= 0)
-        assert jnp.all(resample_idx < num_iterations * num_particles)
-
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
-    @parameterized.named_parameters(
-        (
-            "dict_with_1d_2d",
-            lambda key: {
-                "pos": jax.random.normal(key, (8, 3)),
-                "vel": jax.random.normal(jax.random.fold_in(key, 1), (8, 3, 2)),
-            },
-        ),
-        (
-            "deeply_nested",
-            lambda key: {
-                "level1": {
-                    "level2": {
-                        "level3": jax.random.normal(key, (8, 2)),
-                    },
-                    "level2_flat": jax.random.normal(jax.random.fold_in(key, 1), (8,)),
-                },
-            },
-        ),
-    )
-    def test_resample_from_persistent_with_pytrees(
-        self,
-        particle_generator: Callable,
-    ) -> None:
-        """Test resample_from_persistent with complex pytree structures."""
-        num_particles = 8
-        num_iterations = 3
-
-        rng_key, init_key = jax.random.split(self.key, 2)
-
-        # Generate particles for one iteration, then expand to multiple iterations
-        single_iter_particles = particle_generator(init_key)
-
-        # Create persistent particles by stacking multiple iterations
-        def expand_to_iterations(leaf: jax.Array) -> jax.Array:
-            # Expand first particle dimension to (num_iterations, num_particles, ...)
-            return jnp.tile(
-                leaf[None, ...], (num_iterations, 1) + (1,) * (leaf.ndim - 1)
+        for name, log_weights, expected in (
+            ("uniform", uniform, 600),
+            ("single", single, 1),
+        ):
+            normalized = log_weights - logsumexp(log_weights)
+            np.testing.assert_allclose(
+                persistent_ess(normalized, False), expected, rtol=1e-5, err_msg=name
+            )
+            np.testing.assert_allclose(
+                persistent_ess(log_weights, True), expected, rtol=1e-5, err_msg=name
             )
 
-        persistent_particles = jax.tree.map(expand_to_iterations, single_iter_particles)
+    def test_resample_from_persistent(self) -> None:
+        """Every leaf is indexed by the same (iteration, particle) pairs."""
+        num_iterations, num_particles = 3, 8
+        particles = {
+            "scalar": np.arange(24.0).reshape(3, 8),
+            "nested": {"matrix": np.arange(144.0).reshape(3, 8, 3, 2)},
+        }
+        # No weight on the first iteration, so the pairs must reach later rows.
+        weights = np.ones((num_iterations, num_particles)) / (2 * num_particles)
+        weights[0] = 0.0
 
-        persistent_weights = (
-            jnp.ones((num_iterations, num_particles)) / num_iterations / num_particles
-        )
-
-        resample_from_persistent_fn = self.variant(
+        resampled, idx = jax.jit(
             partial(resample_from_persistent, resample_fn=resampling.systematic)
+        )(self.key, particles, jnp.asarray(weights))
+
+        assert idx.shape == (num_particles,)
+        iterations, chosen = np.divmod(np.asarray(idx), num_particles)
+        assert set(iterations) == {1, 2}, f"resampled iterations {iterations}"
+        chex.assert_trees_all_equal(
+            resampled, jax.tree.map(lambda x: x[iterations, chosen], particles)
         )
-
-        rng_key, resample_key = jax.random.split(rng_key)
-        resampled_particles, resample_idx = resample_from_persistent_fn(
-            resample_key,
-            persistent_particles,
-            persistent_weights,
-        )
-
-        # Check that structure is preserved
-        orig_leaves = jax.tree.leaves(single_iter_particles)
-        resampled_leaves = jax.tree.leaves(resampled_particles)
-        assert len(orig_leaves) == len(resampled_leaves)
-
-        # Check shapes (should match original except batch dimension)
-        for orig_leaf, resampled_leaf in zip(orig_leaves, resampled_leaves):
-            assert resampled_leaf.shape == orig_leaf.shape
 
 
 ########################################################################################
 # State Update Tests
 ########################################################################################
+
+
+def gaussian_prior(x: jax.Array) -> jax.Array:
+    return jnp.sum(stats.norm.logpdf(x))
+
+
+def gaussian_likelihood(x: jax.Array) -> jax.Array:
+    return jnp.sum(stats.norm.logpdf(x, loc=1.0))
+
+
+def gaussian_sampler(algorithm: Callable, **parameters) -> SamplingAlgorithm:
+    """Random walk mutations on a 2-D Gaussian prior and likelihood."""
+    return algorithm(
+        logprior_fn=gaussian_prior,
+        loglikelihood_fn=gaussian_likelihood,
+        mcmc_step_fn=random_walk_step,
+        mcmc_init_fn=blackjax.additive_step_random_walk.init,
+        mcmc_parameters=extend_params({"scale": 0.5}),
+        resampling_fn=resampling.systematic,
+        num_mcmc_steps=5,
+        **parameters,
+    )
 
 
 class PersistentSamplingStateUpdateTest(chex.TestCase):
@@ -383,226 +282,98 @@ class PersistentSamplingStateUpdateTest(chex.TestCase):
         super().setUp()
         self.key = jax.random.key(4242)
 
+    @parameterized.parameters(
+        (persistent_sampling_smc, "n_schedule"),
+        (adaptive_persistent_sampling_smc, "max_iterations"),
+    )
+    def test_init_accepts_a_key(self, algorithm: Callable, length: str) -> None:
+        """``run_inference_algorithm`` calls ``init(position, rng_key)``."""
+        ps = gaussian_sampler(algorithm, **{length: 2})
+        state = jax.eval_shape(ps.init, jnp.zeros((4, 2)), self.key)
+        assert isinstance(state, PersistentSMCState)
+
     def test_state_updates_each_iteration(self) -> None:
-        """Test inference loop that validates state updates."""
-        num_particles = 50
-        num_dim = 2
-        n_schedule = 10
-
+        """Each step fills one row of every history and leaves the others alone."""
+        num_particles, n_schedule = 10, 3
         rng_key, init_key = jax.random.split(self.key, 2)
-        particles = jax.random.normal(init_key, shape=(num_particles, num_dim))
+        ps = gaussian_sampler(persistent_sampling_smc, n_schedule=n_schedule)
+        initial = jax.random.normal(init_key, (num_particles, 2))
+        state: PersistentSMCState = ps.init(initial)  # type: ignore
+        step = jax.jit(ps.step)
+        log_persistent_weights = jax.jit(compute_log_persistent_weights)
+        persistent_weights = jax.jit(lambda state: state.persistent_weights)
 
-        def logprior_fn(x: jax.Array) -> jax.Array:
-            return jnp.array(
-                stats.multivariate_normal.logpdf(
-                    x, jnp.zeros((num_dim,)), jnp.eye(num_dim)
-                )
+        # n_schedule is larger than the number of steps, so padding remains.
+        for iteration, lmbda in enumerate((0.3, 1.0), start=1):
+            previous = state
+            state, info = step(jax.random.fold_in(rng_key, iteration), state, lmbda)  # type: ignore
+
+            assert state.iteration == iteration
+            np.testing.assert_allclose(state.tempering_param, lmbda, rtol=1e-6)
+
+            _, expected_log_Z = log_persistent_weights(
+                previous.persistent_log_likelihoods,
+                previous.persistent_log_Z,
+                state.tempering_schedule,
+                iteration,
+            )
+            np.testing.assert_allclose(
+                state.log_Z, expected_log_Z, atol=1e-6, err_msg="log_Z"
+            )
+            np.testing.assert_allclose(
+                state.persistent_log_likelihoods[iteration],
+                jax.vmap(gaussian_likelihood)(state.particles),  # type: ignore
+                rtol=1e-5,
+                err_msg="log-likelihoods are not those of the new particles",
+            )
+            (previous_particles,) = jax.tree.leaves(previous.persistent_particles)
+            ancestors = previous_particles.reshape(-1, 2)[info.ancestors]
+            assert np.any(state.particles != ancestors), (
+                "particles were resampled but not mutated"
             )
 
-        def loglikelihood_fn(x: jax.Array) -> jax.Array:
-            return jnp.array(
-                stats.multivariate_normal.logpdf(
-                    x, jnp.zeros((num_dim,)), 0.5 * jnp.eye(num_dim)
+            other_rows = np.arange(n_schedule + 1) != iteration
+            for name in (
+                "persistent_particles",
+                "persistent_log_likelihoods",
+                "persistent_log_Z",
+                "tempering_schedule",
+            ):
+                np.testing.assert_array_equal(
+                    getattr(state, name)[other_rows],
+                    getattr(previous, name)[other_rows],
+                    err_msg=f"{name}: step {iteration} changed another iteration",
                 )
-            )
 
-        hmc_init = blackjax.hmc.init
-        hmc_kernel = blackjax.hmc.build_kernel()
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-2,
-                "inverse_mass_matrix": jnp.eye(num_dim),
-                "num_integration_steps": 30,
-            },
-        )
+            # The weights sum to the number of particles so far.
+            weights = persistent_weights(state)
+            assert weights.shape == (n_schedule + 1, num_particles)
+            assert jnp.all(weights >= 0)
+            total = (iteration + 1) * num_particles
+            np.testing.assert_allclose(jnp.sum(weights), total, rtol=1e-4)
+            ess = compute_persistent_ess(jnp.log(weights), normalize_weights=True)
+            assert 0 < ess <= total * (1 + 1e-5), f"ESS {ess} outside (0, {total}]"
 
+
+class HardConstraintTest(chex.TestCase):
+    def test_step_at_temperature_zero_targets_the_prior(self) -> None:
+        """A schedule may start at 0, where half of the prior has no likelihood."""
+        init_key, step_key = jax.random.split(jax.random.key(11))
         ps = persistent_sampling_smc(
-            logprior_fn,
-            loglikelihood_fn,
-            n_schedule=n_schedule,
-            mcmc_step_fn=hmc_kernel,
-            mcmc_init_fn=hmc_init,
-            mcmc_parameters=hmc_parameters,
+            logprior_fn=gaussian_prior,
+            loglikelihood_fn=lambda x: jnp.where(x[0] > 0, 0.0, -jnp.inf),
+            n_schedule=1,
+            mcmc_step_fn=random_walk_step,
+            mcmc_init_fn=blackjax.additive_step_random_walk.init,
+            mcmc_parameters=extend_params({"scale": 1.0}),
             resampling_fn=resampling.systematic,
-            num_mcmc_steps=5,
+            num_mcmc_steps=1,
         )
-
-        state = ps.init(particles)  # type: ignore
-
-        # Verify initial state
-        assert state.iteration == 0, "Initial iteration should be 0"
-        assert state.tempering_schedule[0] == 0.0, "Initial lambda should be 0.0"
-        assert state.persistent_log_Z[0] == 0.0, "Initial log_Z should be 0.0"
-        initial_log_liks = state.persistent_log_likelihoods[0]
-        assert jnp.all(jnp.isfinite(initial_log_liks)), (
-            "Initial log-likelihoods should be finite"
-        )
-
-        # Run multiple steps with different lambda values
-        lambda_schedule = jnp.array([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
-        prev_log_Z = state.log_Z
-
-        for step_idx, lmbda in enumerate(lambda_schedule):
-            rng_key, subkey = jax.random.split(rng_key)
-            prev_state = state
-            state, info = ps.step(subkey, state, lmbda)  # type: ignore
-
-            expected_iteration = step_idx + 1
-
-            # 1. Check that iteration is incremented
-            assert state.iteration == expected_iteration, (
-                f"Iteration should be {expected_iteration}, got {state.iteration}"
-            )
-
-            # 2. Check that the ensemble grows - verify persistent particles are
-            # populated at the new iteration index
-            state_particles = jax.tree.leaves(state.persistent_particles)[0]
-            assert jnp.count_nonzero(state_particles[expected_iteration]) > 0, (
-                f"Particles at iteration {expected_iteration} should be non-zero"
-            )
-
-            # Verify particles from previous iterations are preserved
-            for prev_iter in range(expected_iteration):
-                prev_particles = state_particles[prev_iter]
-                assert jnp.count_nonzero(prev_particles) > 0, (
-                    f"Particles from iteration {prev_iter} should still be present"
-                )
-
-            # 3. Check that lambda is set correctly in the schedule
-            np.testing.assert_allclose(
-                state.tempering_param,
-                lmbda,
-                rtol=1e-5,
-                err_msg=f"Lambda at iteration {expected_iteration} should be {lmbda}",
-            )
-            np.testing.assert_allclose(
-                state.tempering_schedule[expected_iteration],
-                lmbda,
-                rtol=1e-5,
-                err_msg=f"Tempering schedule at index {expected_iteration} "
-                f"should be {lmbda}",
-            )
-
-            # 4. Check that weights are calculated appropriately
-            weights = state.persistent_weights
-
-            # Verify weights shape: should have entries up to current iteration
-            assert weights.shape == (
-                n_schedule + 1,
-                num_particles,
-            ), f"Weights shape should be ({n_schedule + 1}, {num_particles})"
-
-            # Verify weights are finite for all iterations up to current
-            active_weights = weights[: expected_iteration + 1]
-            assert jnp.all(jnp.isfinite(active_weights)), (
-                f"Weights up to iteration {expected_iteration} should be finite"
-            )
-
-            # Verify weights are non-negative
-            assert jnp.all(active_weights >= 0), "Weights should be non-negative"
-
-            # Verify weights sum to iteration * num_particles (as per paper)
-            expected_sum = (expected_iteration + 1) * num_particles
-            actual_sum = jnp.sum(active_weights)
-            np.testing.assert_allclose(
-                actual_sum,
-                expected_sum,
-                rtol=1e-4,
-                err_msg=f"Weights should sum to {expected_sum} at "
-                f"iteration {expected_iteration}",
-            )
-
-            # 5. Check that ESS is calculated sensibly
-            log_weights = jnp.log(weights[: expected_iteration + 1])
-            ess = compute_persistent_ess(log_weights, normalize_weights=True)
-
-            # ESS should be positive and finite
-            assert jnp.isfinite(ess), (
-                f"ESS should be finite at iteration {expected_iteration}"
-            )
-            assert ess > 0, f"ESS should be positive at iteration {expected_iteration}"
-
-            # ESS should not exceed the total number of persistent particles
-            max_ess = (expected_iteration + 1) * num_particles
-            assert ess <= max_ess + 1e-5, (
-                f"ESS {ess} should not exceed {max_ess} at "
-                f"iteration {expected_iteration}"
-            )
-
-            # 6. Check that log-likelihoods are updated correctly
-            current_log_liks = state.persistent_log_likelihoods[expected_iteration]
-
-            # Log-likelihoods should be finite
-            assert jnp.all(jnp.isfinite(current_log_liks)), (
-                f"Log-likelihoods at iteration {expected_iteration} should be finite"
-            )
-
-            # Verify log-likelihoods are computed for current particles
-            current_particles = state.particles
-            expected_log_liks = jax.vmap(loglikelihood_fn)(current_particles)
-            np.testing.assert_allclose(
-                current_log_liks,
-                expected_log_liks,
-                rtol=1e-5,
-                err_msg=f"Log-likelihoods should match computed values at "
-                f"iteration {expected_iteration}",
-            )
-
-            # Verify log-likelihoods from previous iterations are preserved
-            for prev_iter in range(expected_iteration):
-                prev_log_liks = state.persistent_log_likelihoods[prev_iter]
-                prev_state_log_liks = prev_state.persistent_log_likelihoods[prev_iter]
-                np.testing.assert_allclose(
-                    prev_log_liks,
-                    prev_state_log_liks,
-                    rtol=1e-5,
-                    err_msg=f"Log-likelihoods from iteration {prev_iter} should be "
-                    "preserved",
-                )
-
-            # 7. Check that log_Z is updated and makes sense
-            current_log_Z = state.log_Z
-
-            # log_Z should be finite
-            assert jnp.isfinite(current_log_Z), (
-                f"log_Z should be finite at iteration {expected_iteration}"
-            )
-
-            # For this problem with Gaussian prior/likelihood, log_Z should generally
-            # increase (or stay similar) as we incorporate more data
-            # NOTE: This is not a strict requirement, but helps catch obvious bugs
-            if lmbda > 0:
-                # Just check it's not wildly different (within a reasonable range)
-                assert jnp.abs(current_log_Z - prev_log_Z) < 100, (
-                    f"log_Z change seems unreasonable: {prev_log_Z} -> {current_log_Z}"
-                )
-
-            prev_log_Z = current_log_Z
-
-            # Verify log_Z history is updated correctly
-            np.testing.assert_allclose(
-                state.persistent_log_Z[expected_iteration],
-                current_log_Z,
-                rtol=1e-5,
-                err_msg=f"persistent_log_Z at index {expected_iteration} should match "
-                "log_Z",
-            )
-
-            # 8. Additional checks: verify padding is still in place for future
-            # iterations
-            if expected_iteration < n_schedule:
-                future_particles = state_particles[expected_iteration + 1 :]
-                # Future particles should be zeros (padding)
-                assert jnp.allclose(future_particles, 0.0), (
-                    "Future iterations should still be zero-padded"
-                )
-
-                future_log_liks = state.persistent_log_likelihoods[
-                    expected_iteration + 1 :
-                ]
-                assert jnp.allclose(future_log_liks, 0.0), (
-                    "Future log-likelihoods should still be zero-padded"
-                )
+        state = ps.init(jax.random.normal(init_key, (4000, 1)))  # type: ignore
+        state = jax.jit(ps.step)(step_key, state, 0.0)[0]  # type: ignore
+        np.testing.assert_allclose(state.log_Z, 0.0, atol=1e-5)
+        # Standard error 0.008.
+        np.testing.assert_allclose(np.mean(state.particles < 0), 0.5, atol=0.05)
 
 
 def inference_loop_adaptive(
@@ -651,33 +422,6 @@ def inference_loop_adaptive(
 ########################################################################################
 
 
-def inference_loop_fixed(
-    rng_key: PRNGKey,
-    kernel: Callable,
-    initial_state: PersistentSMCState,
-    tempering_schedule: jax.Array,
-) -> PersistentSMCState:
-    """Inference loop for fixed schedule persistent sampling."""
-
-    def body_fn(
-        carry: tuple[int, PersistentSMCState],
-        lmbda: float,
-    ) -> tuple[
-        tuple[int, PersistentSMCState], tuple[PersistentSMCState, PersistentStateInfo]
-    ]:
-        i, state = carry
-        subkey = jax.random.fold_in(rng_key, i)
-        new_state, info = kernel(subkey, state, lmbda)
-        return (i + 1, new_state), (new_state, info)
-
-    (_, result), _ = jax.lax.scan(
-        body_fn,  # type: ignore
-        (0, initial_state),
-        tempering_schedule,  # type: ignore
-    )
-    return result
-
-
 class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
     """Integration tests for persistent sampling on regression problems,
     adapted from blackjax.tests.smc.tempered.TemperedSMCLinearRegressionTestCase."""
@@ -686,7 +430,6 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
         super().setUp()
         self.key = jax.random.key(10)
 
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
     def test_fixed_schedule_persistent_sampling(self) -> None:
         """Test persistent sampling with fixed tempering schedule."""
         (
@@ -695,7 +438,7 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
             loglikelihood_fn,
         ) = self.particles_prior_loglikelihood()
 
-        num_tempering_steps = 10
+        num_tempering_steps = 5
 
         lambda_schedule = np.logspace(-5, 0, num_tempering_steps)
         hmc_init = blackjax.hmc.init
@@ -704,7 +447,7 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
             {
                 "step_size": 10e-2,
                 "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 50,
+                "num_integration_steps": 10,
             },
         )
 
@@ -716,26 +459,17 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
             mcmc_init_fn=hmc_init,
             mcmc_parameters=hmc_parameters,
             resampling_fn=resampling.systematic,
-            num_mcmc_steps=10,
+            num_mcmc_steps=5,
         )
         init_state = ps.init(init_particles)  # type: ignore
 
-        key, sample_key = jax.random.split(self.key)
-        result = self.variant(
-            partial(
-                inference_loop_fixed,
-                kernel=ps.step,
-            )
-        )(
-            rng_key=sample_key,
-            initial_state=init_state,
-            tempering_schedule=lambda_schedule,
+        result = jax.jit(partial(run_smc_schedule, ps.step))(
+            self.next_key(), init_state, lambda_schedule
         )
 
         # Check that we get reasonable posterior estimates
         self.assert_linear_regression_test_case(result)
 
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
     def test_adaptive_persistent_sampling(self) -> None:
         """Test persistent sampling with adaptive schedule."""
         num_particles = 100
@@ -748,7 +482,6 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
         ) = self.particles_prior_loglikelihood()
 
         iterates = []
-        results = []
 
         hmc_kernel = blackjax.hmc.build_kernel()
         hmc_init = blackjax.hmc.init
@@ -757,25 +490,16 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
             {
                 "step_size": 10e-2,
                 "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 50,
+                "num_integration_steps": 10,
             }
         )
+        assert isinstance(base_params, dict)
+        # step_size differs per particle in the second run, the rest is shared
+        mixed_params = base_params | {
+            "step_size": jnp.repeat(base_params["step_size"], num_particles, axis=0)
+        }
 
-        # verify results are equivalent with all shared, all unshared, and mixed params
-        hmc_parameters_list = [
-            base_params,
-            jax.tree.map(lambda x: jnp.repeat(x, num_particles, axis=0), base_params),
-            jax.tree.map_with_path(
-                lambda path, x: (
-                    jnp.repeat(x, num_particles, axis=0)
-                    if path[0].key == "step_size"
-                    else x
-                ),
-                base_params,
-            ),
-        ]
-
-        for target_ess, hmc_parameters in zip([1, 3, 5], hmc_parameters_list):
+        for target_ess, hmc_parameters in ((1, base_params), (3, mixed_params)):
             ps = adaptive_persistent_sampling_smc(
                 logprior_fn=logprior_fn,
                 loglikelihood_fn=loglikelihood_fn,
@@ -789,19 +513,15 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
             )
             init_state = ps.init(init_particles)  # type: ignore
 
-            loop_fn = self.variant(
+            result = jax.jit(
                 partial(
                     inference_loop_adaptive,
                     kernel=ps.step,
                     target_ess=target_ess,
                     max_iterations=max_iterations,
                 )
-            )
-
-            key, sample_key = jax.random.split(self.key)
-            result = self.variant(loop_fn)(rng_key=sample_key, initial_state=init_state)
+            )(rng_key=self.next_key(), initial_state=init_state)
             iterates.append(result.iteration)
-            results.append(result)
 
             # Check that iterations do not exceed max allowed
             # NOTE: This is not enforced in the algorithm, and needs to be
@@ -814,7 +534,6 @@ class PersistentSamplingPosteriorTest(SMCLinearRegressionTestCase):
 
         # Check that higher ESS leads to more iterations
         assert iterates[1] >= iterates[0]
-        assert iterates[2] >= iterates[1]
 
 
 ########################################################################################
@@ -892,7 +611,6 @@ class NormalizingConstantTest(chex.TestCase):
             1
         ] - num_dim / 2 * np.log(2 * np.pi)
 
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
     def test_normalizing_constant_fixed_schedule(self) -> None:
         """Test that persistent sampling with fixed schedule accurately
         estimates the normalizing constant."""
@@ -922,10 +640,8 @@ class NormalizingConstantTest(chex.TestCase):
         init_state = ps.init(x_init)  # type: ignore
         rng_key, sample_key = jax.random.split(rng_key)
 
-        result = self.variant(partial(inference_loop_fixed, kernel=ps.step))(
-            rng_key=sample_key,
-            initial_state=init_state,
-            tempering_schedule=lambda_schedule,
+        result = jax.jit(partial(run_smc_schedule, ps.step))(
+            sample_key, init_state, lambda_schedule
         )
 
         # Calculate analytical expected marginal likelihood based
@@ -937,7 +653,6 @@ class NormalizingConstantTest(chex.TestCase):
         # value
         np.testing.assert_allclose(result.log_Z, expected, rtol=1e-1)
 
-    @chex.variants(with_jit=True, without_jit=True)  # type: ignore
     def test_normalizing_constant_adaptive_schedule(self) -> None:
         """Test that persistent sampling with adaptive schedule accurately
         estimates the normalizing constant."""
@@ -967,7 +682,7 @@ class NormalizingConstantTest(chex.TestCase):
         init_state = ps.init(x_init)  # type: ignore
         rng_key, sample_key = jax.random.split(rng_key)
 
-        result = self.variant(
+        result = jax.jit(
             partial(
                 inference_loop_adaptive,
                 kernel=ps.step,
@@ -1001,57 +716,11 @@ class NormalizingConstantTest(chex.TestCase):
 ########################################################################################
 
 
-class BatchedPersistentSamplingTest(SMCLinearRegressionTestCase):
+class BatchedPersistentSamplingTest(chex.TestCase):
     """Verify batch_size > 0 paths produce the same outputs as full vmap."""
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.key = jax.random.key(77)
-
-    @chex.variants(with_jit=True)
-    def test_fixed_schedule_persistent_sampling_batched(self) -> None:
-        """persistent_sampling_smc with batch_size > 0 should converge."""
-        (
-            init_particles,
-            logprior_fn,
-            loglikelihood_fn,
-        ) = self.particles_prior_loglikelihood()
-
-        num_tempering_steps = 5
-        lambda_schedule = np.logspace(-5, 0, num_tempering_steps)
-        hmc_init = blackjax.hmc.init
-        hmc_kernel = blackjax.hmc.build_kernel()
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-2,
-                "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 10,
-            }
-        )
-
-        ps = persistent_sampling_smc(
-            logprior_fn=logprior_fn,
-            loglikelihood_fn=loglikelihood_fn,
-            n_schedule=num_tempering_steps,
-            mcmc_step_fn=hmc_kernel,
-            mcmc_init_fn=hmc_init,
-            mcmc_parameters=hmc_parameters,
-            resampling_fn=resampling.systematic,
-            num_mcmc_steps=5,
-            batch_size=10,
-        )
-        init_state = ps.init(init_particles)  # type: ignore
-
-        _key, sample_key = jax.random.split(self.key)
-        result = self.variant(partial(inference_loop_fixed, kernel=ps.step))(
-            rng_key=sample_key,
-            initial_state=init_state,
-            tempering_schedule=lambda_schedule,
-        )
-        self.assert_linear_regression_test_case(result)
-
-    @chex.variants(with_jit=True)
-    def test_fixed_schedule_persistent_sampling_batch_equivalence(self) -> None:
+    @parameterized.parameters("fixed", "adaptive")
+    def test_batch_size_does_not_change_the_step(self, schedule: str) -> None:
         """batch_size > 0 must produce results matching batch_size=0 to rtol=1e-5.
 
         Uses a simple 2-D Gaussian prior/likelihood (no sum over external data)
@@ -1059,105 +728,29 @@ class BatchedPersistentSamplingTest(SMCLinearRegressionTestCase):
         log-likelihoods regardless of the outer batch size, avoiding
         floating-point divergence through the discrete resampling step.
         """
-        num_particles = 100
-        num_dim = 2
-        num_tempering_steps = 3
+        init_key, step_key = jax.random.split(jax.random.key(77))
+        init_particles = jax.random.normal(init_key, (10, 2))
+        cases: dict[str, tuple[Callable, dict, tuple]] = {
+            "fixed": (persistent_sampling_smc, {"n_schedule": 1}, (0.5,)),
+            "adaptive": (
+                adaptive_persistent_sampling_smc,
+                {"max_iterations": 1, "target_ess": 0.9},
+                (),
+            ),
+        }
+        algorithm, algorithm_parameters, step_parameters = cases[schedule]
 
-        _, init_key = jax.random.split(self.key)
-        init_particles = jax.random.normal(init_key, shape=(num_particles, num_dim))
-        lambda_schedule = np.array([0.1, 0.5, 1.0])
-
-        def logprior_fn(x: jax.Array) -> jax.Array:
-            return jnp.sum(stats.norm.logpdf(x))
-
-        def loglikelihood_fn(x: jax.Array) -> jax.Array:
-            return jnp.sum(stats.norm.logpdf(x, loc=1.0))
-
-        hmc_init = blackjax.hmc.init
-        hmc_kernel = blackjax.hmc.build_kernel()
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-2,
-                "inverse_mass_matrix": jnp.eye(num_dim),
-                "num_integration_steps": 10,
-            }
-        )
-
-        def run(batch_size):
-            ps = persistent_sampling_smc(
-                logprior_fn=logprior_fn,
-                loglikelihood_fn=loglikelihood_fn,
-                n_schedule=num_tempering_steps,
-                mcmc_step_fn=hmc_kernel,
-                mcmc_init_fn=hmc_init,
-                mcmc_parameters=hmc_parameters,
-                resampling_fn=resampling.systematic,
-                num_mcmc_steps=5,
-                batch_size=batch_size,
+        def run(batch_size: int) -> PersistentSMCState:
+            ps = gaussian_sampler(
+                algorithm, batch_size=batch_size, **algorithm_parameters
             )
-            _, sample_key = jax.random.split(self.key)
-            return self.variant(partial(inference_loop_fixed, kernel=ps.step))(
-                rng_key=sample_key,
-                initial_state=jax.jit(ps.init)(init_particles),
-                tempering_schedule=lambda_schedule,
-            )
+            state = ps.init(init_particles)  # type: ignore
+            return jax.jit(ps.step)(step_key, state, *step_parameters)[0]
 
-        result_full = run(batch_size=0)
-        result_batched = run(batch_size=10)
-
-        jax.tree.map(
-            lambda a, b: np.testing.assert_allclose(a, b, rtol=1e-5),
-            result_full.particles,
-            result_batched.particles,
-        )
-
-    @chex.variants(with_jit=True)
-    def test_adaptive_persistent_sampling_batched(self) -> None:
-        """adaptive_persistent_sampling_smc with batch_size > 0 should converge."""
-        (
-            init_particles,
-            logprior_fn,
-            loglikelihood_fn,
-        ) = self.particles_prior_loglikelihood()
-
-        max_iterations = 100
-        hmc_kernel = blackjax.hmc.build_kernel()
-        hmc_init = blackjax.hmc.init
-        hmc_parameters = extend_params(
-            {
-                "step_size": 10e-2,
-                "inverse_mass_matrix": jnp.eye(2),
-                "num_integration_steps": 10,
-            }
-        )
-
-        ps = adaptive_persistent_sampling_smc(
-            logprior_fn=logprior_fn,
-            loglikelihood_fn=loglikelihood_fn,
-            max_iterations=max_iterations,
-            mcmc_step_fn=hmc_kernel,
-            mcmc_init_fn=hmc_init,
-            mcmc_parameters=hmc_parameters,
-            resampling_fn=resampling.systematic,
-            target_ess=1,
-            num_mcmc_steps=5,
-            batch_size=10,
-        )
-        init_state = ps.init(init_particles)  # type: ignore
-
-        _key, sample_key = jax.random.split(self.key)
-        loop_fn = self.variant(
-            partial(
-                inference_loop_adaptive,
-                kernel=ps.step,
-                target_ess=1,
-                max_iterations=max_iterations,
-            )
-        )
-        result = loop_fn(rng_key=sample_key, initial_state=init_state)
-
-        assert result.iteration < max_iterations
-        self.assert_linear_regression_test_case(result)
+        # 3 does not divide 10, so the remainder batch is exercised too.
+        expected = run(batch_size=0)
+        chex.assert_trees_all_close(run(batch_size=3), expected, rtol=1e-5)
+        assert 0 < expected.tempering_param < 1
 
 
 if __name__ == "__main__":

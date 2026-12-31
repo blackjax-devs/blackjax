@@ -137,7 +137,7 @@ def as_top_level_api(
 
     .. code::
 
-        ellip_slice = blackjax.elliptical_slice(loglikelihood_fn, cov_matrix)
+        ellip_slice = blackjax.elliptical_slice(loglikelihood_fn, mean=mean, cov=cov)
         state = ellip_slice.init(position)
         new_state, info = ellip_slice.step(rng_key, state)
 
@@ -152,8 +152,10 @@ def as_top_level_api(
     ----------
     loglikelihood_fn
         Only the log likelihood function from the posterior distributon we wish to sample.
-    cov_matrix
-        The value of the covariance matrix of the gaussian prior distribution from the posterior we wish to sample.
+    mean
+        The mean of the gaussian prior distribution from the posterior we wish to sample.
+    cov
+        The covariance matrix of that prior distribution, or its diagonal.
 
     Returns
     -------
@@ -201,7 +203,7 @@ def elliptical_proposal(
         momentum = momentum_generator(key_momentum, position)
         # step 2: get slice (y)
         dtype = jnp.result_type(logdensity)
-        logy = logdensity + jnp.log(jax.random.uniform(key_uniform, dtype=dtype))
+        logy = logdensity - jax.random.exponential(key_uniform, dtype=dtype)
         # step 3: get theta (ellipsis move), set inital interval
         theta = 2 * jnp.pi * jax.random.uniform(key_theta, dtype=dtype)
         theta_min = theta - 2 * jnp.pi
@@ -236,15 +238,40 @@ def elliptical_proposal(
             subiter += 1
             return logdensity, subiter, theta, theta_min, theta_max, p, m
 
+        # NaN fails every comparison, so test for it explicitly: such a proposal is
+        # outside the slice. From a non-finite state the bracket may shrink to a
+        # point that is never accepted, so there NaN still ends the loop.
+        reject_nan = jnp.isfinite(state.logdensity)
+        # A bracket this narrow has closed on the current position without accepting
+        # anything, so end the loop. Either every proposal is NaN, e.g. because the
+        # covariance is not positive definite, or rounding puts the log density
+        # recomputed at the current position below the slice.
+        min_width = jnp.finfo(dtype).eps ** 2
+
+        def is_below_slice(logdensity):
+            # A proposal on the slice is accepted: `logy` rounds to the current log
+            # density when that is large, and nothing is above it at a maximum. A
+            # point with zero density is never accepted.
+            return (logdensity < logy) | (logdensity == -jnp.inf)
+
+        def is_outside_slice(vals):
+            logdensity, _, _, theta_min, theta_max, *_ = vals
+            is_open = theta_max - theta_min > min_width
+            is_rejected_nan = reject_nan & jnp.isnan(logdensity)
+            return is_open & (is_below_slice(logdensity) | is_rejected_nan)
+
         logdensity, subiter, theta, *_, position, momentum = jax.lax.while_loop(
-            lambda vals: vals[0] <= logy,
+            is_outside_slice,
             slice_fn,
             (logdensity, 1, theta, theta_min, theta_max, p, m),
         )
-        return (
+        # The bracket closed on the current position: stay there.
+        new_state = jax.tree.map(
+            lambda current, new: jnp.where(is_below_slice(logdensity), current, new),
+            state,
             EllipSliceState(position, logdensity),
-            EllipSliceInfo(momentum, theta, subiter),
         )
+        return new_state, EllipSliceInfo(momentum, theta, subiter)
 
     return generate
 

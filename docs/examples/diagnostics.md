@@ -144,7 +144,7 @@ print(f"Pareto k statistic: {pareto_k}")
 ## Kernelized Stein discrepancy
 
 KSD uses the target score (gradient of its log density), so its normalizing
-constant is not needed :cite:p:`liu2016kernelized`. It complements R-hat rather
+constant is not needed {cite:p}`liu2016kernelized`. It complements R-hat rather
 than replacing it. Use approximately independent draws (for example, thinned
 chain draws). Autocorrelation can inflate it, and even IMQ KSD can fail to reveal
 an unvisited mode. A small value alone does not certify convergence.
@@ -159,7 +159,7 @@ A Gaussian RBF kernel is not suitable for detecting non-convergence in dimension
 three or higher. Here we use the inverse multiquadric (IMQ) kernel with `c=1` and
 `beta=-0.5`. IMQ convergence guarantees require suitable target conditions;
 heavy-tailed targets with bounded scores remain a known gap
-:cite:p:`gorham2017kernels`. A positive semidefinite kernel by itself is not enough
+{cite:p}`gorham2017kernels`. A positive semidefinite kernel by itself is not enough
 to identify distributions; integral strict positive definiteness and the target's
 Stein boundary conditions are additional requirements.
 

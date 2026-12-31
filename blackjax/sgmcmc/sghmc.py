@@ -16,6 +16,7 @@
 from collections.abc import Callable
 
 import jax
+import jax.numpy as jnp
 
 import blackjax.sgmcmc.diffusions as diffusions
 from blackjax.base import SamplingAlgorithm
@@ -50,11 +51,19 @@ def build_kernel(alpha: float = 0.01, beta: float = 0) -> Callable:
             )
             return ((position, momentum), position)
 
-        momentum = generate_gaussian_noise(rng_key, position)
+        # At temperature T the dynamics leaves N(0, T) invariant for the momentum.
+        momentum = generate_gaussian_noise(
+            rng_key, position, sigma=jnp.sqrt(temperature)
+        )
+        # The integrator moves the position after the momentum. Shifting the position by
+        # half a step before and after the trajectory makes this the leapfrog scheme.
+        # Without the shift a trajectory of L steps has a bias of order 1 / L.
+        half_step = 0.5 * step_size
+        position = jax.tree.map(lambda x, p: x + half_step * p, position, momentum)
         keys = jax.random.split(rng_key, num_integration_steps)
         (position, momentum), _ = jax.lax.scan(body_fn, (position, momentum), keys)
 
-        return position
+        return jax.tree.map(lambda x, p: x - half_step * p, position, momentum)
 
     return kernel
 
@@ -103,7 +112,7 @@ def as_top_level_api(
     .. code::
 
        step = jax.jit(sghmc.step)
-       new_position, info = step(rng_key, position, minibatch, step_size)
+       new_position = step(rng_key, position, minibatch, step_size)
 
     Parameters
     ----------

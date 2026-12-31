@@ -11,21 +11,22 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import chex
 import jax
 import jax.numpy as jnp
 import jax.scipy.stats as stats
 import numpy as np
 import optax
 from absl.testing import absltest
+from scipy.stats import multivariate_normal
 
 import blackjax
+from blackjax.util import run_inference_algorithm
 from blackjax.vi.fullrank_vi import (
-    KL,
     FRVIState,
     RenyiAlpha,
     generate_fullrank_logdensity,
     init,
-    sample,
     step,
 )
 from tests.fixtures import BlackJAXTest, std_normal_logdensity
@@ -37,145 +38,80 @@ class FRVIUnitTest(BlackJAXTest):
     def setUp(self):
         super().setUp()
         self.optimizer = optax.adam(1e-2)
+        self.position = {"a": jnp.ones(3), "b": jnp.ones(2)}
 
-    def test_init_zeros_mean(self):
-        """init sets mu to zero for all leaves."""
-        position = jnp.ones(4)
-        state = init(position, self.optimizer)
-        np.testing.assert_array_equal(state.mu, jnp.zeros(4))
+    def test_init_zero_mean_and_identity_covariance(self):
+        """init sets mu and the d(d+1)/2 Cholesky parameters to zero."""
+        state = init(self.position, self.optimizer)
+        chex.assert_trees_all_equal(state.mu, {"a": jnp.zeros(3), "b": jnp.zeros(2)})
+        np.testing.assert_array_equal(state.chol_params, np.zeros(5 * 6 // 2))
 
-    def test_init_chol_params_shape(self):
-        """init chol_params has shape d*(d+1)//2 for d-dimensional position."""
-        dim = 4
-        position = jnp.ones(dim)
-        state = init(position, self.optimizer)
-        self.assertEqual(state.chol_params.shape, (dim * (dim + 1) // 2,))
-
-    def test_init_pytree_position(self):
-        """init works with PyTree positions."""
-        position = {"a": jnp.zeros(3), "b": jnp.ones(2)}
-        state = init(position, self.optimizer)
-        # mu should match the PyTree structure of position
-        jax.tree.map(
-            lambda m, p: self.assertEqual(m.shape, p.shape), state.mu, position
-        )
-        # chol_params for a 5-d problem: 5*6//2 = 15
-        self.assertEqual(state.chol_params.shape, (15,))
-
-    def test_step_returns_state_and_info(self):
-        """step returns (FRVIState, FRVIInfo) with finite ELBO."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = step(
-            self.next_key(), state, std_normal_logdensity, self.optimizer
-        )
+    def test_step_and_sample_keep_position_structure(self):
+        """A jitted step gives a finite ELBO; samples add one leading axis."""
+        algo = blackjax.fullrank_vi(std_normal_logdensity, self.optimizer, 5)
+        state = algo.init(self.position)
+        new_state, info = jax.jit(algo.step)(self.next_key(), state)
         self.assertIsInstance(new_state, FRVIState)
         assert jnp.isfinite(info.elbo)
+        chex.assert_trees_all_equal_shapes(new_state, state)
 
-    def test_step_output_shapes_unchanged(self):
-        """step output mu/chol_params have same shape as before."""
-        position = {"x": jnp.zeros(3), "y": jnp.zeros(2)}
-        state = init(position, self.optimizer)
-
-        new_state, _ = step(
-            self.next_key(), state, std_normal_logdensity, self.optimizer
-        )
-        jax.tree.map(
-            lambda a, b: self.assertEqual(a.shape, b.shape), state.mu, new_state.mu
-        )
-        self.assertEqual(state.chol_params.shape, new_state.chol_params.shape)
-
-    def test_elbo_decreases_over_steps(self):
-        """ELBO should decrease over Adam optimization steps (windowed-mean comparison).
-
-        We compare mean(elbos[-20:]) < mean(elbos[:20]) to reduce single-sample MC
-        noise variance (~4.5× reduction from window averaging). Direct comparison of
-        step-50 vs step-1 single-sample estimates is too flaky on low-dimensional
-        problems at standard learning rates.
-        """
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        def logdensity_fn(x):
-            return -0.5 * jnp.sum((x - 3.0) ** 2)
-
-        elbos = []
-        for i in range(200):
-            subkey = jax.random.fold_in(self.next_key(), i)
-            state, info = jax.jit(step, static_argnums=(2, 3))(
-                subkey, state, logdensity_fn, self.optimizer
-            )
-            elbos.append(float(info.elbo))
-
-        assert jnp.mean(jnp.array(elbos[-20:])) < jnp.mean(jnp.array(elbos[:20]))
-
-    def test_sample_shape(self):
-        """sample returns (num_samples, dim) shaped output."""
-        position = jnp.zeros(3)
-        state = init(position, self.optimizer)
-        samples = sample(self.next_key(), state, num_samples=20)
-        self.assertEqual(samples.shape, (20, 3))
-
-    def test_sample_pytree_shape(self):
-        """sample works with PyTree positions."""
-        position = {"a": jnp.zeros(2), "b": jnp.zeros(4)}
-        state = init(position, self.optimizer)
-        samples = sample(self.next_key(), state, num_samples=10)
-        self.assertEqual(samples["a"].shape, (10, 2))
-        self.assertEqual(samples["b"].shape, (10, 4))
+        samples = algo.sample(self.next_key(), new_state, 10)
+        self.assertEqual(samples["a"].shape, (10, 3))
+        self.assertEqual(samples["b"].shape, (10, 2))
 
     def test_generate_fullrank_logdensity(self):
-        """generate_fullrank_logdensity returns a finite scalar."""
-        position = jnp.zeros(3)
-        state = init(position, self.optimizer)
-        logdensity = generate_fullrank_logdensity(state.mu, state.chol_params)
-        val = logdensity(jnp.ones(3))
-        self.assertEqual(val.shape, ())
-        assert jnp.isfinite(val)
-
-    def test_jit_compatible(self):
-        """step is JIT-compilable."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = jax.jit(step, static_argnums=(2, 3))(
-            self.next_key(), state, std_normal_logdensity, self.optimizer
+        """The parameters are the log-diagonal, then the rows below the diagonal."""
+        mu = {"a": jnp.array([1.0, -2.0]), "b": jnp.array([0.5])}
+        chol_params = jnp.array([0.3, -1.0, 0.5, 0.4, -0.6, 0.2])
+        chol = np.array(
+            [
+                [np.exp(0.3), 0.0, 0.0],
+                [0.4, np.exp(-1.0), 0.0],
+                [-0.6, 0.2, np.exp(0.5)],
+            ]
         )
-        assert jnp.isfinite(info.elbo)
+        x = {"a": jnp.array([0.2, -1.5]), "b": jnp.array([2.0])}
+        expected = multivariate_normal.logpdf(
+            [0.2, -1.5, 2.0], [1.0, -2.0, 0.5], chol @ chol.T
+        )
+        actual = generate_fullrank_logdensity(mu, chol_params)(x)
+        self.assertEqual(actual.shape, ())
+        np.testing.assert_allclose(actual, expected, rtol=1e-5)
 
-    def test_step_with_kl_objective(self):
-        """FRVI step works explicitly with KL()."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
+    def test_float32_position_stays_float32_under_x64(self):
+        algo = blackjax.fullrank_vi(std_normal_logdensity, self.optimizer, 5)
 
-        new_state, info = step(
-            self.next_key(),
-            state,
+        def run():
+            key = jax.random.key(0)
+            state, _ = algo.step(key, algo.init(jnp.ones(3, jnp.float32)))
+            return state.mu, state.chol_params, algo.sample(key, state, 10)
+
+        with jax.enable_x64():
+            for array in jax.eval_shape(run):
+                self.assertEqual(array.dtype, jnp.float32)
+
+    def test_renyi_objective_through_top_level_api(self):
+        """FRVI works with RenyiAlpha(alpha=0.5) when STL is off."""
+        algo = blackjax.fullrank_vi(
             std_normal_logdensity,
             self.optimizer,
-            objective=KL(),
-        )
-
-        self.assertIsInstance(new_state, FRVIState)
-        assert jnp.isfinite(info.elbo)
-
-    def test_step_with_renyi_objective(self):
-        """FRVI step works with RenyiAlpha(alpha=0.5) when STL is off."""
-        position = jnp.zeros(2)
-        state = init(position, self.optimizer)
-
-        new_state, info = step(
-            self.next_key(),
-            state,
-            std_normal_logdensity,
-            self.optimizer,
+            20,
             objective=RenyiAlpha(alpha=0.5),
             stl_estimator=False,
         )
-
-        self.assertIsInstance(new_state, FRVIState)
+        _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(2)))
         assert jnp.isfinite(info.elbo)
+
+    def test_elbo_is_a_lower_bound_of_the_log_evidence(self):
+        """The target integrates to exp(-100). At the start q is N(0, s^2) with
+        log s = 0.0, so the ELBO is -100 + log s - (s^2 - 1) / 2."""
+        algo = blackjax.fullrank_vi(
+            lambda x: stats.norm.logpdf(x).sum() - 100.0, self.optimizer, 1000
+        )
+        _, info = jax.jit(algo.step)(self.next_key(), algo.init(jnp.zeros(1)))
+        log_s = 0.0
+        expected = -100.0 + log_s - (np.exp(2 * log_s) - 1) / 2
+        np.testing.assert_allclose(info.elbo, expected, atol=0.2)
 
     def test_renyi_with_stl_raises(self):
         """FRVI should reject STL for RenyiAlpha(alpha != 1)."""
@@ -196,6 +132,17 @@ class FRVIUnitTest(BlackJAXTest):
 class FRVITest(BlackJAXTest):
     """Integration tests for the full-rank VI top-level API."""
 
+    def fit(self, logdensity_fn, initial_position, num_steps, num_samples):
+        frvi = blackjax.fullrank_vi(logdensity_fn, optax.adam(1e-2), num_samples)
+        state, _ = run_inference_algorithm(
+            self.next_key(),
+            frvi,
+            num_steps=num_steps,
+            initial_state=frvi.init(initial_position),
+            transform=lambda state, info: None,
+        )
+        return state
+
     def test_recover_diagonal_posterior(self):
         """Full-rank VI should recover an independent Gaussian posterior."""
         ground_truth = [
@@ -210,19 +157,12 @@ class FRVITest(BlackJAXTest):
             )
             return jnp.sum(logpdf)
 
-        initial_position = {"x_1": 0.0, "x_2": 0.0}
-
-        num_steps = 15_000
-        num_samples = 100
-
-        optimizer = optax.adam(1e-2)
-        frvi = blackjax.fullrank_vi(logdensity_fn, optimizer, num_samples)
-        state = frvi.init(initial_position)
-
-        rng_key = self.next_key()
-        for i in range(num_steps):
-            subkey = jax.random.fold_in(rng_key, i)
-            state, _ = jax.jit(frvi.step)(subkey, state)
+        state = self.fit(
+            logdensity_fn,
+            {"x_1": 0.0, "x_2": 0.0},
+            num_steps=15_000,
+            num_samples=100,
+        )
 
         loc_1, loc_2 = state.mu["x_1"], state.mu["x_2"]
         # Diagonal entries: chol_params[0] = log(scale_1), chol_params[1] = log(scale_2)
@@ -249,19 +189,7 @@ class FRVITest(BlackJAXTest):
             diff = x - target_mean
             return -0.5 * diff @ target_prec @ diff
 
-        initial_position = jnp.zeros(2)
-
-        num_steps = 10_000
-        num_samples = 50
-
-        optimizer = optax.adam(1e-2)
-        frvi = blackjax.fullrank_vi(logdensity_fn, optimizer, num_samples)
-        state = frvi.init(initial_position)
-
-        rng_key = self.next_key()
-        for i in range(num_steps):
-            subkey = jax.random.fold_in(rng_key, i)
-            state, _ = jax.jit(frvi.step)(subkey, state)
+        state = self.fit(logdensity_fn, jnp.zeros(2), num_steps=10_000, num_samples=50)
 
         # Recover mean
         np.testing.assert_allclose(state.mu, target_mean, atol=0.1)
@@ -277,23 +205,6 @@ class FRVITest(BlackJAXTest):
         self.assertAlmostEqual(float(l00), 1.0, delta=0.1)
         self.assertAlmostEqual(float(l11), 0.6, delta=0.1)
         self.assertAlmostEqual(float(l10), 0.8, delta=0.1)
-
-    def test_top_level_api_with_renyi(self):
-        def logdensity_fn(x):
-            return -0.5 * jnp.sum(x**2)
-
-        optimizer = optax.adam(1e-2)
-        algo = blackjax.fullrank_vi(
-            logdensity_fn,
-            optimizer,
-            20,
-            objective=RenyiAlpha(alpha=0.5),
-            stl_estimator=False,
-        )
-
-        state = algo.init(jnp.zeros(2))
-        state, info = algo.step(self.next_key(), state)
-        assert jnp.isfinite(info.elbo)
 
 
 if __name__ == "__main__":

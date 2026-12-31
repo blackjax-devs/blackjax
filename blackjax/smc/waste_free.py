@@ -18,8 +18,8 @@ def update_waste_free(
     batch_size: int = 0,
 ):
     """
-    Given M particles, mutates them using p-1 steps. Returns M*P-1 particles,
-    consistent of the initial plus all the intermediate steps, thus implementing a
+    Given M particles, mutates them using P-1 steps. Returns M*P particles,
+    consisting of the initial ones plus all the intermediate steps, thus implementing a
     waste-free update function
     See Algorithm 2: https://arxiv.org/abs/2011.02328
     """

@@ -115,7 +115,7 @@ def _compute_r2_score_linearity(
 
     Fit s_w ≈ A·w + b train/test (first/last n//2 valid rows).  Three modes:
     full-affine (n ≥ 2·8·d), projected on max_rank+1 candidate directions
-    (n ≥ 2·8·(max_rank+1)), deferred/NaN otherwise.  Returns (r2, mode_int)
+    (n ≥ 2·4·(max_rank+1)), deferred/NaN otherwise.  Returns (r2, mode_int)
     where mode_int is a traced JAX int32: _R2_DEFERRED=0, _R2_PROJECTED=1,
     _R2_FULL_AFFINE=2.  Mode is observed from the actual branch taken — not
     inferred post-hoc.
@@ -171,7 +171,7 @@ def _compute_r2_score_linearity(
         return jnp.asarray(float("nan"), dtype=s_w.dtype), jnp.int32(_R2_DEFERRED)
 
     min_n_full = float(2 * _MIN_TRAIN_D_RATIO * d)  # each half needs ≥ 8d samples
-    min_n_proj = float(2 * _MIN_TRAIN_K_RATIO * (max_rank + 1))  # each half ≥ 8(k+1)
+    min_n_proj = float(2 * _MIN_TRAIN_K_RATIO * (max_rank + 1))  # each half ≥ 4(k+1)
 
     return jax.lax.cond(
         n_f >= min_n_full,
