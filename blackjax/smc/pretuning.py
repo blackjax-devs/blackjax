@@ -70,8 +70,10 @@ def update_parameter_distribution(
     alpha:
         a scalar to add to the weighting. See paper for details
     sigma_parameters:
-        noise to add to the population of parameters to mutate them. must have the same shape of
-        previous_param_samples.
+        scale of the noise added to each parameter, in the structure of
+        previous_param_samples: a scalar, an array with the shape of the parameter,
+        a flat vector with one scale per element, or a square matrix that multiplies
+        the flattened noise of all chains.
         With one scale per chain, the scale belongs to the chain after the resampling.
     acceptance_probability:
         the energy difference for each of the chains when taking a step from previous_particles
@@ -99,8 +101,16 @@ def update_parameter_distribution(
         jax.tree.structure(previous_param_samples),
         jax.random.split(noise_key, len(leaves)),
     )
+
+    def generate_noise(x, sigma, key):
+        # A square sigma for all elements is a matrix to multiply the noise with. Any
+        # other sigma with two or more dimensions holds one scale per element.
+        if jnp.ndim(sigma) > 1 and jnp.shape(sigma) != (x.size, x.size):
+            sigma = jnp.broadcast_to(sigma, x.shape).ravel()
+        return generate_gaussian_noise(key, x.astype("float32"), sigma=sigma)
+
     noises = jax.tree.map(
-        lambda x, s, k: generate_gaussian_noise(k, x.astype("float32"), sigma=s),
+        generate_noise,
         resampled_params,
         sigma_parameters,
         noise_keys,
