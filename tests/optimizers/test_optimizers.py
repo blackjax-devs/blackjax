@@ -45,6 +45,8 @@ class OptimizerTest(chex.TestCase):
             x = jnp.exp(da_state.log_x)
             g = grad_f(x)
             da_state = update_fn(da_state, g)
+            if da_state.step == 2:  # the first update has weight 1 in the average
+                self.assertEqual(da_state.log_x_avg, da_state.log_x)
 
         self.assertAlmostEqual(final(da_state), 1.0, delta=1e-1)
 
