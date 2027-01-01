@@ -96,13 +96,15 @@ class TestUpdateParameterDistribution(BlackJAXTest):
         is 0, then the parameters of that chain with a slight mutation due to
         noise are reused, for all the parameters of the chain together.
         """
+        key = jax.random.key(20270101)
+        sigma_b = jnp.array([[1e-3, 2e-3], [3e-3, 4e-3], [5e-3, 6e-3]])
         (
             new_parameter_distribution,
             chain_mixing_measurement,
         ) = jax.jit(
             update_parameter_distribution, static_argnames="measure_of_chain_mixing"
         )(
-            jax.random.key(20261231),
+            key,
             {
                 "param_a": jnp.array([1.0, 2.0, 3.0]),
                 "param_b": jnp.array([[5.0, 6.0], [6.0, 7.0], [4.0, 5.0]]),
@@ -111,7 +113,7 @@ class TestUpdateParameterDistribution(BlackJAXTest):
             self.next_position,
             measure_of_chain_mixing=lambda x, y, z: jnp.array([1.0, 0.0, 0.0]),
             alpha=0,
-            sigma_parameters={"param_a": 0.0001, "param_b": 0.00001},
+            sigma_parameters={"param_a": 0.0001, "param_b": sigma_b},
             acceptance_probability=None,
         )
         np.testing.assert_allclose(chain_mixing_measurement, np.array([1.0, 0, 0]))
@@ -119,10 +121,13 @@ class TestUpdateParameterDistribution(BlackJAXTest):
         np.testing.assert_allclose(
             new_parameter_distribution["param_a"], jnp.array([1.0, 1.0, 1.0]), rtol=1e-3
         )
+        # A sigma with the shape of the parameter scales each element.
+        noise_key = jax.random.split(jax.random.split(key)[0])[1]
+        noise = jax.random.normal(noise_key, (6,), "float32").reshape(3, 2)
         np.testing.assert_allclose(
             new_parameter_distribution["param_b"],
-            jnp.array([[5.0, 6.0], [5.0, 6.0], [5.0, 6.0]]),
-            rtol=1e-3,
+            np.array([5.0, 6.0]) + np.asarray(sigma_b) * np.asarray(noise),
+            atol=1e-6,
         )
         # Every chain has its own noise, although all come from the same chain.
         for values in new_parameter_distribution.values():
