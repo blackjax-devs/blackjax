@@ -15,6 +15,7 @@ Lratio_upperbound = 2.0
 _AVG_FLOOR = (
     1.1  # min avg = L/step enforced during DA; keeps the kernel above MALA (avg=1)
 )
+_DA_KAPPA = 0.75  # weight decay of the dual averaging; the step is averaged here
 
 
 def _replace_step_L(params, new_step, new_L):
@@ -258,22 +259,29 @@ def adjusted_mclmc_make_L_step_size_adaptation(
 
             with_mask = lambda x, y: mask * x + (1 - mask) * y
 
-            log_step_size, log_step_size_avg, step, avg_error, mu = update_da(
+            log_step_size, _, step, avg_error, mu = update_da(
                 adaptive_state, info.acceptance_rate
             )
 
+            step_size = jax.lax.clamp(
+                1e-5,
+                jnp.exp(with_mask(log_step_size, adaptive_state.log_step_size)),
+                params.L / _AVG_FLOOR,
+            )
+            # Average the clamped step, not the raw one: while the clamp binds,
+            # the raw log step keeps growing and its average overflows to inf.
+            eta = adaptive_state.step ** (-_DA_KAPPA)
+            log_step_size_avg = (
+                eta * jnp.log(step_size) + (1 - eta) * adaptive_state.log_step_size_avg
+            )
+
             adaptive_state = DualAveragingAdaptationState(
-                with_mask(log_step_size, adaptive_state.log_step_size),
+                jnp.log(step_size),
                 with_mask(log_step_size_avg, adaptive_state.log_step_size_avg),
                 with_mask(step, adaptive_state.step),
                 with_mask(avg_error, adaptive_state.avg_error),
                 with_mask(mu, adaptive_state.mu),
             )
-
-            step_size = jax.lax.clamp(
-                1e-5, jnp.exp(adaptive_state.log_step_size), params.L / _AVG_FLOOR
-            )
-            adaptive_state = adaptive_state._replace(log_step_size=jnp.log(step_size))
 
             x = ravel_pytree(state.position)[0]
 
@@ -335,7 +343,9 @@ def adjusted_mclmc_make_L_step_size_adaptation(
         # determine which steps to ignore in the streaming average
         mask = 1 - jnp.concatenate((jnp.zeros(num_steps1), jnp.ones(num_steps2)))
 
-        initial_da, update_da, final_da = dual_averaging_adaptation(target=target)
+        initial_da, update_da, final_da = dual_averaging_adaptation(
+            target=target, kappa=_DA_KAPPA
+        )
 
         # Pass-1: when target_num_integration_steps is set, use fix_L=True to keep
         # L anchored at the entry-pinned value (target_k * step_initial).  This
@@ -408,7 +418,9 @@ def adjusted_mclmc_make_L_step_size_adaptation(
                     L=target_num_integration_steps * params.step_size
                 )
 
-            initial_da, update_da, final_da = dual_averaging_adaptation(target=target)
+            initial_da, update_da, final_da = dual_averaging_adaptation(
+                target=target, kappa=_DA_KAPPA
+            )
             (
                 (state, params, (dual_avg_state, step_size_max), (_, average)),
                 (info, params_history),
