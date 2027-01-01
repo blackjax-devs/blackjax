@@ -117,12 +117,12 @@ def dual_averaging(
         The updated state of the dual averaging algorithm.
 
         """
-        log_step, avg_log_step, step, avg_error, mu = da_state
+        _, avg_log_step, step, avg_error, mu = da_state
         reg_step = step + t0
         eta_t = step ** (-kappa)
         avg_error = (1 - (1 / (reg_step))) * avg_error + gradient / reg_step
         log_x = mu - (jnp.sqrt(step) / gamma) * avg_error
-        log_x_avg = eta_t * log_step + (1 - eta_t) * avg_log_step
+        log_x_avg = eta_t * log_x + (1 - eta_t) * avg_log_step
         return DualAveragingState(log_x, log_x_avg, step + 1, avg_error, mu)
 
     def final(da_state: DualAveragingState) -> Numeric:
