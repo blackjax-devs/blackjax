@@ -56,7 +56,7 @@
     <link rel="prev" title="Use custom gradients" href="howto_custom_gradients.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8fdea0939" />
+  <meta name="docsearch:version" content="0.1.dev1+g13337808c" />
   
     
     <script src="../_static/searchtools.js"></script>
@@ -665,7 +665,7 @@ that calls the Numba-compiled gradient via a second <code class="docutils litera
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>HMCState(position=Array(1.0353, dtype=float32, weak_type=True), logdensity=Array(-2.042439, dtype=float32), logdensity_grad=Array(-0.5265947, dtype=float32))
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>HMCState(position=Array(-0.14565927, dtype=float32, weak_type=True), logdensity=Array(-1.7069575, dtype=float32), logdensity_grad=Array(0.0246089, dtype=float32))
 </pre></div>
 </div>
 </div>
@@ -682,8 +682,8 @@ Python (and Numba) on every call. Let’s see the overhead:</p>
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 378 ms, sys: 0 ns, total: 378 ms
-Wall time: 378 ms
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 502 ms, sys: 0 ns, total: 502 ms
+Wall time: 502 ms
 </pre></div>
 </div>
 </div>
@@ -697,8 +697,8 @@ Wall time: 378 ms
 </div>
 </div>
 <div class="cell_output docutils container">
-<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 5.26 s, sys: 183 ms, total: 5.44 s
-Wall time: 5.44 s
+<div class="output stream highlight-myst-ansi notranslate"><div class="highlight"><pre><span></span>CPU times: user 6.55 s, sys: 186 ms, total: 6.73 s
+Wall time: 6.72 s
 </pre></div>
 </div>
 </div>
@@ -792,7 +792,7 @@ By The Blackjax developers
 
   <p class="copyright">
     
-      © Copyright 2026, The Blackjax developers.
+      © Copyright 2027, The Blackjax developers.
       <br/>
     
   </p>

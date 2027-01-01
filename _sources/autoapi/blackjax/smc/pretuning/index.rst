@@ -58,8 +58,8 @@ Module Contents
 .. py:function:: update_parameter_distribution(key: blackjax.types.PRNGKey, previous_param_samples: blackjax.types.ArrayLikeTree, previous_particles: blackjax.types.ArrayLikeTree, latest_particles: blackjax.types.ArrayLikeTree, measure_of_chain_mixing: collections.abc.Callable, alpha: float, sigma_parameters: blackjax.types.ArrayLikeTree, acceptance_probability: blackjax.types.Array)
 
    Given an existing parameter distribution that was used to mutate previous_particles
-   into latest_particles, updates that parameter distribution by resampling from previous_param_samples after adding
-   noise to those samples. The weights used are a linear function of the measure of chain mixing.
+   into latest_particles, updates that parameter distribution by resampling from previous_param_samples and then
+   adding noise to each resampled value. The weights used are a linear function of the measure of chain mixing.
    Only works with float parameters, not integers.
    See Equation 4 in https://arxiv.org/pdf/1005.1193.pdf
 
@@ -71,6 +71,7 @@ Module Contents
    :param alpha: a scalar to add to the weighting. See paper for details
    :param sigma_parameters: noise to add to the population of parameters to mutate them. must have the same shape of
                             previous_param_samples.
+                            With one scale per chain, the scale belongs to the chain after the resampling.
    :param acceptance_probability: the energy difference for each of the chains when taking a step from previous_particles
                                   into latest_particles.
 

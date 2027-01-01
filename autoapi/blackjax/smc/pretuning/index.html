@@ -56,7 +56,7 @@
     <link rel="prev" title="blackjax.smc.persistent_sampling" href="../persistent_sampling/index.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8fdea0939" />
+  <meta name="docsearch:version" content="0.1.dev1+g13337808c" />
   
     
     <script src="../../../../_static/searchtools.js"></script>
@@ -580,8 +580,8 @@ matrix of Hamiltonian Monte Carlo.</p>
 <dt class="sig sig-object py" id="blackjax.smc.pretuning.update_parameter_distribution">
 <span class="sig-name descname"><span class="pre">update_parameter_distribution</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">key</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.PRNGKey</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">previous_param_samples</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.ArrayLikeTree</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">previous_particles</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.ArrayLikeTree</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">latest_particles</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.ArrayLikeTree</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">measure_of_chain_mixing</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Callable" title="(in Python v3.15)"><span class="pre">collections.abc.Callable</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">alpha</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">sigma_parameters</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.ArrayLikeTree</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">acceptance_probability</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">blackjax.types.Array</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../../../../_modules/blackjax/smc/pretuning.html#update_parameter_distribution"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#blackjax.smc.pretuning.update_parameter_distribution" title="Link to this definition">#</a></dt>
 <dd><p>Given an existing parameter distribution that was used to mutate previous_particles
-into latest_particles, updates that parameter distribution by resampling from previous_param_samples after adding
-noise to those samples. The weights used are a linear function of the measure of chain mixing.
+into latest_particles, updates that parameter distribution by resampling from previous_param_samples and then
+adding noise to each resampled value. The weights used are a linear function of the measure of chain mixing.
 Only works with float parameters, not integers.
 See Equation 4 in <a class="reference external" href="https://arxiv.org/pdf/1005.1193.pdf">https://arxiv.org/pdf/1005.1193.pdf</a></p>
 <dl class="field-list simple">
@@ -593,7 +593,8 @@ See Equation 4 in <a class="reference external" href="https://arxiv.org/pdf/1005
 <li><p><strong>measure_of_chain_mixing</strong> (<em>Callable</em>) – a callable that can compute a performance measure per chain</p></li>
 <li><p><strong>alpha</strong> – a scalar to add to the weighting. See paper for details</p></li>
 <li><p><strong>sigma_parameters</strong> – noise to add to the population of parameters to mutate them. must have the same shape of
-previous_param_samples.</p></li>
+previous_param_samples.
+With one scale per chain, the scale belongs to the chain after the resampling.</p></li>
 <li><p><strong>acceptance_probability</strong> – the energy difference for each of the chains when taking a step from previous_particles
 into latest_particles.</p></li>
 </ul>
@@ -790,7 +791,7 @@ By The Blackjax developers
 
   <p class="copyright">
     
-      © Copyright 2026, The Blackjax developers.
+      © Copyright 2027, The Blackjax developers.
       <br/>
     
   </p>

@@ -53,7 +53,7 @@
     <link rel="search" title="Search" href="../../../search.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
-  <meta name="docsearch:version" content="0.1.dev1+g8fdea0939" />
+  <meta name="docsearch:version" content="0.1.dev1+g13337808c" />
   
     
     <script src="../../../_static/searchtools.js"></script>
@@ -543,8 +543,8 @@
     <span class="n">acceptance_probability</span><span class="p">:</span> <span class="n">Array</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Given an existing parameter distribution that was used to mutate previous_particles</span>
-<span class="sd">    into latest_particles, updates that parameter distribution by resampling from previous_param_samples after adding</span>
-<span class="sd">    noise to those samples. The weights used are a linear function of the measure of chain mixing.</span>
+<span class="sd">    into latest_particles, updates that parameter distribution by resampling from previous_param_samples and then</span>
+<span class="sd">    adding noise to each resampled value. The weights used are a linear function of the measure of chain mixing.</span>
 <span class="sd">    Only works with float parameters, not integers.</span>
 <span class="sd">    See Equation 4 in https://arxiv.org/pdf/1005.1193.pdf</span>
 
@@ -563,26 +563,12 @@
 <span class="sd">    sigma_parameters:</span>
 <span class="sd">        noise to add to the population of parameters to mutate them. must have the same shape of</span>
 <span class="sd">        previous_param_samples.</span>
+<span class="sd">        With one scale per chain, the scale belongs to the chain after the resampling.</span>
 <span class="sd">    acceptance_probability:</span>
 <span class="sd">        the energy difference for each of the chains when taking a step from previous_particles</span>
 <span class="sd">        into latest_particles.</span>
 <span class="sd">    """</span>
     <span class="n">noise_key</span><span class="p">,</span> <span class="n">resampling_key</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
-
-    <span class="c1"># One key per parameter, so that parameters of the same shape are not</span>
-    <span class="c1"># perturbed by the same draw.</span>
-    <span class="n">leaves</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">leaves</span><span class="p">(</span><span class="n">previous_param_samples</span><span class="p">)</span>
-    <span class="n">noise_keys</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">unflatten</span><span class="p">(</span>
-        <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">structure</span><span class="p">(</span><span class="n">previous_param_samples</span><span class="p">),</span>
-        <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">noise_key</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">leaves</span><span class="p">)),</span>
-    <span class="p">)</span>
-    <span class="n">noises</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
-        <span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">s</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="n">generate_gaussian_noise</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">sigma</span><span class="o">=</span><span class="n">s</span><span class="p">),</span>
-        <span class="n">previous_param_samples</span><span class="p">,</span>
-        <span class="n">sigma_parameters</span><span class="p">,</span>
-        <span class="n">noise_keys</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">new_samples</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">y</span><span class="p">,</span> <span class="n">noises</span><span class="p">,</span> <span class="n">previous_param_samples</span><span class="p">)</span>
 
     <span class="n">chain_mixing_measurement</span> <span class="o">=</span> <span class="n">measure_of_chain_mixing</span><span class="p">(</span>
         <span class="n">previous_particles</span><span class="p">,</span> <span class="n">latest_particles</span><span class="p">,</span> <span class="n">acceptance_probability</span>
@@ -593,10 +579,25 @@
     <span class="n">weights</span> <span class="o">=</span> <span class="n">jnp</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">jnp</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">weights</span> <span class="o">==</span> <span class="mi">0</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">,</span> <span class="n">weights</span><span class="p">)</span>
     <span class="n">weights</span> <span class="o">=</span> <span class="n">weights</span> <span class="o">/</span> <span class="n">jnp</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span>
     <span class="n">resampling_idx</span> <span class="o">=</span> <span class="n">stratified</span><span class="p">(</span><span class="n">resampling_key</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">chain_mixing_measurement</span><span class="p">))</span>
-    <span class="k">return</span> <span class="p">(</span>
-        <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">x</span><span class="p">[</span><span class="n">resampling_idx</span><span class="p">],</span> <span class="n">new_samples</span><span class="p">),</span>
-        <span class="n">chain_mixing_measurement</span><span class="p">,</span>
-    <span class="p">)</span></div>
+    <span class="n">resampled_params</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">jnp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">x</span><span class="p">)[</span><span class="n">resampling_idx</span><span class="p">],</span> <span class="n">previous_param_samples</span>
+    <span class="p">)</span>
+
+    <span class="c1"># One key per parameter, so that parameters of the same shape are not</span>
+    <span class="c1"># perturbed by the same draw.</span>
+    <span class="n">leaves</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">leaves</span><span class="p">(</span><span class="n">previous_param_samples</span><span class="p">)</span>
+    <span class="n">noise_keys</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">unflatten</span><span class="p">(</span>
+        <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">structure</span><span class="p">(</span><span class="n">previous_param_samples</span><span class="p">),</span>
+        <span class="n">jax</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">noise_key</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">leaves</span><span class="p">)),</span>
+    <span class="p">)</span>
+    <span class="n">noises</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+        <span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">s</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="n">generate_gaussian_noise</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">x</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">sigma</span><span class="o">=</span><span class="n">s</span><span class="p">),</span>
+        <span class="n">resampled_params</span><span class="p">,</span>
+        <span class="n">sigma_parameters</span><span class="p">,</span>
+        <span class="n">noise_keys</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">new_samples</span> <span class="o">=</span> <span class="n">jax</span><span class="o">.</span><span class="n">tree</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">:</span> <span class="n">x</span> <span class="o">+</span> <span class="n">y</span><span class="p">,</span> <span class="n">noises</span><span class="p">,</span> <span class="n">resampled_params</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">new_samples</span><span class="p">,</span> <span class="n">chain_mixing_measurement</span></div>
 
 
 
@@ -950,7 +951,7 @@ By The Blackjax developers
 
   <p class="copyright">
     
-      © Copyright 2026, The Blackjax developers.
+      © Copyright 2027, The Blackjax developers.
       <br/>
     
   </p>
