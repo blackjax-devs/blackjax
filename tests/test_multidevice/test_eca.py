@@ -130,6 +130,9 @@ class ECAMultiDeviceTest(absltest.TestCase):
         class Adaptation:
             initial_state = 0.0
 
+            def __init__(self, limit):
+                self.limit = limit
+
             def summary_statistics_fn(self, state, info, key):
                 del info, key
                 return state
@@ -139,7 +142,7 @@ class ECAMultiDeviceTest(absltest.TestCase):
 
             def while_cond(self, info, counter):
                 del counter
-                return info["mean"] < 4.5
+                return info["mean"] < self.limit
 
         def kernel(key, state, adaptation_state):
             del key, adaptation_state
@@ -150,12 +153,17 @@ class ECAMultiDeviceTest(absltest.TestCase):
             jnp.arange(num_chains, dtype=float),  # the mean is 1.5
             NamedSharding(self.mesh, PartitionSpec("chains")),
         )
-        for early_stop, num_steps in ((True, 3), (False, 5)):
+        # With the limit 2.5 the condition is false after the first step already.
+        for limit, early_stop, num_steps in (
+            (4.5, True, 3),
+            (2.5, True, 1),
+            (4.5, False, 5),
+        ):
             state, adaptation_state, history = run_eca(
-                jax.random.key(0),
+                jax.random.key(20270101),
                 start,
                 kernel,
-                Adaptation(),
+                Adaptation(limit),
                 num_steps=5,
                 num_chains=num_chains,
                 mesh=self.mesh,

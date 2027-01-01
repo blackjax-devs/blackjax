@@ -127,7 +127,8 @@ def add_all_chains_info(step, all_chains_info):
 
 
 def while_with_info(step, init, xs, length, while_cond):
-    """Same syntax and usage as jax.lax.scan, but it is run as a while loop that is terminated if not while_cond(state).
+    """Same syntax and usage as jax.lax.scan, but it is run as a while loop that is terminated if not while_cond(info, counter).
+    The condition is checked after each step, and the step at which it is false is kept.
     len(xs) determines the maximum number of iterations.
     """
 
@@ -140,7 +141,7 @@ def while_with_info(step, init, xs, length, while_cond):
         1
     ]  # allocate the full info by repeating values
 
-    init_val = (init, info, 0, while_cond(info1, 0))
+    init_val = (init, info, 0, True)
 
     def body_fun(val):
         x, info_old, counter, cond = val
