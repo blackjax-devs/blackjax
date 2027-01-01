@@ -213,7 +213,8 @@ def as_top_level_api(
 
     """
 
-    def init_fn(position: ArrayLikeTree):
+    def init_fn(position: ArrayLikeTree, rng_key=None):
+        del rng_key
         return init(position)
 
     def step_fn(
