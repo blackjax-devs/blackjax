@@ -449,7 +449,7 @@ def coordinate_proposal(
     flat, unravel_fn = jax.flatten_util.ravel_pytree(position)
 
     def slice_fn(t):
-        x = unravel_fn(flat.at[i].add(t))
+        x = unravel_fn(flat.at[i].add(jnp.asarray(t, flat.dtype)))
         return SliceState(x, logdensity_fn(x)), True
 
     return slice_fn
@@ -564,7 +564,10 @@ def direction_proposal(scale: float | Array = 1.0) -> Callable:
         direction = sample_direction(rng_key, position, scale)
 
         def slice_fn(t):
-            x = jax.tree.map(lambda p, d: p + t * d, position, direction)
+            # ``t`` has the dtype of the log density, which may be wider.
+            x = jax.tree.map(
+                lambda p, d: p + jnp.asarray(t, d.dtype) * d, position, direction
+            )
             return SliceState(x, logdensity_fn(x)), True
 
         return slice_fn

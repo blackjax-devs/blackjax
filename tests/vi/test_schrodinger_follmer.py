@@ -49,8 +49,13 @@ class SchrodingerFollmerTest(BlackJAXTest):
         chex.assert_trees_all_close(flattened_samples, flat_samples.position, atol=atol)
 
     def test_samples_keep_the_dtype_of_the_position(self):
-        algorithm = schrodinger_follmer(std_normal_logdensity, 4, 8)
-        for x64, dtype in ((True, jnp.float32), (False, jnp.float16)):
+        for x64, dtype, logdensity_dtype in (
+            (True, jnp.float32, jnp.float32),
+            (True, jnp.float32, jnp.float64),
+            (False, jnp.float16, jnp.float16),
+        ):
+            logdensity = lambda x: std_normal_logdensity(x).astype(logdensity_dtype)
+            algorithm = schrodinger_follmer(logdensity, 4, 8)
             with jax.enable_x64(x64):
                 samples = jax.eval_shape(
                     lambda: algorithm.sample(

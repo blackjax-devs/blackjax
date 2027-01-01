@@ -187,7 +187,10 @@ def covariance_proposal(
         )
 
         def slice_fn(t):
-            x = jax.tree.map(lambda p, d: p + t * d, position, direction)
+            # ``t`` has the dtype of the log density, which may be wider.
+            x = jax.tree.map(
+                lambda p, d: p + jnp.asarray(t, d.dtype) * d, position, direction
+            )
             new_state = init_state_fn(x, loglikelihood_birth=loglikelihood_0)
             return new_state, new_state.loglikelihood > loglikelihood_0
 
@@ -217,7 +220,7 @@ def coordinate_proposal(
         flat, unravel_fn = jax.flatten_util.ravel_pytree(position)
 
         def slice_fn(t):
-            x = unravel_fn(flat.at[i].add(t * width))
+            x = unravel_fn(flat.at[i].add(jnp.asarray(t * width, flat.dtype)))
             new_state = init_state_fn(x, loglikelihood_birth=loglikelihood_0)
             return new_state, new_state.loglikelihood > loglikelihood_0
 

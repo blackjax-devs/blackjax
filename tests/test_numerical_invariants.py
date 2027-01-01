@@ -72,10 +72,14 @@ class TestMCMCNumericalInvariants:
                 assert jnp.all(jnp.isfinite(state.position))
 
     def test_step_keeps_position_dtype(self, name):
-        """A float32 chain stays float32 when x64 is enabled."""
-        with jax.enable_x64():
-            positions = jax.eval_shape(lambda: _run(name, dtype=jnp.float32))
-        assert positions.dtype == jnp.float32
+        """A float32 chain stays float32 when x64 is enabled, also with float64 data."""
+        for dtype in (jnp.float32, jnp.float64):
+            logdensity_fn = lambda x: std_normal_logdensity(x).astype(dtype)
+            with jax.enable_x64():
+                positions = jax.eval_shape(
+                    lambda: _run(name, logdensity_fn, dtype=jnp.float32)
+                )
+            assert positions.dtype == jnp.float32, f"log density in {dtype.__name__}"
 
 
 @pytest.mark.parametrize("name", ["orbital_hmc", "mgrad_gaussian"])

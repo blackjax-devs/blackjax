@@ -310,6 +310,20 @@ class NestedSliceSamplingTest(chex.TestCase):
         )
         np.testing.assert_allclose(scaled - position, (moved - position) / 4, atol=1e-6)
 
+    def test_proposals_keep_the_dtype_of_the_position(self):
+        """The slice coordinate has the dtype of the log density, here a wider one."""
+        init_state_fn = make_init_state_fn(gaussian_logprior, gaussian_loglikelihood)
+        with jax.enable_x64():
+            position, t = jnp.ones(3, jnp.float32), jnp.ones((), jnp.float64)
+            for generator in (
+                nss.covariance_proposal(
+                    init_state_fn, 0.0, jnp.eye(3, dtype=jnp.float32)
+                ),
+                nss.coordinate_proposal(init_state_fn, 0.0, 1, jnp.float32(0.5)),
+            ):
+                moved, _ = jax.eval_shape(generator(self.key, position, None), t)
+                self.assertEqual(moved.position.dtype, jnp.float32)
+
     def test_adaptive_covariance_factor(self):
         """The scale follows the tracked statistic, within its bounds."""
         target, gain, max_log_step, log_scale_bounds = 0.7, 0.5, 0.8, (-0.2, 1.0)
