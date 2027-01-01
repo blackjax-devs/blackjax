@@ -35,7 +35,7 @@ jobs:
         uv pip install --python /tmp/venv-wheel/bin/python dist/blackjax-*.whl
         /tmp/venv-wheel/bin/python -c "import blackjax"
     - name: Publish to PyPi
-      uses: pypa/gh-action-pypi-publish@v1.13.0
+      uses: pypa/gh-action-pypi-publish@v1.14.3
       with:
         user: __token__
         password: ${{ secrets.PYPI_TOKEN }}
